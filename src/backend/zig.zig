@@ -5963,7 +5963,10 @@ const Generator = struct {
     ///   - `_dds.DDS.DataWriter`, `_dds.DDS.DataReader`
     ///   - `_dds.DDS.InstanceStateKind`, `_dds.DDS.InstanceHandle_t`
     ///   - `_dds.WriteKind` enum: `.alive`, `.dispose`, `.unregister`
-    ///   - `_dds.writeRaw(dw, kind, key_hash: [16]u8, payload: []const u8) !void`
+    ///   - `_dds.loanRaw(dw, size) !WriteLoan` (its `data` to serialize into),
+    ///     `_dds.publishLoanRaw(dw, *loan, len, kind, key_hash: [16]u8) !void`,
+    ///     `_dds.publishLoanRawWithTimestamp(..., timestamp: _dds.DDS.Time_t)`
+    ///     and `_dds.returnLoanRaw(dw, *loan) void`
     ///   - `_dds.takeRaw(dr) ?RawSample` — `.data`, `.instance_state`,
     ///     `.instance_handle`, `.deinit() void`
     ///   - `_dds.DDS.DomainParticipant`, `_dds.dcps.TypeSupport` and
@@ -6003,14 +6006,15 @@ const Generator = struct {
         try self.write("    }\n");
 
         // write / write_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "write", "instance_data", "alive", false, ext, false);
-        try self.emitTypedWriterMethod(type_name, "write_w_timestamp", "instance_data", "alive", false, ext, true);
+        try self.emitTypedWriterMethod(type_name, "write", "instance_data", "alive", false, false);
+        try self.emitTypedWriterMethod(type_name, "write_w_timestamp", "instance_data", "alive", false, true);
         // dispose / dispose_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "dispose", "instance_data", "dispose", true, ext, false);
-        try self.emitTypedWriterMethod(type_name, "dispose_w_timestamp", "instance_data", "dispose", true, ext, true);
+        try self.emitTypedWriterMethod(type_name, "dispose", "instance_data", "dispose", true, false);
+        try self.emitTypedWriterMethod(type_name, "dispose_w_timestamp", "instance_data", "dispose", true, true);
         // unregister_instance / unregister_instance_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "unregister_instance", "instance_data", "unregister", true, ext, false);
-        try self.emitTypedWriterMethod(type_name, "unregister_instance_w_timestamp", "instance_data", "unregister", true, ext, true);
+        try self.emitTypedWriterMethod(type_name, "unregister_instance", "instance_data", "unregister", true, false);
+        try self.emitTypedWriterMethod(type_name, "unregister_instance_w_timestamp", "instance_data", "unregister", true, true);
+        try self.emitWriterLoanedWrite(type_name, ext);
         if (self.viewsEnabledZig()) try self.emitWriterLoanBuilder(type_name, ext);
 
         // register_instance
@@ -6408,6 +6412,14 @@ const Generator = struct {
             "            try _zzdds.publishLoanRaw(self._dw, &self._loan, self._len, .alive, self._hash);",
             "        }",
             "",
+            "        /// `publish`, with the sample's source timestamp.",
+            "        pub fn publishWithTimestamp(self: *BuilderLoan, timestamp: _zzdds.DDS.Time_t) !void {",
+            "            if (!self._active) return error.PreconditionNotMet;",
+            "            self._active = false;",
+            "            self.builder.commit();",
+            "            try _zzdds.publishLoanRawWithTimestamp(self._dw, &self._loan, self._len, .alive, self._hash, timestamp);",
+            "        }",
+            "",
             "        /// Returns the loan unpublished, unless it has ended.",
             "        pub fn deinit(self: *BuilderLoan) void {",
             "            if (!self._active) return;",
@@ -6467,19 +6479,23 @@ const Generator = struct {
         param_name: []const u8,
         kind_str: []const u8,
         use_key: bool,
-        ext: ir.Extensibility,
         with_timestamp: bool,
     ) !void {
         const ts_param = if (with_timestamp) ", timestamp: _zzdds.DDS.Time_t" else "";
-        const write_fn = if (with_timestamp) "_zzdds.writeRawWithTimestamp" else "_zzdds.writeRaw";
-        const ts_arg = if (with_timestamp) ", timestamp" else "";
+        const ts_arg = if (with_timestamp) "timestamp" else "null";
         try self.write("\n");
         try self.ind();
         try self.print("    pub fn {s}(self: @This(), {s}: {s}, _: _zzdds.DDS.InstanceHandle_t{s}) !void {{\n", .{ method_name, param_name, type_name, ts_param });
         try self.ind();
-        // Counted, then written into one exact allocation
-        // (docs/design/cdr-specialized-instances.md).
-        const ser = if (use_key) "serializeKey" else "serialize";
+        try self.print("        try self._writeLoaned(.{s}, {s}, {s}, {s});\n", .{ kind_str, if (use_key) "true" else "false", param_name, ts_arg });
+        try self.ind();
+        try self.write("    }\n");
+    }
+
+    /// The typed writes' one path: counted, then serialized straight into a
+    /// write loan of exactly that size, which the writer's history keeps as
+    /// the sample's payload, with no other buffer and no copy.
+    fn emitWriterLoanedWrite(self: *Generator, type_name: []const u8, ext: ir.Extensibility) !void {
         const x2_header = switch (ext) {
             // XCDR2 representation id follows the top-level extensibility
             // (CDR2 / D_CDR2 / PL_CDR2); peers reject a mismatched one.
@@ -6487,35 +6503,53 @@ const Generator = struct {
             .appendable => "writeEncapHeaderDelimited",
             .mutable => "writeEncapHeaderMutable",
         };
-        try self.ind();
-        try self.write("        const _Enc = struct {\n");
-        try self.ind();
-        try self.print("            fn x2(w: anytype, v: {s}) !void {{\n", .{type_name});
-        try self.ind();
-        try self.print("                try w.{s}();\n", .{x2_header});
-        try self.ind();
-        try self.print("                try {s}.{s}(w, v);\n", .{ type_name, ser });
-        try self.ind();
-        try self.write("            }\n");
-        try self.ind();
-        try self.print("            fn x1(w: anytype, v: {s}) !void {{\n", .{type_name});
-        try self.ind();
-        try self.write("                try w.writeEncapHeader();\n");
-        try self.ind();
-        try self.print("                try {s}.{s}(w, v);\n", .{ type_name, ser });
-        try self.ind();
-        try self.write("            }\n");
-        try self.ind();
-        try self.write("        };\n");
-        try self.ind();
-        try self.print("        const _bytes = if (self._xcdr2) try zidl_cdr.serializeAlloc(_cdr_fast, .xcdr2, .little, self._alloc, {s}, _Enc.x2) else try zidl_cdr.serializeAlloc(_cdr_fast, .xcdr1, .little, self._alloc, {s}, _Enc.x1);\n", .{ param_name, param_name });
-        try self.ind();
-        try self.write("        defer self._alloc.free(_bytes);\n");
-        try self.print("        const _hash = {s}.computeKeyHash(&{s});\n", .{ type_name, param_name });
-        try self.ind();
-        try self.print("        try {s}(self._dw, .{s}, _hash, _bytes{s});\n", .{ write_fn, kind_str, ts_arg });
-        try self.ind();
-        try self.write("    }\n");
+        const lines = [_][]const u8{
+            "",
+            "    /// Counts `value` (its key members alone with `key_only`), takes a write",
+            "    /// loan of exactly that size, serializes into it and publishes it: the",
+            "    /// writer's history keeps the loan as the sample's payload, with no",
+            "    /// copy. A null `timestamp` is now.",
+            "    fn _writeLoaned(self: @This(), comptime kind: _zzdds.WriteKind, comptime key_only: bool, value: {T}, timestamp: ?_zzdds.DDS.Time_t) !void {",
+            "        const _hash = {T}.computeKeyHash(&value);",
+            "        if (self._xcdr2) try _writeLoanedAs(.xcdr2, self._dw, kind, key_only, value, _hash, timestamp) else try _writeLoanedAs(.xcdr1, self._dw, kind, key_only, value, _hash, timestamp);",
+            "    }",
+            "",
+            "    fn _writeLoanedAs(comptime version: zidl_cdr.XcdrVersion, dw: _zzdds.DDS.DataWriter, comptime kind: _zzdds.WriteKind, comptime key_only: bool, value: {T}, hash: [16]u8, timestamp: ?_zzdds.DDS.Time_t) !void {",
+            "        const _Enc = struct {",
+            "            fn write(w: anytype, v: {T}) !void {",
+            "                if (version == .xcdr2) try w.{X2}() else try w.writeEncapHeader();",
+            "                if (key_only) try {T}.serializeKey(w, v) else try {T}.serialize(w, v);",
+            "            }",
+            "        };",
+            "        var _counter = zidl_cdr.WriterFor(_cdr_fast, version, .little, .counting).initCounting(version, .little);",
+            "        try _Enc.write(&_counter, value);",
+            "        var _loan = try _zzdds.loanRaw(dw, _counter.len);",
+            "        var _w = zidl_cdr.WriterFor(_cdr_fast, version, .little, .fixed).initFixed(_loan.data[0.._counter.len], version, .little);",
+            "        _Enc.write(&_w, value) catch |err| {",
+            "            _zzdds.returnLoanRaw(dw, &_loan);",
+            "            return err;",
+            "        };",
+            "        // A sample changed between the passes is an error, not a torn write.",
+            "        if (_w.len != _counter.len) {",
+            "            _zzdds.returnLoanRaw(dw, &_loan);",
+            "            return error.LengthMismatch;",
+            "        }",
+            "        if (timestamp) |ts| try _zzdds.publishLoanRawWithTimestamp(dw, &_loan, _counter.len, kind, hash, ts) else try _zzdds.publishLoanRaw(dw, &_loan, _counter.len, kind, hash);",
+            "    }",
+        };
+        for (lines) |line| {
+            if (line.len == 0) {
+                try self.write("\n");
+                continue;
+            }
+            const with_type = try std.mem.replaceOwned(u8, self.alloc, line, "{T}", type_name);
+            defer self.alloc.free(with_type);
+            const text = try std.mem.replaceOwned(u8, self.alloc, with_type, "{X2}", x2_header);
+            defer self.alloc.free(text);
+            try self.ind();
+            try self.write(text);
+            try self.write("\n");
+        }
     }
 
     /// Give each borrowed default one stable identity without introducing a
@@ -11951,19 +11985,23 @@ test "zig_backend: typed DataWriter/DataReader for keyed @appendable struct" {
     try testing.expect(has(s, "_alloc: std.mem.Allocator,"));
     try testing.expect(has(s, "_xcdr2: bool,"));
     try testing.expect(has(s, "pub fn init(dw: _zzdds.DDS.DataWriter, alloc: std.mem.Allocator) @This() {"));
-    // write() — @appendable uses writeEncapHeaderDelimited for xcdr2
+    // write() — every write goes through a write loan; @appendable uses
+    // writeEncapHeaderDelimited for xcdr2
     try testing.expect(has(s, "pub fn write(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "                try w.writeEncapHeaderDelimited();\n"));
-    try testing.expect(has(s, "zidl_cdr.serializeAlloc(_cdr_fast, .xcdr2, .little, self._alloc, instance_data, _Enc.x2)"));
-    try testing.expect(has(s, "                try ShapeType.serialize(w, v);\n"));
-    try testing.expect(has(s, "try _zzdds.writeRaw(self._dw, .alive, _hash, _bytes);"));
+    try testing.expect(has(s, "        try self._writeLoaned(.alive, false, instance_data, null);"));
+    try testing.expect(has(s, "        try self._writeLoaned(.alive, false, instance_data, timestamp);"));
+    try testing.expect(has(s, "                if (version == .xcdr2) try w.writeEncapHeaderDelimited() else try w.writeEncapHeader();\n"));
+    try testing.expect(has(s, "                if (key_only) try ShapeType.serializeKey(w, v) else try ShapeType.serialize(w, v);\n"));
+    try testing.expect(has(s, "        var _loan = try _zzdds.loanRaw(dw, _counter.len);"));
+    try testing.expect(has(s, "        if (timestamp) |ts| try _zzdds.publishLoanRawWithTimestamp(dw, &_loan, _counter.len, kind, hash, ts) else try _zzdds.publishLoanRaw(dw, &_loan, _counter.len, kind, hash);"));
+    try testing.expect(!has(s, "serializeAlloc(_cdr_fast, .xcdr2, .little, self._alloc"));
+    try testing.expect(!has(s, "_zzdds.writeRaw("));
     // dispose()
     try testing.expect(has(s, "pub fn dispose(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "                try ShapeType.serializeKey(w, v);\n"));
-    try testing.expect(has(s, "try _zzdds.writeRaw(self._dw, .dispose, _hash, _bytes);"));
+    try testing.expect(has(s, "        try self._writeLoaned(.dispose, true, instance_data, null);"));
     // unregister_instance()
     try testing.expect(has(s, "pub fn unregister_instance(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "try _zzdds.writeRaw(self._dw, .unregister, _hash, _bytes);"));
+    try testing.expect(has(s, "        try self._writeLoaned(.unregister, true, instance_data, null);"));
     // DataReader struct
     try testing.expect(has(s, "pub const ShapeTypeDataReader = struct {"));
     try testing.expect(has(s, "_dr: _zzdds.DDS.DataReader,"));

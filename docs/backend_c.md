@@ -237,7 +237,7 @@ before the loan is `DDS_RETCODE_BAD_PARAMETER`, and any failure after it
 returns the loan. Fill each reservation at `FooWriteLoan_data(&loan,
 &builder.member)`, then `publish_builder` commits and publishes the sample
 (`ALIVE`), ending the loan whatever it returns; `cancel_builder` ends it
-unpublished.
+unpublished. `publish_builder_w_timestamp` publishes with a source timestamp.
 
 ```c
 FooBuilder b = { .id = 7, .points = { .count = n } };

@@ -123,6 +123,8 @@ pub var returned_loans: usize = 0;
 pub var published: std.ArrayListUnmanaged(u8) = .empty;
 pub var published_hash: [16]u8 = @splat(0);
 pub var published_kind: ?WriteKind = null;
+/// The last publish's source timestamp; null for now.
+pub var published_timestamp: ?DDS.Time_t = null;
 /// Makes the next publish fail, after ending the loan as zzdds does.
 pub var fail_publish = false;
 
@@ -134,6 +136,14 @@ pub fn loanRaw(dw: DDS.DataWriter, size: usize) WriteLoanError!WriteLoan {
 }
 
 pub fn publishLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8) WriteLoanError!void {
+    return publish(dw, loan, len, kind, key_hash, null);
+}
+
+pub fn publishLoanRawWithTimestamp(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8, timestamp: DDS.Time_t) WriteLoanError!void {
+    return publish(dw, loan, len, kind, key_hash, timestamp);
+}
+
+fn publish(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8, timestamp: ?DDS.Time_t) WriteLoanError!void {
     _ = dw;
     defer returnLoan(loan);
     if (len > loan.data.len) return error.BadParameter;
@@ -141,6 +151,7 @@ pub fn publishLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: Wr
     try published.appendSlice(std.testing.allocator, loan.data[0..len]);
     published_hash = key_hash;
     published_kind = kind;
+    published_timestamp = timestamp;
     if (fail_publish) {
         fail_publish = false;
         return error.OutOfResources;

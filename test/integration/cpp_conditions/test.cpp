@@ -297,6 +297,8 @@ static void builder_loans() {
     assert(writer.publish_builder(loan) == DDS_RETCODE_OK);
     assert(!loan.active() && loans.outstanding == 0 && loans.published == 1);
     assert(loans.kind == DDS_WriteKind_ALIVE_WRITE_KIND);
+    // No timestamp: now.
+    assert(loans.timestamp.sec == DDS_TIME_INVALID_SEC && loans.timestamp.nanosec == DDS_TIME_INVALID_NSEC);
 
     // The same bytes and key hash as the struct.
     Frame v;
@@ -338,6 +340,19 @@ static void builder_loans() {
     assert(writer.publish_builder(loan) == DDS_RETCODE_OUT_OF_RESOURCES);
     assert(!loan.active() && loans.outstanding == 0 && loans.published == 2);
     loans.publish_result = DDS_RETCODE_OK;
+
+    // A timestamped publish carries its source timestamp.
+    assert(writer.loan_builder(c, loan) == DDS_RETCODE_OK);
+    assert(writer.publish_builder_w_timestamp(loan, DDS_Time_t{ 12, 34 }) == DDS_RETCODE_OK);
+    assert(loans.published == 3 && loans.timestamp.sec == 12 && loans.timestamp.nanosec == 34);
+
+    // Typed writes are loaned too, timestamped or not, with the same bytes.
+    assert(writer.write_w_timestamp(v, DDS_Time_t{ 56, 78 }) == DDS_RETCODE_OK);
+    assert(loans.published == 4 && loans.outstanding == 0 && loans.kind == DDS_WriteKind_ALIVE_WRITE_KIND);
+    assert(loans.timestamp.sec == 56 && loans.timestamp.nanosec == 78);
+    assert(loans.bytes.size() == w.len && std::memcmp(loans.bytes.data() + 4, expected + 4, w.len - 4) == 0);
+    assert(writer.write(v) == DDS_RETCODE_OK);
+    assert(loans.published == 5 && loans.timestamp.sec == DDS_TIME_INVALID_SEC);
 }
 
 int main() {

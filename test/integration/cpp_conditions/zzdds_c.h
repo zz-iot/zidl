@@ -13,6 +13,8 @@ typedef int32_t DDS_InstanceHandle_t;
 typedef void *DDS_DataWriter;
 typedef void *DDS_DomainParticipant;
 struct DDS_Time_t { int32_t sec; uint32_t nanosec; };
+#define DDS_TIME_INVALID_SEC ((int32_t)-1)
+#define DDS_TIME_INVALID_NSEC ((uint32_t)4294967295)
 enum DDS_WriteKind { DDS_WriteKind_ALIVE_WRITE_KIND, DDS_WriteKind_DISPOSE_WRITE_KIND, DDS_WriteKind_UNREGISTER_WRITE_KIND };
 constexpr int DDS_RETCODE_OK = 0;
 constexpr int DDS_RETCODE_ERROR = 1;
@@ -54,6 +56,7 @@ struct StubWriteLoans {
     std::vector<uint8_t> bytes;
     uint8_t hash[16] = {};
     DDS_WriteKind kind = DDS_WriteKind_DISPOSE_WRITE_KIND;
+    DDS_Time_t timestamp = { 0, 0 };
 };
 inline StubWriteLoans &stub_write_loans() {
     static StubWriteLoans loans;
@@ -78,8 +81,9 @@ inline DDS_ReturnCode_t DDS_DataWriter_return_loan_raw(DDS_DataWriter, DDS_Octet
     stub_write_loans().returned++;
     return DDS_RETCODE_OK;
 }
-inline DDS_ReturnCode_t DDS_DataWriter_publish_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan, DDS_OctetSeq *hash, DDS_InstanceHandle_t, DDS_WriteKind kind) {
+inline DDS_ReturnCode_t DDS_DataWriter_publish_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan, const DDS_OctetSeq *hash, DDS_InstanceHandle_t, DDS_WriteKind kind, const DDS_Time_t *timestamp) {
     StubWriteLoans &loans = stub_write_loans();
+    loans.timestamp = *timestamp;
     loans.bytes.assign(loan->_buffer, loan->_buffer + loan->_length);
     std::memcpy(loans.hash, hash->_buffer, 16);
     loans.kind = kind;

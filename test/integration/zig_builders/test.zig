@@ -4,7 +4,8 @@
 //! matches `serialize` of the equivalent struct in both byte orders and XCDR
 //! versions. Absent optionals reserve nothing, counts and strings are checked
 //! against their bounds, a builder's key hash matches the struct's, and the
-//! typed writer's `loan_builder` publishes or returns its write loan.
+//! typed writer's `loan_builder` publishes or returns its write loan. The
+//! typed writes themselves serialize into write loans too.
 const std = @import("std");
 const t = std.testing;
 const cdr = @import("zidl_cdr");
@@ -18,6 +19,13 @@ fn begin(buf: []u8, version: cdr.XcdrVersion, order: Order) cdr.RuntimeWriter {
     var w = cdr.RuntimeWriter.initFixed(buf, version, order);
     w.writeEncapHeader() catch unreachable;
     return w;
+}
+
+/// Frees what the fake middleware kept of the last publish, leaving it empty
+/// for the next test.
+fn resetPublished() void {
+    mw.published.deinit(t.allocator);
+    mw.published = .empty;
 }
 
 /// `value` serialized as the struct serializes it. Caller frees.
@@ -216,7 +224,7 @@ test "a builder writes the struct's bytes: final, mutable, derived and keyed, bo
 
 test "loan_builder: filled in place and published, or returned" {
     const dw = B.KeyedDataWriter.init(.{}, t.allocator);
-    defer mw.published.deinit(t.allocator);
+    defer resetPublished();
     var ids = [_]i32{ 5, -6 };
     const values = [_]f32{ 0.5, -1.0, 2.25 };
     const builder: B.Keyed.Builder = .{ .id = 7, .name = "k", .ids = .{ ._length = 2, ._maximum = 2, ._buffer = &ids }, .values = .{ .count = 3 }, .label = "frame" };
@@ -264,5 +272,62 @@ test "loan_builder: filled in place and published, or returned" {
 test "loan_builder: a count over its bound fails before any loan" {
     const dw = B.BoundedDataWriter.init(.{}, t.allocator);
     try t.expectError(error.SequenceTooLong, dw.loan_builder(.{ .few = .{ .count = 5 } }));
+    try t.expectEqual(@as(usize, 0), mw.outstanding_loans);
+}
+
+test "typed writes serialize into a write loan, with or without a timestamp" {
+    const dw = B.KeyedDataWriter.init(.{}, t.allocator);
+    defer resetPublished();
+    var ids = [_]i32{ 5, -6 };
+    var values = [_]f32{ 0.5, -1.0, 2.25 };
+    const v: B.Keyed = .{ .id = 7, .name = "k", .ids = .{ ._length = 2, ._maximum = 2, ._buffer = &ids }, .values = .{ ._length = 3, ._maximum = 3, ._buffer = &values }, .label = "frame" };
+    const Enc = struct {
+        fn full(w: anytype, value: B.Keyed) !void {
+            try w.writeEncapHeader();
+            try B.Keyed.serialize(w, value);
+        }
+        fn key(w: anytype, value: B.Keyed) !void {
+            try w.writeEncapHeader();
+            try B.Keyed.serializeKey(w, value);
+        }
+    };
+    const want = try cdr.serializeAlloc(.all, .xcdr2, .little, t.allocator, v, Enc.full);
+    defer t.allocator.free(want);
+    const want_key = try cdr.serializeAlloc(.all, .xcdr2, .little, t.allocator, v, Enc.key);
+    defer t.allocator.free(want_key);
+    const returned = mw.returned_loans;
+
+    try dw.write(v, 0);
+    try t.expectEqualSlices(u8, want, mw.published.items);
+    try t.expectEqual(B.Keyed.computeKeyHash(&v), mw.published_hash);
+    try t.expectEqual(mw.WriteKind.alive, mw.published_kind.?);
+    try t.expect(mw.published_timestamp == null);
+
+    const ts: mw.DDS.Time_t = .{ .sec = 12, .nanosec = 34 };
+    try dw.write_w_timestamp(v, 0, ts);
+    try t.expectEqualSlices(u8, want, mw.published.items);
+    try t.expectEqual(ts, mw.published_timestamp.?);
+
+    // A dispose publishes the key members alone.
+    try dw.dispose_w_timestamp(v, 0, ts);
+    try t.expectEqualSlices(u8, want_key, mw.published.items);
+    try t.expectEqual(mw.WriteKind.dispose, mw.published_kind.?);
+    try dw.unregister_instance(v, 0);
+    try t.expectEqual(mw.WriteKind.unregister, mw.published_kind.?);
+    try t.expect(mw.published_timestamp == null);
+
+    // Every loan published, none returned.
+    try t.expectEqual(@as(usize, 0), mw.outstanding_loans);
+    try t.expectEqual(returned, mw.returned_loans);
+}
+
+test "loan_builder: a timestamped publish carries its timestamp" {
+    const dw = B.BoundedDataWriter.init(.{}, t.allocator);
+    defer resetPublished();
+    var loan = try dw.loan_builder(.{ .few = .{ .count = 0 } });
+    defer loan.deinit();
+    const ts: mw.DDS.Time_t = .{ .sec = 56, .nanosec = 78 };
+    try loan.publishWithTimestamp(ts);
+    try t.expectEqual(ts, mw.published_timestamp.?);
     try t.expectEqual(@as(usize, 0), mw.outstanding_loans);
 }

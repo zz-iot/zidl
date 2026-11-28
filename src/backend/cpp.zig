@@ -617,6 +617,8 @@ const Generator = struct {
             try self.write("    /* Commits the reservations and publishes the sample (ALIVE). Ends the loan\n");
             try self.write("       whatever it returns; PRECONDITION_NOT_MET if this writer has no such loan. */\n");
             try self.write("    DDS_ReturnCode_t publish_builder(BuilderLoan& loan);\n");
+            try self.write("    /* publish_builder, with the sample's source timestamp. */\n");
+            try self.write("    DDS_ReturnCode_t publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp);\n");
             try self.write("    /* Ends the loan unpublished. */\n");
             try self.write("    DDS_ReturnCode_t cancel_builder(BuilderLoan& loan);\n");
         }
@@ -3083,6 +3085,10 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder(BuilderLoan& loan) {{\n", .{class_name});
+        try self.writeI("return publish_builder_w_timestamp(loan, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });\n");
+        try self.write("}\n\n");
+
+        try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {{\n", .{class_name});
         try self.writeI("if (!loan.active_ || loan.writer_ != writer_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
         try self.writeI("loan.active_ = false;\n");
         try self.printI("int _rc = {s}_commit_builder(&loan.w_, &loan.builder_);\n", .{c_name});
@@ -3093,7 +3099,7 @@ const CdrGenerator = struct {
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, loan.hash_.data(), false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND);\n");
+        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);\n");
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::cancel_builder(BuilderLoan& loan) {{\n", .{class_name});
@@ -3178,35 +3184,15 @@ const CdrGenerator = struct {
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
-        // Shared tail for _write_kind/_write_kind_w_timestamp/_write_kind_w_hash
-        // below: all three already have their own (possibly pre-known) key
-        // hash and a serialized payload by the time they get here -- the only
-        // remaining difference between them is the timestamp, which
-        // DDS_DataWriter_write_raw now takes directly (TIME_INVALID meaning
-        // "use current time"), so this is the one place that actually calls
-        // the raw op.
-        try self.print("static int {s}_write_raw(DDS_DataWriter writer, DDS_WriteKind kind, const uint8_t *hash, DDS_InstanceHandle_t handle, const uint8_t *buf, size_t len, DDS_Time_t timestamp) {{\n", .{class_name});
-        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, const_cast<uint8_t*>(hash), false };\n");
-        try self.writeI("DDS_OctetSeq _c_payload = { (uint32_t)len, (uint32_t)len, const_cast<uint8_t*>(buf), false };\n");
-        try self.writeI("return DDS_DataWriter_write_raw(writer, &_c_hash, handle, &_c_payload, kind, &timestamp);\n");
-        try self.write("}\n\n");
-
-        // write_kind (no explicit timestamp) uses the count-then-loan path
-        // (Phase D's counting-mode ZidlCdrWriter sizes a loan_raw() buffer
-        // exactly, then serializes directly into it -- no malloc/realloc
-        // growth, and the buffer comes from zzdds's own write-loan pool
-        // instead of libc). write_kind_w_timestamp below can't use this
-        // path: DDS_DataWriter_publish_loan_raw has no source_timestamp
-        // parameter (see dcps.idl) -- only the "use current time" callers
-        // (this function and write_kind_w_hash) can route through a loan.
-        try self.print("static int {s}_write_kind(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("int _rc = {s}_compute_key_hash(&value, _hash);\n", .{c_name});
-        try self.writeI("if (_rc) return _rc;\n");
+        // Every write is counted, then serialized straight into a write loan
+        // of exactly that size, which the writer's history keeps as the
+        // sample's payload: no other buffer, and no copy. The timestamp is
+        // the sample's source timestamp; DDS_TIME_INVALID is now.
+        try self.print("static int {s}_write_loaned(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, const uint8_t *hash, DDS_InstanceHandle_t handle, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
         try self.printI("const {s}_Payload _p{{ &value, key_only }};\n", .{class_name});
         try self.writeI("ZidlCdrWriter _cw;\n");
         try self.writeI("zidl_cdr_writer_init_counting(&_cw, xcdr_version);\n");
-        try self.printI("_rc = {s}_payload(&_cw, &_p);\n", .{class_name});
+        try self.printI("int _rc = {s}_payload(&_cw, &_p);\n", .{class_name});
         try self.writeI("if (_rc) return _rc;\n");
         try self.writeI("if ((uint64_t)_cw.len > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n");
         try self.writeI("DDS_OctetSeq _c_payload = {0};\n");
@@ -3223,8 +3209,19 @@ const CdrGenerator = struct {
         try self.writeI("return _rc;\n");
         self.indent_depth -= 1;
         try self.writeI("}\n");
-        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, _hash, false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind);\n");
+        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, const_cast<uint8_t*>(hash), false };\n");
+        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind, &timestamp);\n");
+        try self.write("}\n\n");
+
+        try self.print("static int {s}_write_kind_w_timestamp(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("uint8_t _hash[16];\n");
+        try self.printI("int _rc = {s}_compute_key_hash(&value, _hash);\n", .{c_name});
+        try self.writeI("if (_rc) return _rc;\n");
+        try self.printI("return {s}_write_loaned(writer, xcdr_version, kind, value, key_only, _hash, handle, timestamp);\n", .{class_name});
+        try self.write("}\n\n");
+
+        try self.print("static int {s}_write_kind(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
+        try self.printI("return {s}_write_kind_w_timestamp(writer, xcdr_version, kind, value, key_only, handle, DDS_Time_t{{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC }});\n", .{class_name});
         try self.write("}\n\n");
 
         try self.print("DDS_InstanceHandle_t {s}DataWriter::register_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
@@ -3250,7 +3247,7 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         // Unlike write/dispose/unregister_w_timestamp below (which thread
-        // `timestamp` through to DDS_DataWriter_write_raw), zzdds's own
+        // `timestamp` through to DDS_DataWriter_publish_loan_raw), zzdds's own
         // instance registration (zzdds_register_instance_raw) takes no source
         // timestamp -- `timestamp` is accepted here only for spec-shape
         // compliance and is genuinely unused; delegates straight to
@@ -3261,49 +3258,11 @@ const CdrGenerator = struct {
         try self.writeI("return register_instance(key);\n");
         try self.write("}\n\n");
 
-        try self.print("static int {s}_write_kind_w_timestamp(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("int _rc = {s}_compute_key_hash(&value, _hash);\n", .{c_name});
-        try self.writeI("if (_rc) return _rc;\n");
-        // Counted, then written into one exact allocation.
-        try self.printI("const {s}_Payload _p{{ &value, key_only }};\n", .{class_name});
-        try self.writeI("uint8_t *_buf = nullptr;\n");
-        try self.writeI("size_t _len = 0;\n");
-        try self.printI("_rc = zidl_cdr_serialize_alloc(xcdr_version, ZIDL_CDR_LE, {s}_payload, &_p, &_buf, &_len);\n", .{class_name});
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.printI("_rc = {s}_write_raw(writer, kind, _hash, handle, _buf, _len, timestamp);\n", .{class_name});
-        try self.writeI("zidl_cdr_free(_buf, _len);\n");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        // write_kind_w_hash (pre-known hash, from the write_w_handle/
-        // dispose_w_handle/unregister_instance_w_handle cache lookups) also
-        // has no explicit timestamp -- same count-then-loan treatment as
-        // write_kind above, just skipping the hash computation since the
-        // caller already has it.
+        // write_kind_w_hash: the write_w_handle/dispose_w_handle/
+        // unregister_instance_w_handle path, whose key hash the instance
+        // handle's cache entry already holds.
         try self.print("static int {s}_write_kind_w_hash(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, const uint8_t *hash, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.printI("const {s}_Payload _p{{ &value, key_only }};\n", .{class_name});
-        try self.writeI("ZidlCdrWriter _cw;\n");
-        try self.writeI("zidl_cdr_writer_init_counting(&_cw, xcdr_version);\n");
-        try self.printI("int _rc = {s}_payload(&_cw, &_p);\n", .{class_name});
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.writeI("if ((uint64_t)_cw.len > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n");
-        try self.writeI("DDS_OctetSeq _c_payload = {0};\n");
-        try self.writeI("_rc = DDS_DataWriter_loan_raw(writer, (uint32_t)_cw.len, &_c_payload);\n");
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.writeI("ZidlCdrWriter _w;\n");
-        try self.writeI("zidl_cdr_writer_init_fixed(&_w, _c_payload._buffer, _c_payload._maximum, xcdr_version);\n");
-        try self.printI("_rc = {s}_payload(&_w, &_p);\n", .{class_name});
-        // A sample changed between the passes is an error, not a torn write.
-        try self.writeI("if (!_rc && _w.len != _cw.len) _rc = ZIDL_CDR_INVALID;\n");
-        try self.writeI("if (_rc) {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataWriter_return_loan_raw(writer, &_c_payload);\n");
-        try self.writeI("return _rc;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, const_cast<uint8_t*>(hash), false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind);\n");
+        try self.printI("return {s}_write_loaned(writer, xcdr_version, kind, value, key_only, hash, handle, DDS_Time_t{{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC }});\n", .{class_name});
         try self.write("}\n\n");
 
         try self.print("int {s}DataWriter::write(const {s}& value) {{\n", .{ class_name, cpp_qname });
@@ -6656,6 +6615,12 @@ const ConcreteImplGenerator = struct {
                 },
                 .seq_in => try self.srcPrint("&_c_{s}", .{p.name}),
                 .entity_in => try self.emitEntityInParamAdapt(p),
+                // e.g. publish_loan_raw's source_timestamp
+                .struct_in => {
+                    const ct = try self.structCType(p.type_ref);
+                    defer self.alloc.free(ct);
+                    try self.srcPrint("reinterpret_cast<const {s}*>(&{s})", .{ ct, p.name });
+                },
                 else => try self.srcPrint("/* TODO({s}) */", .{p.name}),
             }
         }
@@ -9183,7 +9148,12 @@ test "cpp_backend: get_key_value returns DDS return codes and reads a large samp
     // zzdds's buffer, the loan paths checking the two passes agree.
     try testing.expect(has(s, "zidl_cdr_writer_init_fixed(&_w, out, _len, _version);"));
     try testing.expect(has(s, "if (!_rc && _w.len != _cw.len) _rc = ZIDL_CDR_INVALID;"));
-    try testing.expect(has(s, "_rc = zidl_cdr_serialize_alloc(xcdr_version, ZIDL_CDR_LE, Topic_payload, &_p, &_buf, &_len);"));
+    // Every write, timestamped or not, serializes into a write loan.
+    try testing.expect(!has(s, "Topic_payload, &_p, &_buf, &_len"));
+    try testing.expect(!has(s, "DDS_DataWriter_write_raw("));
+    try testing.expect(has(s, "return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind, &timestamp);"));
+    try testing.expect(has(s, "return Topic_write_loaned(writer, xcdr_version, kind, value, key_only, _hash, handle, timestamp);"));
+    try testing.expect(has(s, "return Topic_write_kind_w_timestamp(writer, xcdr_version, kind, value, key_only, handle, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });"));
     try testing.expect(has(s, "zidl_cdr_key_hash_init(&_h);"));
     try testing.expect(!has(s, "zidl_cdr_writer_init("));
     try testing.expect(has(s, "static DDS_ReturnCode_t Topic_project_key_from_cdr(void *ctx, const uint8_t *sample, size_t sample_len, uint8_t *out, size_t out_size, size_t *out_len) {"));
@@ -12153,10 +12123,11 @@ const raw_loan_fixture =
     \\    typedef sequence<SampleInfo> SampleInfoSeq;
     \\    interface ReadCondition {};
     \\    enum WriteKind { ALIVE_WRITE_KIND, DISPOSE_WRITE_KIND, UNREGISTER_WRITE_KIND };
+    \\    struct Time_t { long sec; unsigned long nanosec; };
     \\
     \\    interface DataWriter : Entity {
     \\        long loan_raw(in unsigned long size, inout OctetSeq cdr_payload);
-    \\        long publish_loan_raw(inout OctetSeq cdr_payload, in OctetSeq key_hash, in long handle, in WriteKind kind);
+    \\        long publish_loan_raw(inout OctetSeq cdr_payload, in OctetSeq key_hash, in long handle, in WriteKind kind, in Time_t source_timestamp);
     \\        long return_loan_raw(inout OctetSeq cdr_payload);
     \\    };
     \\
@@ -12242,6 +12213,9 @@ test "cpp_backend: an extension Impl forwards inherited raw-loan ops through the
     const src = res.src.items;
     try testing.expect(has(src, "DDS_DataWriter_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), size, &cdr_payload)"));
     try testing.expect(has(src, "DDS_DataWriter_publish_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), &cdr_payload,"));
+    // A plain struct param (the source timestamp) passes as its C struct.
+    try testing.expect(has(src, "reinterpret_cast<const DDS_Time_t*>(&source_timestamp));"));
+    try testing.expect(!has(src, "TODO(source_timestamp)"));
     try testing.expect(has(src, "DDS_DataWriter_return_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), &cdr_payload)"));
     try testing.expect(has(src, "DDS_DataReader_take_raw(zzdds_DataReader_as_DDS_DataReader(ptr_), &cdr_payloads, &key_hashes, &sample_infos,"));
     try testing.expect(has(src, "DDS_DataReader_return_loan_raw(zzdds_DataReader_as_DDS_DataReader(ptr_), &cdr_payloads, &key_hashes, &sample_infos)"));
@@ -12774,9 +12748,10 @@ test "cpp_backend: BuilderLoan, loan_builder, publish_builder and cancel_builder
     try testing.expect(has(loan, "_rc = DDS_DataWriter_loan_raw(writer_, (uint32_t)_cw.len, &_loan.payload_);"));
     try testing.expect(has(loan, "if (!_rc && _loan.w_.len != _cw.len) _rc = ZIDL_CDR_INVALID;"));
     try testing.expect(has(loan, "out = std::move(_loan);"));
-    const publish = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder(BuilderLoan& loan) {");
+    const publish = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {");
     try testing.expect(has(publish, "int _rc = Frame_commit_builder(&loan.w_, &loan.builder_);"));
-    try testing.expect(has(publish, "return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND);"));
+    try testing.expect(has(publish, "return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);"));
+    try testing.expect(has(generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder(BuilderLoan& loan) {"), "return publish_builder_w_timestamp(loan, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });"));
     try testing.expect(has(s, "void FrameDataWriter::BuilderLoan::reset() noexcept {\n    if (active_) {\n        DDS_DataWriter_return_loan_raw(writer_, &payload_);"));
     var plain = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_zzdds_wrappers = true });
     defer plain.deinit(testing.allocator);
