@@ -3940,49 +3940,45 @@ fn emitZzddsDataWriterFile(
         \\     * current time", same sentinel as DDS_TIME_INVALID_SEC/NSEC in C/C++. */
         \\    private static {[tt]s} nowTimestamp() {{ return new {[tt]s}(-1, 0xffffffff); }}
         \\
-        \\    /** Serializes straight into a loan_raw()-borrowed buffer (sized
-        \\     * exactly to {{@code payload.length}}, so publish_loan_raw's whole
-        \\     * buffer is always the populated part -- no partial-write
-        \\     * bookkeeping needed) and publishes it, instead of write_raw's
-        \\     * generic path (which dups the bytes into a second, freshly
-        \\     * allocated native buffer). loan_raw() returns null on failure
-        \\     * (e.g. resource limits) with no more specific code available --
-        \\     * matches C/C++'s own count-then-loan write path, which likewise
-        \\     * just propagates loan_raw's own return code rather than falling
-        \\     * back to a different write mechanism. Only the non-timestamped
-        \\     * path can do this: publish_loan_raw has no source_timestamp
-        \\     * parameter (see dcps.idl), so write_w_timestamp/
-        \\     * dispose_w_timestamp/unregister_w_timestamp below keep using
-        \\     * write_raw directly. */
-        \\    private int writeViaLoan(byte[] payload, byte[] keyHash, long handle, {[wk]s} kind) {{
+        \\    /** Copies the serialized payload into a loan_raw()-borrowed buffer
+        \\     * (sized exactly to {{@code payload.length}}, so publish_loan_raw's
+        \\     * whole buffer is always the populated part -- no partial-write
+        \\     * bookkeeping needed) and publishes it, with the source timestamp
+        \\     * {{@code timestamp}} (nowTimestamp() for now). The writer's history
+        \\     * keeps the loan, where write_raw would copy the bytes again.
+        \\     * loan_raw() returns null on failure (e.g. resource limits) with no
+        \\     * more specific code available -- matches C/C++'s own count-then-loan
+        \\     * write path, which likewise just propagates loan_raw's own return
+        \\     * code rather than falling back to a different write mechanism. */
+        \\    private int writeViaLoan(byte[] payload, byte[] keyHash, long handle, {[wk]s} kind, {[tt]s} timestamp) {{
         \\        java.nio.ByteBuffer _loan = writer.loan_raw(payload.length);
         \\        if (_loan == null) return (int) {[oor]s}.value;
         \\        _loan.put(payload);
-        \\        return writer.publish_loan_raw(_loan, toByteList(keyHash), (int) handle, kind);
+        \\        return writer.publish_loan_raw(_loan, toByteList(keyHash), (int) handle, kind, timestamp);
         \\    }}
         \\
         \\    public int write({[t]s} value, long handle) {{
-        \\        return writeViaLoan(toPayload(value, false), value.computeKeyHash(), handle, {[wk]s}.ALIVE_WRITE_KIND);
+        \\        return writeViaLoan(toPayload(value, false), value.computeKeyHash(), handle, {[wk]s}.ALIVE_WRITE_KIND, nowTimestamp());
         \\    }}
         \\
         \\    public int dispose({[t]s} key, long handle) {{
-        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.DISPOSE_WRITE_KIND);
+        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.DISPOSE_WRITE_KIND, nowTimestamp());
         \\    }}
         \\
         \\    public int unregister({[t]s} key, long handle) {{
-        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.UNREGISTER_WRITE_KIND);
+        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.UNREGISTER_WRITE_KIND, nowTimestamp());
         \\    }}
         \\
         \\    public int write_w_timestamp({[t]s} value, long handle, int sec, int nanosec) {{
-        \\        return writer.write_raw(toByteList(value.computeKeyHash()), (int) handle, toByteList(toPayload(value, false)), {[wk]s}.ALIVE_WRITE_KIND, new {[tt]s}(sec, nanosec));
+        \\        return writeViaLoan(toPayload(value, false), value.computeKeyHash(), handle, {[wk]s}.ALIVE_WRITE_KIND, new {[tt]s}(sec, nanosec));
         \\    }}
         \\
         \\    public int dispose_w_timestamp({[t]s} key, long handle, int sec, int nanosec) {{
-        \\        return writer.write_raw(toByteList(key.computeKeyHash()), (int) handle, toByteList(toPayload(key, true)), {[wk]s}.DISPOSE_WRITE_KIND, new {[tt]s}(sec, nanosec));
+        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.DISPOSE_WRITE_KIND, new {[tt]s}(sec, nanosec));
         \\    }}
         \\
         \\    public int unregister_w_timestamp({[t]s} key, long handle, int sec, int nanosec) {{
-        \\        return writer.write_raw(toByteList(key.computeKeyHash()), (int) handle, toByteList(toPayload(key, true)), {[wk]s}.UNREGISTER_WRITE_KIND, new {[tt]s}(sec, nanosec));
+        \\        return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, {[wk]s}.UNREGISTER_WRITE_KIND, new {[tt]s}(sec, nanosec));
         \\    }}
         \\
         \\    /** register_instance: the handle of {{@code key}}'s instance on this
@@ -7241,10 +7237,11 @@ const JniBridgeGenerator = struct {
             return;
         }
         // publish_loan_raw(inout OctetSeq cdr_payload, in OctetSeq key_hash,
-        // in InstanceHandle_t handle, in WriteKind kind)
+        // in InstanceHandle_t handle, in WriteKind kind,
+        // in Time_t source_timestamp): a null timestamp is now.
         try self.print(
             "JNIEXPORT jint JNICALL {[fname]s}(\n" ++
-                "    JNIEnv *env, jobject self, jlong ptr, jobject cdr_payload, jobject key_hash, jint handle, jobject kind)\n" ++
+                "    JNIEnv *env, jobject self, jlong ptr, jobject cdr_payload, jobject key_hash, jint handle, jobject kind, jobject source_timestamp)\n" ++
                 "{{\n" ++
                 "    (void)self;\n" ++
                 "    if (cdr_payload == NULL) return DDS_RETCODE_BAD_PARAMETER;\n" ++
@@ -7260,7 +7257,9 @@ const JniBridgeGenerator = struct {
                 "    jclass _ecls_kind = (*env)->GetObjectClass(env, kind);\n" ++
                 "    jmethodID _gv_kind = (*env)->GetMethodID(env, _ecls_kind, \"getValue\", \"()I\");\n" ++
                 "    jint _n_kind = (*env)->CallIntMethod(env, kind, _gv_kind);\n" ++
-                "    jint _ret = (jint){[c]s}_publish_loan_raw({[se]s}, &_c_cdr_payload, _p_key_hash, (DDS_InstanceHandle_t)handle, (DDS_WriteKind)_n_kind);\n" ++
+                "    DDS_Time_t _c_source_timestamp = {{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC }};\n" ++
+                "    if (source_timestamp != NULL) DDS_Time_t_from_java(env, source_timestamp, &_c_source_timestamp);\n" ++
+                "    jint _ret = (jint){[c]s}_publish_loan_raw({[se]s}, &_c_cdr_payload, _p_key_hash, (DDS_InstanceHandle_t)handle, (DDS_WriteKind)_n_kind, &_c_source_timestamp);\n" ++
                 "    if (_p_key_hash) DDS_OctetSeq_free(&_c_key_hash);\n" ++
                 "    return _ret;\n" ++
                 "}}\n\n",
@@ -10049,11 +10048,12 @@ test "java: --generate-zzdds-wrappers DataWriter gets register_instance, _w_time
     try testing.expect(std.mem.indexOf(u8, w, "return register_instance(key);") != null);
 
     try testing.expect(std.mem.indexOf(u8, w, "public int write_w_timestamp(Foo value, long handle, int sec, int nanosec) {") != null);
-    try testing.expect(std.mem.indexOf(u8, w, "writer.write_raw(toByteList(value.computeKeyHash()), (int) handle, toByteList(toPayload(value, false)), Dcps.DDS.WriteKind.ALIVE_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec))") != null);
+    try testing.expect(std.mem.indexOf(u8, w, "return writeViaLoan(toPayload(value, false), value.computeKeyHash(), handle, Dcps.DDS.WriteKind.ALIVE_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec));") != null);
     try testing.expect(std.mem.indexOf(u8, w, "public int dispose_w_timestamp(Foo key, long handle, int sec, int nanosec) {") != null);
-    try testing.expect(std.mem.indexOf(u8, w, "writer.write_raw(toByteList(key.computeKeyHash()), (int) handle, toByteList(toPayload(key, true)), Dcps.DDS.WriteKind.DISPOSE_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec))") != null);
+    try testing.expect(std.mem.indexOf(u8, w, "return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, Dcps.DDS.WriteKind.DISPOSE_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec));") != null);
     try testing.expect(std.mem.indexOf(u8, w, "public int unregister_w_timestamp(Foo key, long handle, int sec, int nanosec) {") != null);
-    try testing.expect(std.mem.indexOf(u8, w, "writer.write_raw(toByteList(key.computeKeyHash()), (int) handle, toByteList(toPayload(key, true)), Dcps.DDS.WriteKind.UNREGISTER_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec))") != null);
+    try testing.expect(std.mem.indexOf(u8, w, "return writeViaLoan(toPayload(key, true), key.computeKeyHash(), handle, Dcps.DDS.WriteKind.UNREGISTER_WRITE_KIND, new Dcps.DDS.Time_t(sec, nanosec));") != null);
+    try testing.expect(std.mem.indexOf(u8, w, "writer.write_raw(") == null);
 
     try testing.expect(std.mem.indexOf(u8, w, "public int get_key_value(Foo key_holder, long handle) {") != null);
     try testing.expect(std.mem.indexOf(u8, w, "int _rc = io.zzdds.runtime.ZzddsRuntime.getKeyValueWriter(writer, handle, _payload, _keyOnly);") != null);

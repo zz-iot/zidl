@@ -18,6 +18,19 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- Every typed write in the zzdds wrappers serializes into a write loan, which zzdds's
+  writer history keeps as the sample's payload, with no copy: Zig's `write`, `dispose`,
+  `unregister_instance` and their `_w_timestamp` variants (which allocated with
+  `serializeAlloc` and called `writeRaw`), C's and C++'s `_w_timestamp` variants (which
+  called `zidl_cdr_serialize_alloc` and `write_raw`), and Java's. Generated code passes
+  `DDS_DataWriter_publish_loan_raw` its new `source_timestamp` (`DDS_TIME_INVALID` for
+  now), so it needs the zzdds release whose `publish_loan_raw` takes one; Zig's adapter
+  contract gains `publishLoanRawWithTimestamp` and no longer needs `writeRaw`.
+- Loaned builders publish with a source timestamp too: C's
+  `FooDataWriter_publish_builder_w_timestamp`, C++'s `publish_builder_w_timestamp` and
+  Zig's `BuilderLoan.publishWithTimestamp`.
+- C++ interface bridges pass a plain struct `in` parameter of a DDS raw-loan operation
+  (`publish_loan_raw`'s `source_timestamp`) as its C struct, where they emitted a TODO.
 - Zig builder types (`--generate-views`): `Foo.Builder` mirrors `Foo.View` for writing,
   as in C and C++. Primitive sequences and arrays are
   `zidl_cdr.cdr_primitives.ReservedPrimitives` (new: a sequence's `count` is set, and

@@ -152,12 +152,17 @@ with the topic type. Its wrapper contract is:
 pub const DDS = ...; // exposes DataWriter, DataReader, InstanceStateKind, InstanceHandle_t
 pub const WriteKind = enum { alive, dispose, unregister };
 
-pub fn writeRaw(dw: DDS.DataWriter, kind: WriteKind, key_hash: [16]u8, payload: []const u8) !void;
+pub fn loanRaw(dw: DDS.DataWriter, size: usize) !WriteLoan; // .data: []align(8) u8
+pub fn publishLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8) !void;
+pub fn publishLoanRawWithTimestamp(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8, timestamp: DDS.Time_t) !void;
+pub fn returnLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan) void;
 pub fn takeRaw(dr: DDS.DataReader) ?TakenSample;
 ```
 
-`TakenSample` must expose `.data`, `.instance_state`, `.instance_handle`, and
-`.deinit()`.
+Every typed write counts the sample, takes a write loan of exactly that size,
+serializes into it and publishes it; a publish ends the loan whatever it
+returns. `TakenSample` must expose `.data`, `.instance_state`,
+`.instance_handle`, and `.deinit()`.
 
 `MyStructTypeSupport.register(participant, type_name, allocator) bool` is the
 Zig counterpart of C's `MyStructTypeSupport_register`: it registers every
@@ -168,7 +173,7 @@ which decodes variable-length keys, and releases it with itself. For it, the
 adapter also provides `DDS.DomainParticipant`, `dcps.TypeSupport` and
 `registerTypeSupport(participant, type_name, ts) bool`, which releases `ts`
 on failure as on success. In zzdds, this adapter should wrap the hand-written DCPS runtime
-(`DataWriterImpl.writeRaw` / `DataReaderImpl.takeRaw`) rather than the C ABI
+(its write loans and `DataReaderImpl.takeRaw`) rather than the C ABI
 exports from `--zig-generate-c-api`.
 
 ### TOML config application (`--zig-generate-toml-config`)
@@ -665,7 +670,8 @@ size (`loanRaw`) and serializes the builder into it, returning a
 `BuilderLoan`. Fill the reservations through its `builder`; `publish` commits
 and publishes the sample (`ALIVE`), ending the loan whatever it returns, and
 `deinit` returns the loan unless it was published, so `defer loan.deinit()`
-is always safe. A bound exceeded fails before any loan.
+is always safe; `publishWithTimestamp` publishes with a source timestamp. A
+bound exceeded fails before any loan.
 
 ```zig
 var loan = try writer.loan_builder(.{ .id = 7, .points = .{ .count = n } });

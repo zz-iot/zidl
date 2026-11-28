@@ -48,6 +48,10 @@ test "getFieldFromCdr: OnlyComplex (no filterable member -- both field and scrat
 
 test "wrapper contract: Reading write/take round-trip against the fake middleware" {
     const dw = fixture.ReadingDataWriter.init(.{}, testing.allocator);
+    defer {
+        mw.published.deinit(testing.allocator);
+        mw.published = .empty;
+    }
     try dw.write(.{ .sensor_id = 1, .label = "temp", .value = 42 }, 0);
 
     const dr = fixture.ReadingDataReader.init(.{}, testing.allocator);
