@@ -15,6 +15,7 @@ const WideRec = fixture.WideRec;
 const OptSeqRec = fixture.OptSeqRec;
 const OptSeqRecApp = fixture.OptSeqRecApp;
 const VendorAliasRec = fixture.VendorAliasRec;
+const DomainRec = fixture.DomainRec;
 
 const UNKNOWN_IGNORABLE: u16 = 0x8055; // vendor bit set, must-understand clear
 const UNKNOWN_MUST_UNDERSTAND: u16 = 0x4099; // must-understand bit set
@@ -489,4 +490,80 @@ test "pl_cdr fixture: nested final optional members preserve parent alignment" {
         try testing.expectEqual(value.tail, decoded.tail);
         try testing.expectEqual(writer.bytes().len, reader.pos);
     }
+}
+
+const PlWriter = zidl_cdr.Writer(.{ .version = .xcdr1, .order = .little, .output = .fixed });
+
+fn writeU32Param(w: *PlWriter, pid: u16, v: u32) !void {
+    const h = try w.reservePlParam(pid);
+    try w.writeU32(v);
+    try w.patchPlParam(h);
+}
+
+fn writeStringParam(w: *PlWriter, pid: u16, v: []const u8) !void {
+    const h = try w.reservePlParam(pid);
+    try w.writeString(v);
+    try w.patchPlParam(h);
+}
+
+test "pl_cdr fixture: a must-understand @id (0x4014) round-trips under its whole PID" {
+    const alloc = testing.allocator;
+    var rec: DomainRec = .{ .domainId = 3 };
+    rec.domainTag = try zidl_cdr.BoundedArray(u8, 256).fromSlice("production");
+    var storage: [256]u8 = undefined;
+    var w = PlWriter.initFixed(&storage, .xcdr1, .little);
+    try w.writePlEncapHeader();
+    try DomainRec.serializePlCdr(&w, rec);
+    const bytes = w.bytes();
+    // The tag's parameter header carries 0x4014 itself, not 0x0014.
+    try testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x14, 0x40 }) != null);
+
+    var r = try zidl_cdr.CdrReader.init(bytes);
+    var out: DomainRec = .{};
+    defer out.deinit(alloc);
+    try DomainRec.deserializeFromPlCdr(&out, &r, alloc, .strict);
+    try testing.expectEqual(@as(?u32, 3), out.domainId);
+    try testing.expectEqualStrings("production", out.domainTag.?.slice());
+    try testing.expectEqual(@as(usize, 0), out.unknown_params.len);
+}
+
+test "pl_cdr fixture: the must-understand bit does not alias a PID onto another member" {
+    const alloc = testing.allocator;
+    var storage: [256]u8 = undefined;
+    var w = PlWriter.initFixed(&storage, .xcdr1, .little);
+    try w.writePlEncapHeader();
+    try writeStringParam(&w, 0x0014, "not-a-tag"); // 0x4014 without its bit
+    try writeU32Param(&w, 0x400f, 9); // 0x000f with the bit
+    try w.writePlSentinel();
+
+    var r = try zidl_cdr.CdrReader.init(w.bytes());
+    var out: DomainRec = .{};
+    defer out.deinit(alloc);
+    try DomainRec.deserializeFromPlCdr(&out, &r, alloc, .lenient);
+    try testing.expectEqual(@as(?u32, null), out.domainId);
+    try testing.expect(out.domainTag == null);
+    try testing.expectEqual(@as(usize, 2), out.unknown_params.len);
+    try testing.expectEqual(@as(u16, 0x0014), out.unknown_params[0].pid);
+    try testing.expectEqual(@as(u16, 0x400f), out.unknown_params[1].pid);
+
+    // Strict: 0x400f is an unknown must-understand parameter.
+    var rs = try zidl_cdr.CdrReader.init(w.bytes());
+    var outs: DomainRec = .{};
+    defer outs.deinit(alloc);
+    try testing.expectError(error.UnknownMustUnderstand, DomainRec.deserializeFromPlCdr(&outs, &rs, alloc, .strict));
+}
+
+test "pl_cdr fixture: a must-understand string member enforces its bound" {
+    const alloc = testing.allocator;
+    var storage: [512]u8 = undefined;
+    var w = PlWriter.initFixed(&storage, .xcdr1, .little);
+    try w.writePlEncapHeader();
+    const too_long: [257]u8 = @splat('t');
+    try writeStringParam(&w, 0x4014, &too_long);
+    try w.writePlSentinel();
+
+    var r = try zidl_cdr.CdrReader.init(w.bytes());
+    var out: DomainRec = .{};
+    defer out.deinit(alloc);
+    try testing.expectError(error.StringTooLong, DomainRec.deserializeFromPlCdr(&out, &r, alloc, .lenient));
 }

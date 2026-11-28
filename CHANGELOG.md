@@ -18,6 +18,16 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Zig PL_CDR decoders match the whole parameter ID, must-understand bit included.**
+  `deserializeFromPlCdr` dispatched on `pid & 0x3FFF`, so a standard PID with bit `0x4000`
+  set could not be declared (`@id` above `0x3FFF` was rejected) and on the wire aliased
+  the PID without it: `0x400f` decoded as `0x000f`. RTPS 2.5 Table 9.18 defines such PIDs
+  in their own right (`PID_DOMAIN_TAG` is `0x4014`). A PL_CDR struct may now declare an
+  `@id` up to `0x7FFF`; the switch matches the whole 15-bit PID, and vendor-specific PIDs
+  (`0x8000`) still go to the unknown arm. **Behavior change:** a PID with the
+  must-understand bit that the struct does not declare is now unknown (retained in
+  lenient mode, `error.UnknownMustUnderstand` in strict mode) instead of decoding into the
+  member whose `@id` has the same low 14 bits.
 - Every typed write in the zzdds wrappers serializes into a write loan, which zzdds's
   writer history keeps as the sample's payload, with no copy: Zig's `write`, `dispose`,
   `unregister_instance` and their `_w_timestamp` variants (which allocated with
