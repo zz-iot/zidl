@@ -5268,17 +5268,15 @@ const Generator = struct {
 
             // deserializeFromPlCdr
             const pl_retain = self.plRetainsUnknown(s);
-            // A real PL_CDR PID is 16 bits, so `_p.pid & 0x3FFF` (the decode
-            // switch's discriminant for a non-vendor PID) never exceeds
-            // 0x3FFF; an `@id` above that can never be reached by a wire PID
-            // regardless of this change. It becomes actively dangerous now
-            // that vendor-specific PIDs are routed to the sentinel 0x1_0000
-            // (RTPS 2.5 §9.6.4.2.1, see below): an IDL author could declare
-            // `@id(0x1_0000)` and every vendor PID would decode into that
-            // member instead of being retained/skipped. Reject both cases at
-            // generation time.
+            // A standard PL_CDR PID is 15 bits: the decode switch's
+            // discriminant (below) is the whole PID, must-understand bit
+            // 0x4000 included, unless the vendor bit 0x8000 routes it to the
+            // sentinel 0x1_0000. An `@id` above 0x7FFF can never be reached
+            // by a standard wire PID, and `@id(0x1_0000)` would catch every
+            // vendor PID instead of retaining/skipping it (RTPS 2.5
+            // §9.6.4.2.1). Reject both at generation time.
             for (s.members, 0..) |m, idx| {
-                if (memberIdAt(m, idx) > 0x3FFF) return error.PlCdrMemberIdOutOfRange;
+                if (memberIdAt(m, idx) > 0x7FFF) return error.PlCdrMemberIdOutOfRange;
             }
             try self.ind();
             try self.write("    /// `out` must be a fresh `.{}` (a retaining type returns\n");
@@ -5339,9 +5337,11 @@ const Generator = struct {
             // this struct's `@id`s. Force those to the `else` arm instead of
             // letting them alias a standard PID (e.g. RTI Connext's 0x8021
             // colliding with 0x0021 here, which corrupted decode of an
-            // unrelated member).
+            // unrelated member). The must-understand bit 0x4000 is part of
+            // a standard PID (PID_DOMAIN_TAG is 0x4014, Table 9.18), not a
+            // flag to strip: 0x4014 and 0x0014 are different parameters.
             try self.ind();
-            try self.write("            const _stdpid: u32 = if ((_p.pid & 0x8000) != 0) 0x1_0000 else _p.pid & 0x3FFF;\n");
+            try self.write("            const _stdpid: u32 = if ((_p.pid & 0x8000) != 0) 0x1_0000 else _p.pid;\n");
             try self.ind();
             try self.write("            switch (_stdpid) {\n");
             for (s.members, 0..) |m, idx| {
@@ -11712,7 +11712,7 @@ test "zig_backend pl_cdr: deserializeFromPlCdr emitted for @mutable struct" {
     try testing.expect(has(s, "readPlParam(mode)"));
     // Vendor-specific PIDs (bit 0x8000, RTPS 2.5 §9.6.4.2.1) must never alias a
     // standard @id: the switch discriminant routes them to `else` up front.
-    try testing.expect(has(s, "const _stdpid: u32 = if ((_p.pid & 0x8000) != 0) 0x1_0000 else _p.pid & 0x3FFF;"));
+    try testing.expect(has(s, "const _stdpid: u32 = if ((_p.pid & 0x8000) != 0) 0x1_0000 else _p.pid;"));
     try testing.expect(has(s, "switch (_stdpid) {"));
     try testing.expect(has(s, "seekTo(_p.end_pos)"));
     // Unknown-PID must-understand check is always emitted, retention is not.
@@ -11725,18 +11725,19 @@ test "zig_backend pl_cdr: deserializeFromPlCdr emitted for @mutable struct" {
     try testing.expect(has(s, "if (mode == .strict and reader.pos > _p.end_pos) return error.TruncatedParameter;"));
 }
 
-test "zig_backend pl_cdr: an @id at the 0x3FFF boundary is accepted" {
-    var out = try testGenOpts("@mutable struct S { @id(0x3FFF) long x; };", "t", .{
+test "zig_backend pl_cdr: a must-understand @id up to the 0x7FFF boundary is accepted" {
+    var out = try testGenOpts("@mutable struct S { @id(0x4014) string<256> tag; @id(0x7FFF) long x; };", "t", .{
         .no_typeobject_support = true,
         .pl_cdr = true,
     });
     defer out.deinit(testing.allocator);
-    try testing.expect(has(out.items, "16383 => {"));
+    try testing.expect(has(out.items, "16404 => {"));
+    try testing.expect(has(out.items, "32767 => {"));
 }
 
-test "zig_backend pl_cdr: an @id above 0x3FFF is rejected (unreachable, and would collide with the vendor-PID sentinel at 0x1_0000)" {
+test "zig_backend pl_cdr: an @id above 0x7FFF is rejected (unreachable, and would collide with the vendor-PID sentinel at 0x1_0000)" {
     try testing.expectError(error.PlCdrMemberIdOutOfRange, testGenOpts(
-        "@mutable struct S { @id(0x4000) long x; };",
+        "@mutable struct S { @id(0x8000) long x; };",
         "t",
         .{ .no_typeobject_support = true, .pl_cdr = true },
     ));
