@@ -12,6 +12,9 @@ module S {
     struct Config {
         long workers;
         string name;
+        // Set and true: at most 4 workers. An optional scalar of its own
+        // type's zero value in the C-ABI mirror.
+        @optional boolean strict;
     };
 
     @shared_c_abi_box interface Condition {

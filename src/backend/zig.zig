@@ -2453,8 +2453,11 @@ const Generator = struct {
             }
             const zig_type = try self.typeRefToZig(m.type_ref);
             defer self.alloc.free(zig_type);
+            // Unset until its `_present` bit is: the type's zero value.
+            const zero = try self.defaultForTypeRef(m.type_ref);
+            defer self.alloc.free(zero);
             try self.ind();
-            try self.print("    {s}: {s} = 0,\n", .{ m.name, zig_type });
+            try self.print("    {s}: {s} = {s},\n", .{ m.name, zig_type, zero });
             return;
         }
         const field_type = try self.cApiMirrorFieldType(m.type_ref);
@@ -12861,6 +12864,17 @@ test "zig_backend: C-ABI mirror _present bit index follows optional-field declar
     try testing.expect(has(s, "if (c._present & (@as(u64, 1) << 1) != 0) out.b = c.b;"));
     try testing.expect(has(s, "if (v.a) |_val| { out.a = _val; out._present |= (@as(u64, 1) << 0); }"));
     try testing.expect(has(s, "if (v.b) |_val| { out.b = _val; out._present |= (@as(u64, 1) << 1); }"));
+}
+
+test "zig_backend: C-ABI mirror gives each optional scalar its own type's zero value" {
+    var out = try testGenOpts(
+        \\struct Cfg { string name; @optional boolean on; @optional double ratio; @optional long n; };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "on: bool = false,"));
+    try testing.expect(has(s, "ratio: f64 = 0.0,"));
+    try testing.expect(has(s, "n: i32 = 0,"));
 }
 
 test "zig_backend: C-ABI mirror clones sequence fields instead of shallow-copying" {
