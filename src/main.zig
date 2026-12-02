@@ -4,7 +4,7 @@
 //!   zidl [options] <file.idl> [<file.idl>…]
 //!
 //! Options:
-//!   -b <lang>                      Backend language: c (default), cpp, java, zig
+//!   -b <lang>                      Backend language: c (default), cpp, java, python, zig
 //!   -o <dir>                       Output directory (default: .)
 //!   -I <dir>                       Add include search path (repeatable)
 //!   -D <M>[=V]                     Define preprocessor macro (repeatable)
@@ -84,6 +84,11 @@ const Opts = struct {
     export_macro: []const u8 = "",
     profile: zidl.backend.Profile = .full,
     java_package: []const u8 = "",
+    python_package: []const u8 = "",
+    python_c_module: []const u8 = "",
+    python_init_hook: []const u8 = "",
+    python_c_api_cdr_allocator: bool = false,
+    python_import_packages: std.ArrayListUnmanaged([]const u8) = .empty,
     default_extensibility: zidl.ir.Extensibility = .final,
     jni_library: []const u8 = "zidl_dds_jni",
     java_jni_onload_hook: []const u8 = "",
@@ -315,6 +320,40 @@ pub fn main(init: std.process.Init) !void {
                 std.process.exit(1);
             }
             try opts.java_import_packages.append(arena, args[i]);
+        } else if (std.mem.eql(u8, arg, "--python-package")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --python-package requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            opts.python_package = args[i];
+        } else if (std.mem.eql(u8, arg, "--python-c-module")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --python-c-module requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            opts.python_c_module = args[i];
+        } else if (std.mem.eql(u8, arg, "--python-init-hook")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --python-init-hook requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            opts.python_init_hook = args[i];
+        } else if (std.mem.eql(u8, arg, "--python-c-api-cdr-allocator")) {
+            opts.python_c_api_cdr_allocator = true;
+        } else if (std.mem.eql(u8, arg, "--python-import-package")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --python-import-package requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            try opts.python_import_packages.append(arena, args[i]);
         } else if (std.mem.eql(u8, arg, "--split-files")) {
             opts.split_files = true;
         } else if (std.mem.eql(u8, arg, "--single-file")) {
@@ -414,7 +453,7 @@ pub fn main(init: std.process.Init) !void {
     // Resolve backend.
     const backend_opt = try zidl.backend.findByLanguageId(arena, opts.backend);
     if (backend_opt == null) {
-        try stderr.print("error: unknown backend '{s}'; supported: c, cpp, java, zig\n", .{opts.backend});
+        try stderr.print("error: unknown backend '{s}'; supported: c, cpp, java, python, zig\n", .{opts.backend});
         try stderr.flush();
         std.process.exit(1);
     }
@@ -682,7 +721,7 @@ fn processFile(
     // they need that base's real member list — see
     // `buildWithImportedUnits`'s `fill_entity_bases` doc. Every other backend
     // keeps the reset.
-    const fill_entity_bases = std.mem.eql(u8, opts.backend, "java") or std.mem.eql(u8, opts.backend, "cpp");
+    const fill_entity_bases = std.mem.eql(u8, opts.backend, "java") or std.mem.eql(u8, opts.backend, "cpp") or std.mem.eql(u8, opts.backend, "python");
     var ir_spec = try zidl.ir.buildWithImportedUnits(
         alloc,
         &ast_spec,
@@ -735,6 +774,11 @@ fn processFile(
         .export_macro = opts.export_macro,
         .profile = opts.profile,
         .java_package = opts.java_package,
+        .python_package = opts.python_package,
+        .python_c_module = opts.python_c_module,
+        .python_init_hook = opts.python_init_hook,
+        .python_c_api_cdr_allocator = opts.python_c_api_cdr_allocator,
+        .python_import_packages = opts.python_import_packages.items,
         .default_extensibility = opts.default_extensibility,
         .jni_library = opts.jni_library,
         .java_jni_onload_hook = opts.java_jni_onload_hook,
@@ -877,7 +921,7 @@ fn printUsage(w: *Io.Writer) !void {
         \\Usage: zidl [options] <file.idl> [<file.idl>…]
         \\
         \\Options:
-        \\  -b <lang>                      Backend language: c (default), cpp, java, zig
+        \\  -b <lang>                      Backend language: c (default), cpp, java, python, zig
         \\  -o <dir>                       Output directory (default: .)
         \\  -I <dir>                       Add include search path (repeatable)
         \\  -D <M>[=V]                     Define preprocessor macro (repeatable)
@@ -939,6 +983,12 @@ fn printUsage(w: *Io.Writer) !void {
         \\                                 allocator, e.g. --zig-generate-c-api-cdr-allocator (Java backend)
         \\  --java-package <pkg>           Package prefix, e.g. com.example (Java backend)
         \\  --java-import-package <Mod>=<pkg>  Java package of an imported module's own output, if not this file's own --java-package (Java backend, repeatable)
+        \\
+        \\  --python-package <pkg>         Package prefix, e.g. zzdds.dcps (Python backend)
+        \\  --python-import-package <Mod>=<pkg>  Python package of an imported module's own output (Python backend, repeatable)
+        \\  --python-c-module <name>       Compiled abi3 C extension module name for --generate-interfaces (Python backend)
+        \\  --python-init-hook <name>      C function `int <name>(PyObject *mod)` called from PyInit_* (Python backend)
+        \\  --python-c-api-cdr-allocator   Allocate temporary C values through zidl_cdr_alloc (Python backend)
         \\
         \\  --zig-generate-c-api           Emit pub export fn callconv(.c) wrappers for C free-function API (Zig backend)
         \\  --zig-provider-module <name>   Module whose zidl_provider implements the @static operations and

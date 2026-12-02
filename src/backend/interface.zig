@@ -63,6 +63,22 @@ pub const Options = struct {
     export_macro: []const u8 = "",
     /// Java: top-level package prefix (e.g. `"com.example"`).
     java_package: []const u8 = "",
+    /// Python: top-level package prefix (e.g. `"zzdds.dcps"`).
+    python_package: []const u8 = "",
+    /// Python: compiled `abi3` C extension module name imported by generated
+    /// interface wrappers (defaults to `_<stem>_py` when empty).
+    python_c_module: []const u8 = "",
+    /// Python: optional C function `int <name>(PyObject *module)` called from
+    /// the generated `PyInit_*` function so a provider can register additional
+    /// runtime functions/types in the same extension module.
+    python_init_hook: []const u8 = "",
+    /// Python: allocate native values built by generated C extension glue
+    /// through `zidl_cdr_alloc` instead of `malloc` (matching
+    /// `--zig-generate-c-api-cdr-allocator`).
+    python_c_api_cdr_allocator: bool = false,
+    /// Python: map imported IDL module names to the Python package they were
+    /// compiled into (`"<Module>=<package>"`, repeatable).
+    python_import_packages: []const []const u8 = &.{},
     /// Emit Zig fat-pointer vtable structs for IDL `interface` declarations.
     /// Without this flag, interfaces are emitted as comment placeholders.
     generate_interfaces: bool = false,

@@ -21,7 +21,7 @@ All backends generate:
 | C | `-b c` | `.h` + `.c` | `zidl-cdr` (included in this repo) |
 | C++11 | `-b cpp` | `.hpp` + `_cdr.cpp` | `zidl-cdr` (included in this repo) |
 | Java | `-b java` | `.java` | none (CDR inlined) |
-| Python *(planned)* | `-b python` | `.py` | none (CDR inlined) |
+| Python | `-b python` | `.py` (+ `abi3` `.c` for `--generate-interfaces`) | `zidl-cdr-python` (pure-Python runtime, included in this repo) |
 | C# *(planned)* | `-b csharp` | `.cs` | none (CDR inlined) |
 | Rust *(planned)* | `-b rust` | `.rs` | `zidl-rs` (future crate) |
 
