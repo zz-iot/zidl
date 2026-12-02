@@ -11,6 +11,7 @@ from .constants import (
     ByteOrder,
     Extensibility,
     XcdrVersion,
+    as_byte_view,
     encapsulation_id,
 )
 from .errors import (
@@ -213,11 +214,7 @@ class CdrWriter:
         *,
         fixed_len: int | None = None,
     ) -> None:
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise CdrInvalidDataError(
-                f"bytes expected, got {type(data).__name__}"
-            )
-        view = memoryview(data)
+        view = as_byte_view(data, "raw bytes")
         if fixed_len is not None and len(view) != fixed_len:
             raise CdrBoundsError(
                 f"fixed byte array expects length {fixed_len}, got {len(view)}"
@@ -230,11 +227,7 @@ class CdrWriter:
         *,
         bound: int | None = None,
     ) -> None:
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise CdrInvalidDataError(
-                f"octet sequence expects bytes-like, got {type(data).__name__}"
-            )
-        view = memoryview(data)
+        view = as_byte_view(data, "octet sequence")
         n = len(view)
         if bound is not None and n > bound:
             raise CdrBoundsError(f"octet sequence length {n} exceeds bound {bound}")

@@ -699,6 +699,35 @@ class PackagingReproducibilityTests(unittest.TestCase):
             )
 
 
+class EdgeCaseRegressionTests(unittest.TestCase):
+    def test_reject_typed_and_strided_memoryviews(self) -> None:
+        import array
+
+        typed = memoryview(array.array("I", [1, 2]))
+        strided = memoryview(b"abcdefgh")[::2]
+        w = CdrWriter()
+        for bad in (typed, strided):
+            with self.assertRaises(CdrInvalidDataError):
+                w.write_octet_sequence(bad)
+            with self.assertRaises(CdrInvalidDataError):
+                w.write_raw_bytes(bad)
+            with self.assertRaises(CdrInvalidDataError):
+                CdrReader(bad)
+            with self.assertRaises(CdrInvalidDataError):
+                parse_encapsulation(bad)
+            with self.assertRaises(CdrInvalidDataError):
+                decode_fixed(bad, 2, 0)
+
+    def test_fixed_extreme_exponents_fast_reject_and_zero(self) -> None:
+        self.assertEqual(encode_fixed(1, 0, Decimal("0e1000000000")), b"\x0c")
+        self.assertEqual(encode_fixed(1, 0, Decimal("-0e-1000000000")), b"\x0c")
+        self.assertEqual(encode_fixed(4, 2, Decimal("1.2000")), encode_fixed(4, 2, Decimal("1.20")))
+        with self.assertRaises(CdrBoundsError):
+            encode_fixed(1, 0, Decimal("1e1000000000"))
+        with self.assertRaises(CdrBoundsError):
+            encode_fixed(1, 0, Decimal("1e-1000000000"))
+
+
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=1).run(suite)

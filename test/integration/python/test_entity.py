@@ -95,6 +95,17 @@ def check_retired(factory: Widgets.Factory) -> None:
     check(again.get_teeth() == 31, "fresh wrapper reaches new gear")
     check(factory.current_part() is again, "new gear keeps its own identity")
 
+    # Dead wrapper eviction from _IDENTITY_CACHE on GC.
+    before_keys = len(entity._IDENTITY_CACHE)
+    tmp_widget = factory.create_widget(777)
+    assert tmp_widget is not None
+    check(len(entity._IDENTITY_CACHE) == before_keys + 1, "widget added to _IDENTITY_CACHE")
+    tmp_ref = weakref.ref(tmp_widget)
+    del tmp_widget
+    gc.collect()
+    check(tmp_ref() is None, "tmp_widget collected")
+    check(len(entity._IDENTITY_CACHE) == before_keys, "_IDENTITY_CACHE evicted dead weakref")
+
 
 def check_callback_errors(factory: Widgets.Factory) -> None:
     gear = factory.create_gear(99)

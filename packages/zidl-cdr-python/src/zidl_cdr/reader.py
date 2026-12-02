@@ -12,6 +12,7 @@ from .constants import (
     ByteOrder,
     Encapsulation,
     XcdrVersion,
+    as_byte_view,
     parse_encapsulation,
 )
 from .errors import (
@@ -74,7 +75,7 @@ class CdrReader:
         end: int | None = None,
         encapsulation: Encapsulation | None = None,
     ) -> None:
-        view = memoryview(data)
+        view = as_byte_view(data, "CdrReader input")
         limit = len(view) if end is None else end
         if origin < 0 or pos < origin or limit > len(view) or pos > limit:
             raise CdrInvalidDataError("invalid CdrReader bounds")

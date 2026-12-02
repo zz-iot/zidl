@@ -106,9 +106,21 @@ def encapsulation_id(
     return base + (1 if ord_ is ByteOrder.LITTLE else 0)
 
 
+def as_byte_view(data: bytes | bytearray | memoryview, ctx: str = "bytes") -> memoryview:
+    """Validate and return a contiguous 1-D unsigned-byte memoryview."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CdrInvalidDataError(f"{ctx} expects bytes-like, got {type(data).__name__}")
+    view = memoryview(data)
+    if view.ndim != 1 or not view.c_contiguous or view.format != "B":
+        raise CdrInvalidDataError(
+            f"{ctx} expects contiguous 1-D unsigned-byte view, got ndim={view.ndim} format={view.format!r}"
+        )
+    return view
+
+
 def parse_encapsulation(data: bytes | bytearray | memoryview) -> Encapsulation:
     """Parse and validate a 4-byte CDR encapsulation header."""
-    view = memoryview(data)
+    view = as_byte_view(data, "encapsulation header")
     if len(view) < 4:
         raise CdrTruncatedError("truncated CDR encapsulation header")
     encap_id = (view[0] << 8) | view[1]

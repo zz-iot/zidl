@@ -455,11 +455,22 @@ const CGen = struct {
             \\static PyObject *_zidl_py_handle_is_retired(PyObject *self_obj, PyObject *args) {
             \\    (void)args;
             \\    ZidlPyHandle *h = (ZidlPyHandle *)self_obj;
-            \\    int r = zidl_py_atomic_load(&h->retired) || h->ptr == NULL;
+            \\    void *p = NULL;
+            \\    int r = 0;
+            \\    if (g_handle_mu_inited) {
+            \\        zidl_py_mutex_lock(&g_handle_mu);
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\        zidl_py_mutex_unlock(&g_handle_mu);
+            \\    } else {
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\    }
+            \\    if (p == NULL) r = 1;
             \\
         );
         if (self.opts.handle_retire_query.len > 0) {
-            try self.print("    if (!r && {s}(h->ptr)) r = 1;\n", .{self.opts.handle_retire_query});
+            try self.print("    if (!r && {s}(p)) r = 1;\n", .{self.opts.handle_retire_query});
         }
         try self.write(
             \\    return PyBool_FromLong(r);
@@ -468,8 +479,19 @@ const CGen = struct {
             \\static PyObject *_zidl_py_handle_raw_ptr(PyObject *self_obj, PyObject *args) {
             \\    (void)args;
             \\    ZidlPyHandle *h = (ZidlPyHandle *)self_obj;
-            \\    if (zidl_py_atomic_load(&h->retired) || h->ptr == NULL) return PyLong_FromUnsignedLongLong(0);
-            \\    return PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)h->ptr);
+            \\    void *p = NULL;
+            \\    int r = 0;
+            \\    if (g_handle_mu_inited) {
+            \\        zidl_py_mutex_lock(&g_handle_mu);
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\        zidl_py_mutex_unlock(&g_handle_mu);
+            \\    } else {
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\    }
+            \\    if (r || p == NULL) return PyLong_FromUnsignedLongLong(0);
+            \\    return PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)p);
             \\}
             \\
             \\static PyObject *_zidl_py_handle_retire(PyObject *self_obj, PyObject *args) {
@@ -545,17 +567,28 @@ const CGen = struct {
             \\        return p;
             \\    }
             \\    ZidlPyHandle *h = (ZidlPyHandle *)obj;
-            \\    if (zidl_py_atomic_load(&h->retired) || h->ptr == NULL) {
+            \\    void *p = NULL;
+            \\    int r = 0;
+            \\    if (g_handle_mu_inited) {
+            \\        zidl_py_mutex_lock(&g_handle_mu);
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\        zidl_py_mutex_unlock(&g_handle_mu);
+            \\    } else {
+            \\        r = zidl_py_atomic_load(&h->retired);
+            \\        p = h->ptr;
+            \\    }
+            \\    if (r || p == NULL) {
             \\        if (is_retired_out) *is_retired_out = 1;
             \\        return NULL;
             \\    }
             \\
         );
         if (self.opts.handle_retire_query.len > 0) {
-            try self.print("    if ({s}(h->ptr)) {{ if (is_retired_out) *is_retired_out = 1; return NULL; }}\n", .{self.opts.handle_retire_query});
+            try self.print("    if ({s}(p)) {{ if (is_retired_out) *is_retired_out = 1; return NULL; }}\n", .{self.opts.handle_retire_query});
         }
         try self.write(
-            \\    return h->ptr;
+            \\    return p;
             \\}
             \\
             \\static PyObject *_zidl_py_register_types(PyObject *self, PyObject *args) {
@@ -647,7 +680,158 @@ const CGen = struct {
         } else {
             try self.write("    (void)reason;\n");
         }
-        try self.write("}\n#endif /* ZIDL_PY_IMPORT_RUNTIME */\n\n");
+        try self.write(
+            \\}
+            \\#endif /* ZIDL_PY_IMPORT_RUNTIME */
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_i64_range(PyObject *obj, int64_t lo, int64_t hi, int64_t *out) {
+            \\    long long v = PyLong_AsLongLong(obj);
+            \\    if (v == -1 && PyErr_Occurred()) return -1;
+            \\    if ((int64_t)v < lo || (int64_t)v > hi) {
+            \\        PyErr_SetString(PyExc_OverflowError, "integer out of IDL type range");
+            \\        return -1;
+            \\    }
+            \\    *out = (int64_t)v;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_u64_range(PyObject *obj, uint64_t hi, uint64_t *out) {
+            \\    unsigned long long v = PyLong_AsUnsignedLongLong(obj);
+            \\    if (v == (unsigned long long)-1 && PyErr_Occurred()) return -1;
+            \\    if ((uint64_t)v > hi) {
+            \\        PyErr_SetString(PyExc_OverflowError, "unsigned integer out of IDL type range");
+            \\        return -1;
+            \\    }
+            \\    *out = (uint64_t)v;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_decode_single_cp(PyObject *obj, uint32_t *cp_out) {
+            \\    if (!PyUnicode_Check(obj)) {
+            \\        PyErr_SetString(PyExc_TypeError, "expected single-character str");
+            \\        return -1;
+            \\    }
+            \\    Py_ssize_t slen = 0;
+            \\    const char *s = PyUnicode_AsUTF8AndSize(obj, &slen);
+            \\    if (!s) return -1;
+            \\    const unsigned char *u = (const unsigned char *)s;
+            \\    uint32_t cp = 0;
+            \\    Py_ssize_t need = 0;
+            \\    if (slen == 0) {
+            \\        PyErr_SetString(PyExc_ValueError, "expected single-character str, got empty str");
+            \\        return -1;
+            \\    }
+            \\    if (u[0] < 0x80) { cp = u[0]; need = 1; }
+            \\    else if ((u[0] & 0xE0) == 0xC0 && slen >= 2) { cp = ((uint32_t)(u[0] & 0x1F) << 6) | (uint32_t)(u[1] & 0x3F); need = 2; }
+            \\    else if ((u[0] & 0xF0) == 0xE0 && slen >= 3) { cp = ((uint32_t)(u[0] & 0x0F) << 12) | ((uint32_t)(u[1] & 0x3F) << 6) | (uint32_t)(u[2] & 0x3F); need = 3; }
+            \\    else if ((u[0] & 0xF8) == 0xF0 && slen >= 4) { cp = ((uint32_t)(u[0] & 0x07) << 18) | ((uint32_t)(u[1] & 0x3F) << 12) | ((uint32_t)(u[2] & 0x3F) << 6) | (uint32_t)(u[3] & 0x3F); need = 4; }
+            \\    else { PyErr_SetString(PyExc_ValueError, "invalid UTF-8 character"); return -1; }
+            \\    if (slen != need) {
+            \\        PyErr_SetString(PyExc_ValueError, "expected single-character str");
+            \\        return -1;
+            \\    }
+            \\    *cp_out = cp;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_char(PyObject *obj, char *out) {
+            \\    uint32_t cp = 0;
+            \\    if (_zidl_py_decode_single_cp(obj, &cp) < 0) return -1;
+            \\    if (cp > 0xFF) {
+            \\        PyErr_SetString(PyExc_ValueError, "char code point out of 0..255 range");
+            \\        return -1;
+            \\    }
+            \\    *out = (char)(unsigned char)cp;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static PyObject *_zidl_py_from_char(char c) {
+            \\    unsigned char uc = (unsigned char)c;
+            \\    if (uc < 0x80) {
+            \\        char b[2] = { c, '\0' };
+            \\        return PyUnicode_FromStringAndSize(b, 1);
+            \\    }
+            \\    char b[3] = { (char)(0xC0 | (uc >> 6)), (char)(0x80 | (uc & 0x3F)), '\0' };
+            \\    return PyUnicode_FromStringAndSize(b, 2);
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_wchar(PyObject *obj, uint16_t *out) {
+            \\    uint32_t cp = 0;
+            \\    if (_zidl_py_decode_single_cp(obj, &cp) < 0) return -1;
+            \\    if (cp > 0xFFFF) {
+            \\        PyErr_SetString(PyExc_ValueError, "wchar code point out of BMP range (0..65535)");
+            \\        return -1;
+            \\    }
+            \\    *out = (uint16_t)cp;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static PyObject *_zidl_py_from_wchar(uint16_t w) {
+            \\    union { uint16_t u; uint8_t b[2]; } _end = { 1 };
+            \\    int bo = _end.b[0] ? -1 : 1;
+            \\    return PyUnicode_DecodeUTF16((const char *)&w, 2, NULL, &bo);
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_wstring_alloc(PyObject *obj, uint16_t **out) {
+            \\    if (!PyUnicode_Check(obj)) {
+            \\        PyErr_SetString(PyExc_TypeError, "expected str for wstring");
+            \\        return -1;
+            \\    }
+            \\    PyObject *u16 = PyUnicode_AsUTF16String(obj);
+            \\    if (!u16) return -1;
+            \\    Py_ssize_t nbytes = PyBytes_Size(u16);
+            \\    const char *raw = PyBytes_AsString(u16);
+            \\    size_t units = (nbytes >= 2) ? (size_t)(nbytes - 2) / 2 : 0;
+            \\    uint16_t *buf = (uint16_t *)_zidl_py_alloc((units + 1) * sizeof(uint16_t));
+            \\    if (!buf) { Py_DECREF(u16); PyErr_NoMemory(); return -1; }
+            \\    if (units > 0) memcpy(buf, raw + 2, units * sizeof(uint16_t));
+            \\    buf[units] = 0;
+            \\    Py_DECREF(u16);
+            \\    *out = buf;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_wstring_bounded(PyObject *obj, uint16_t *out, size_t max_units) {
+            \\    if (!PyUnicode_Check(obj)) {
+            \\        PyErr_SetString(PyExc_TypeError, "expected str for wstring");
+            \\        return -1;
+            \\    }
+            \\    PyObject *u16 = PyUnicode_AsUTF16String(obj);
+            \\    if (!u16) return -1;
+            \\    Py_ssize_t nbytes = PyBytes_Size(u16);
+            \\    const char *raw = PyBytes_AsString(u16);
+            \\    size_t units = (nbytes >= 2) ? (size_t)(nbytes - 2) / 2 : 0;
+            \\    if (units > max_units) {
+            \\        Py_DECREF(u16);
+            \\        PyErr_SetString(PyExc_ValueError, "wstring exceeds declared bound");
+            \\        return -1;
+            \\    }
+            \\    if (units > 0) memcpy(out, raw + 2, units * sizeof(uint16_t));
+            \\    out[units] = 0;
+            \\    Py_DECREF(u16);
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static PyObject *_zidl_py_from_wstring(const uint16_t *ws) {
+            \\    if (!ws) return PyUnicode_FromString("");
+            \\    size_t units = 0;
+            \\    while (ws[units] != 0) units++;
+            \\    union { uint16_t u; uint8_t b[2]; } _end = { 1 };
+            \\    int bo = _end.b[0] ? -1 : 1;
+            \\    return PyUnicode_DecodeUTF16((const char *)ws, (Py_ssize_t)(units * 2), NULL, &bo);
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static void _zidl_py_free_wstring(uint16_t **p) {
+            \\    if (*p) {
+            \\        size_t units = 0;
+            \\        while ((*p)[units] != 0) units++;
+            \\        _zidl_py_free(*p, (units + 1) * sizeof(uint16_t));
+            \\        *p = NULL;
+            \\    }
+            \\}
+            \\
+            \\
+        );
     }
 
     fn emitStructForwardDecls(self: *CGen) !void {
@@ -938,47 +1122,73 @@ const CGen = struct {
     }
 
     fn emitPyToField(self: *CGen, tr: ir.TypeRef, dims: []const u64, py_expr: []const u8, c_target: []const u8, pad: []const u8) anyerror!void {
-        if (dims.len == 1 and cdr_skip.arrayTypedefOf(tr) == null) {
-            const elem_r = cdr_skip.resolveAlias(tr);
-            if (elem_r == .base and elem_r.base == .octet) {
-                try self.print("{s}if (PyBytes_Check({s}) && PyBytes_Size({s}) == {d}) memcpy({s}, PyBytes_AsString({s}), {d});\n", .{ pad, py_expr, py_expr, dims[0], c_target, py_expr, dims[0] });
-                return;
-            }
-            try self.print("{s}{{\n{s}    PyObject *_aseq = PySequence_Fast({s}, \"expected array\");\n", .{ pad, pad, py_expr });
-            try self.print("{s}    if (!_aseq) return -1;\n", .{pad});
-            try self.print("{s}    Py_ssize_t _an = PySequence_Size(_aseq);\n", .{pad});
-            try self.print("{s}    for (Py_ssize_t _ai = 0; _ai < _an && _ai < {d}; _ai++) {{\n", .{ pad, dims[0] });
-            try self.print("{s}        PyObject *_ael = PySequence_GetItem(_aseq, _ai);\n", .{pad});
-            try self.print("{s}        if (!_ael) {{ Py_DECREF(_aseq); return -1; }}\n", .{pad});
-            const elem_target = try std.fmt.allocPrint(self.alloc, "{s}[_ai]", .{c_target});
-            defer self.alloc.free(elem_target);
-            const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
-            defer self.alloc.free(sub_pad);
-            try self.emitPyToValue(tr, "_ael", elem_target, sub_pad);
-            try self.print("{s}        Py_DECREF(_ael);\n", .{pad});
-            try self.print("{s}    }}\n{s}    Py_DECREF(_aseq);\n{s}}}\n", .{ pad, pad, pad });
+        if (dims.len > 0) {
+            try self.emitPyToArray(tr, dims, py_expr, c_target, pad, 0);
             return;
         }
-        if (dims.len > 1) return; // multi-dim arrays not present in DCPS/zzdds structs
         try self.emitPyToValue(tr, py_expr, c_target, pad);
     }
 
-    fn emitPyToBase(self: *CGen, b: ast.BaseTypeSpec, py_expr: []const u8, c_target: []const u8, pad: []const u8, err_ret: []const u8) !void {
+    fn emitPyToArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, py_expr: []const u8, c_target: []const u8, pad: []const u8, depth: usize) anyerror!void {
+        if (dims.len == 1 and cdr_skip.arrayTypedefOf(tr) == null) {
+            const elem_r = cdr_skip.resolveAlias(tr);
+            if (elem_r == .base and elem_r.base == .octet) {
+                try self.print("{s}if (PyBytes_Check({s})) {{\n", .{ pad, py_expr });
+                try self.print("{s}    if (PyBytes_Size({s}) != {d}) {{ PyErr_SetString(PyExc_ValueError, \"octet array length mismatch\"); return -1; }}\n", .{ pad, py_expr, dims[0] });
+                try self.print("{s}    memcpy({s}, PyBytes_AsString({s}), {d});\n", .{ pad, c_target, py_expr, dims[0] });
+                try self.print("{s}}} else {{\n", .{pad});
+                try self.print("{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected octet array\");\n", .{ pad, depth, py_expr });
+                try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, depth });
+                try self.print("{s}    if (PySequence_Size(_aseq{d}) != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"octet array length mismatch\"); return -1; }}\n", .{ pad, depth, dims[0], depth });
+                try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
+                try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, depth, depth, depth });
+                try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth });
+                try self.print("{s}        uint64_t _av{d} = 0;\n", .{ pad, depth });
+                try self.print("{s}        if (_zidl_py_to_u64_range(_ael{d}, 255ULL, &_av{d}) < 0) {{ Py_DECREF(_ael{d}); Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth, depth, depth });
+                try self.print("{s}        ({s})[_ai{d}] = (uint8_t)_av{d};\n", .{ pad, c_target, depth, depth });
+                try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, depth });
+                try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, depth, pad });
+                return;
+            }
+        }
+        try self.print("{s}{{\n{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected array\");\n", .{ pad, pad, depth, py_expr });
+        try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, depth });
+        try self.print("{s}    Py_ssize_t _an{d} = PySequence_Size(_aseq{d});\n", .{ pad, depth, depth });
+        try self.print("{s}    if (_an{d} != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"fixed array length mismatch\"); return -1; }}\n", .{ pad, depth, dims[0], depth });
+        try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
+        try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, depth, depth, depth });
+        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth });
+        const elem_target = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_target, depth });
+        defer self.alloc.free(elem_target);
+        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{depth});
+        defer self.alloc.free(elem_py);
+        const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
+        defer self.alloc.free(sub_pad);
+        if (dims.len > 1) {
+            try self.emitPyToArray(tr, dims[1..], elem_py, elem_target, sub_pad, depth + 1);
+        } else {
+            try self.emitPyToValue(tr, elem_py, elem_target, sub_pad);
+        }
+        try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, depth });
+        try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, depth, pad });
+    }
+
+    fn emitPyToBase(self: *CGen, b: ast.BaseTypeSpec, py_expr: []const u8, c_target: []const u8, pad: []const u8, err_stmt: []const u8) !void {
         switch (b) {
-            .boolean => try self.print("{s}{s} = PyObject_IsTrue({s}) ? true : false;\n", .{ pad, c_target, py_expr }),
-            .int8 => try self.print("{s}{s} = (int8_t)PyLong_AsLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .octet, .uint8 => try self.print("{s}{s} = (uint8_t)PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .char => try self.print("{s}{{ Py_ssize_t _clen = 0; const char *_cs = PyUnicode_AsUTF8AndSize({s}, &_clen); if (!_cs) return {s}; {s} = _clen > 0 ? _cs[0] : '\\0'; }}\n", .{ pad, py_expr, err_ret, c_target }),
-            .wchar => try self.print("{s}{s} = (uint16_t)PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .short, .int16 => try self.print("{s}{s} = (int16_t)PyLong_AsLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .unsigned_short, .uint16 => try self.print("{s}{s} = (uint16_t)PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .long, .int32 => try self.print("{s}{s} = (int32_t)PyLong_AsLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .unsigned_long, .uint32 => try self.print("{s}{s} = (uint32_t)PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .long_long, .int64 => try self.print("{s}{s} = (int64_t)PyLong_AsLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .unsigned_long_long, .uint64 => try self.print("{s}{s} = (uint64_t)PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .float => try self.print("{s}{s} = (float)PyFloat_AsDouble({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            .double, .long_double => try self.print("{s}{s} = PyFloat_AsDouble({s}); if (PyErr_Occurred()) return {s};\n", .{ pad, c_target, py_expr, err_ret }),
-            else => {},
+            .boolean => try self.print("{s}{{ int _bv = PyObject_IsTrue({s}); if (_bv < 0) {s} {s} = _bv ? true : false; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .int8 => try self.print("{s}{{ int64_t _iv = 0; if (_zidl_py_to_i64_range({s}, -128LL, 127LL, &_iv) < 0) {s} {s} = (int8_t)_iv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .octet, .uint8 => try self.print("{s}{{ uint64_t _uv = 0; if (_zidl_py_to_u64_range({s}, 255ULL, &_uv) < 0) {s} {s} = (uint8_t)_uv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .char => try self.print("{s}if (_zidl_py_to_char({s}, &({s})) < 0) {s}\n", .{ pad, py_expr, c_target, err_stmt }),
+            .wchar => try self.print("{s}if (_zidl_py_to_wchar({s}, &({s})) < 0) {s}\n", .{ pad, py_expr, c_target, err_stmt }),
+            .short, .int16 => try self.print("{s}{{ int64_t _iv = 0; if (_zidl_py_to_i64_range({s}, -32768LL, 32767LL, &_iv) < 0) {s} {s} = (int16_t)_iv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .unsigned_short, .uint16 => try self.print("{s}{{ uint64_t _uv = 0; if (_zidl_py_to_u64_range({s}, 65535ULL, &_uv) < 0) {s} {s} = (uint16_t)_uv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .long, .int32 => try self.print("{s}{{ int64_t _iv = 0; if (_zidl_py_to_i64_range({s}, -2147483648LL, 2147483647LL, &_iv) < 0) {s} {s} = (int32_t)_iv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .unsigned_long, .uint32 => try self.print("{s}{{ uint64_t _uv = 0; if (_zidl_py_to_u64_range({s}, 4294967295ULL, &_uv) < 0) {s} {s} = (uint32_t)_uv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .long_long, .int64 => try self.print("{s}{{ int64_t _iv = 0; if (_zidl_py_to_i64_range({s}, INT64_MIN, INT64_MAX, &_iv) < 0) {s} {s} = _iv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .unsigned_long_long, .uint64 => try self.print("{s}{{ uint64_t _uv = 0; if (_zidl_py_to_u64_range({s}, UINT64_MAX, &_uv) < 0) {s} {s} = _uv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .float => try self.print("{s}{{ double _fv = PyFloat_AsDouble({s}); if (PyErr_Occurred()) {s} {s} = (float)_fv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .double => try self.print("{s}{{ double _fv = PyFloat_AsDouble({s}); if (PyErr_Occurred()) {s} {s} = _fv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            else => return error.UnsupportedInterfaceType,
         }
     }
 
@@ -992,24 +1202,33 @@ const CGen = struct {
         }
         const r = cdr_skip.resolveAlias(tr);
         switch (r) {
-            .base => |b| try self.emitPyToBase(b, py_expr, c_target, pad, "-1"),
+            .base => |b| try self.emitPyToBase(b, py_expr, c_target, pad, "return -1;"),
             .string => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{{\n{s}    Py_ssize_t _slen = 0; const char *_s = PyUnicode_AsUTF8AndSize({s}, &_slen);\n{s}    if (!_s) return -1;\n{s}    size_t _cp = (size_t)_slen < {d} ? (size_t)_slen : {d};\n{s}    if (_cp) memcpy({s}, _s, _cp); {s}[_cp] = '\\0';\n{s}}}\n", .{ pad, pad, py_expr, pad, pad, n, n, pad, c_target, c_target, pad });
+                    try self.print("{s}{{\n{s}    Py_ssize_t _slen = 0; const char *_s = PyUnicode_AsUTF8AndSize({s}, &_slen);\n{s}    if (!_s) return -1;\n{s}    if ((size_t)_slen > {d}) {{ PyErr_SetString(PyExc_ValueError, \"bounded string exceeds bound\"); return -1; }}\n{s}    if (_slen > 0) memcpy({s}, _s, (size_t)_slen); {s}[_slen] = '\\0';\n{s}}}\n", .{ pad, pad, py_expr, pad, pad, n, pad, c_target, c_target, pad });
                 } else {
                     try self.print("{s}{{\n{s}    Py_ssize_t _slen = 0; const char *_s = PyUnicode_AsUTF8AndSize({s}, &_slen);\n{s}    if (!_s) return -1;\n{s}    {s} = _zidl_py_strdup(_s, (size_t)_slen);\n{s}    if (!({s})) {{ PyErr_NoMemory(); return -1; }}\n{s}}}\n", .{ pad, pad, py_expr, pad, pad, c_target, pad, c_target, pad });
+                }
+            },
+            .wstring => |bound| {
+                if (bound) |n| {
+                    try self.print("{s}if (_zidl_py_to_wstring_bounded({s}, {s}, {d}) < 0) return -1;\n", .{ pad, py_expr, c_target, n });
+                } else {
+                    try self.print("{s}if (_zidl_py_to_wstring_alloc({s}, &({s})) < 0) return -1;\n", .{ pad, py_expr, c_target });
                 }
             },
             .named => |td| switch (td) {
                 .enum_ => |e| {
                     const cn = try self.cName(e.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s} = ({s})PyLong_AsLongLong({s}); if (PyErr_Occurred()) return -1;\n", .{ pad, c_target, cn, py_expr });
+                    try self.print("{s}{{ int64_t _ev = 0; if (_zidl_py_to_i64_range({s}, -2147483648LL, 2147483647LL, &_ev) < 0) return -1; {s} = ({s})_ev; }}\n", .{ pad, py_expr, c_target, cn });
                 },
                 .bitmask => |bm| {
                     const cn = try self.cName(bm.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s} = ({s})PyLong_AsUnsignedLongLong({s}); if (PyErr_Occurred()) return -1;\n", .{ pad, c_target, cn, py_expr });
+                    const bits: u7 = @intCast(bm.annotations.bit_bound orelse 32);
+                    const max_u: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
+                    try self.print("{s}{{ uint64_t _bv = 0; if (_zidl_py_to_u64_range({s}, {d}ULL, &_bv) < 0) return -1; {s} = ({s})_bv; }}\n", .{ pad, py_expr, max_u, c_target, cn });
                 },
                 .struct_ => |s| {
                     const cn = try self.cName(s.qualified_name);
@@ -1022,11 +1241,13 @@ const CGen = struct {
                     try self.print("{s}{s} = ({s})_zidl_py_handle_ptr({s}, NULL);\n", .{ pad, c_target, cn, py_expr });
                 },
                 .typedef => |t| {
-                    if (t.dimensions.len == 1) {
-                        try self.emitPyToField(t.type_ref, t.dimensions, py_expr, c_target, pad);
+                    if (t.dimensions.len > 0) {
+                        try self.emitPyToArray(t.type_ref, t.dimensions, py_expr, c_target, pad, 0);
+                    } else {
+                        try self.emitPyToValue(t.type_ref, py_expr, c_target, pad);
                     }
                 },
-                else => {},
+                else => return error.UnsupportedInterfaceType,
             },
             .sequence => |seq| {
                 // Inline anonymous sequence inside a struct (e.g. `sequence<QosPolicyCount> policies;` in dcps.idl)
@@ -1035,18 +1256,30 @@ const CGen = struct {
                 const c_elem = try self.cTypeName(elem);
                 defer self.alloc.free(c_elem);
                 if (elem_r == .base and elem_r.base == .octet) {
-                    try self.print(
-                        \\{s}if (PyBytes_Check({s})) {{
-                        \\{s}    Py_ssize_t _sn = PyBytes_Size({s});
-                        \\{s}    if (_sn > 0) {{
-                        \\{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn);
-                        \\{s}        if (!({s})._buffer) {{ PyErr_NoMemory(); return -1; }}
-                        \\{s}        memcpy(({s})._buffer, PyBytes_AsString({s}), (size_t)_sn);
-                        \\{s}        ({s})._length = (uint32_t)_sn; ({s})._maximum = (uint32_t)_sn; ({s})._release = true;
-                        \\{s}    }}
-                        \\{s}}}
-                        \\
-                    , .{ pad, py_expr, pad, py_expr, pad, pad, c_target, pad, c_target, pad, c_target, py_expr, pad, c_target, c_target, c_target, pad, pad });
+                    try self.print("{s}if (PyBytes_Check({s})) {{\n", .{ pad, py_expr });
+                    try self.print("{s}    Py_ssize_t _sn = PyBytes_Size({s});\n", .{ pad, py_expr });
+                    try self.print("{s}    if (_sn > 0) {{\n", .{pad});
+                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn);\n", .{ pad, c_target });
+                    try self.print("{s}        if (!({s})._buffer) {{ PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
+                    try self.print("{s}        memcpy(({s})._buffer, PyBytes_AsString({s}), (size_t)_sn);\n", .{ pad, c_target, py_expr });
+                    try self.print("{s}        ({s})._length = (uint32_t)_sn; ({s})._maximum = (uint32_t)_sn; ({s})._release = true;\n", .{ pad, c_target, c_target, c_target });
+                    try self.print("{s}    }}\n{s}}} else {{\n", .{ pad, pad });
+                    try self.print("{s}    PyObject *_oseq = PySequence_Fast({s}, \"expected bytes or octet sequence\");\n", .{ pad, py_expr });
+                    try self.print("{s}    if (!_oseq) return -1;\n", .{pad});
+                    try self.print("{s}    Py_ssize_t _sn = PySequence_Size(_oseq);\n", .{pad});
+                    try self.print("{s}    if (_sn > 0) {{\n", .{pad});
+                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn);\n", .{ pad, c_target });
+                    try self.print("{s}        if (!({s})._buffer) {{ Py_DECREF(_oseq); PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
+                    try self.print("{s}        ({s})._maximum = (uint32_t)_sn; ({s})._release = true;\n", .{ pad, c_target, c_target });
+                    try self.print("{s}        for (Py_ssize_t _si = 0; _si < _sn; _si++) {{\n", .{pad});
+                    try self.print("{s}            PyObject *_sel = PySequence_GetItem(_oseq, _si);\n", .{pad});
+                    try self.print("{s}            if (!_sel) {{ ({s})._length = (uint32_t)_si; Py_DECREF(_oseq); return -1; }}\n", .{ pad, c_target });
+                    try self.print("{s}            uint64_t _ov = 0;\n", .{pad});
+                    try self.print("{s}            if (_zidl_py_to_u64_range(_sel, 255ULL, &_ov) < 0) {{ ({s})._length = (uint32_t)_si; Py_DECREF(_sel); Py_DECREF(_oseq); return -1; }}\n", .{ pad, c_target });
+                    try self.print("{s}            ({s})._buffer[_si] = (uint8_t)_ov;\n", .{ pad, c_target });
+                    try self.print("{s}            Py_DECREF(_sel);\n", .{pad});
+                    try self.print("{s}            ({s})._length = (uint32_t)(_si + 1);\n", .{ pad, c_target });
+                    try self.print("{s}        }}\n{s}    }}\n{s}    Py_DECREF(_oseq);\n{s}}}\n", .{ pad, pad, pad, pad });
                 } else {
                     try self.print("{s}{{\n{s}    PyObject *_iseq = PySequence_Fast({s}, \"expected sequence\");\n{s}    if (!_iseq) return -1;\n{s}    Py_ssize_t _in = PySequence_Size(_iseq);\n{s}    if (_in > 0) {{\n", .{ pad, pad, py_expr, pad, pad, pad });
                     try self.print("{s}        ({s})._buffer = ({s} *)_zidl_py_alloc((size_t)_in * sizeof({s}));\n", .{ pad, c_target, c_elem, c_elem });
@@ -1062,31 +1295,39 @@ const CGen = struct {
                     try self.print("{s}            Py_DECREF(_iel);\n{s}            ({s})._length = (uint32_t)(_ii + 1);\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq);\n{s}}}\n", .{ pad, pad, c_target, pad, pad, pad, pad });
                 }
             },
-            else => {},
+            else => return error.UnsupportedInterfaceType,
         }
     }
 
     fn emitFieldToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
+        if (dims.len > 0) {
+            try self.emitArrayToPy(tr, dims, c_expr, py_out, pad, 0);
+            return;
+        }
+        try self.emitValueToPy(tr, c_expr, py_out, pad);
+    }
+
+    fn emitArrayToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, py_out: []const u8, pad: []const u8, depth: usize) anyerror!void {
         if (dims.len == 1 and cdr_skip.arrayTypedefOf(tr) == null) {
             const elem_r = cdr_skip.resolveAlias(tr);
             if (elem_r == .base and elem_r.base == .octet) {
                 try self.print("{s}{s} = PyBytes_FromStringAndSize((const char *)({s}), {d});\n", .{ pad, py_out, c_expr, dims[0] });
                 return;
             }
-            try self.print("{s}{s} = PyList_New({d});\n{s}if ({s}) {{\n{s}    for (size_t _ai = 0; _ai < {d}; _ai++) {{\n{s}        PyObject *_ael = NULL;\n", .{ pad, py_out, dims[0], pad, py_out, pad, dims[0], pad });
-            const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})[_ai]", .{c_expr});
-            defer self.alloc.free(elem_expr);
-            const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
-            defer self.alloc.free(sub_pad);
-            try self.emitValueToPy(tr, elem_expr, "_ael", sub_pad);
-            try self.print("{s}        if (!_ael) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_ai, _ael);\n{s}    }}\n{s}}}\n", .{ pad, py_out, py_out, pad, py_out, pad, pad });
-            return;
         }
+        try self.print("{s}{s} = PyList_New({d});\n{s}if ({s}) {{\n{s}    for (size_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n{s}        PyObject *_ael{d} = NULL;\n", .{ pad, py_out, dims[0], pad, py_out, pad, depth, depth, dims[0], depth, pad, depth });
+        const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_expr, depth });
+        defer self.alloc.free(elem_expr);
+        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{depth});
+        defer self.alloc.free(elem_py);
+        const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
+        defer self.alloc.free(sub_pad);
         if (dims.len > 1) {
-            try self.print("{s}{s} = PyList_New(0);\n", .{ pad, py_out });
-            return;
+            try self.emitArrayToPy(tr, dims[1..], elem_expr, elem_py, sub_pad, depth + 1);
+        } else {
+            try self.emitValueToPy(tr, elem_expr, elem_py, sub_pad);
         }
-        try self.emitValueToPy(tr, c_expr, py_out, pad);
+        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_ai{d}, _ael{d});\n{s}    }}\n{s}}}\n", .{ pad, depth, py_out, py_out, pad, py_out, depth, depth, pad, pad });
     }
 
     fn emitValueToPy(self: *CGen, tr: ir.TypeRef, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
@@ -1106,12 +1347,14 @@ const CGen = struct {
             .base => |b| switch (b) {
                 .boolean => try self.print("{s}{s} = PyBool_FromLong(({s}) ? 1 : 0);\n", .{ pad, py_out, c_expr }),
                 .int8, .short, .int16, .long, .int32, .long_long, .int64 => try self.print("{s}{s} = PyLong_FromLongLong((long long)({s}));\n", .{ pad, py_out, c_expr }),
-                .octet, .uint8, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64, .wchar => try self.print("{s}{s} = PyLong_FromUnsignedLongLong((unsigned long long)({s}));\n", .{ pad, py_out, c_expr }),
-                .char => try self.print("{s}{{ char _cb[2] = {{ (char)({s}), '\\0' }}; {s} = PyUnicode_FromStringAndSize(_cb, 1); }}\n", .{ pad, c_expr, py_out }),
-                .float, .double, .long_double => try self.print("{s}{s} = PyFloat_FromDouble((double)({s}));\n", .{ pad, py_out, c_expr }),
-                else => try self.print("{s}Py_INCREF(Py_None); {s} = Py_None;\n", .{ pad, py_out }),
+                .octet, .uint8, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => try self.print("{s}{s} = PyLong_FromUnsignedLongLong((unsigned long long)({s}));\n", .{ pad, py_out, c_expr }),
+                .char => try self.print("{s}{s} = _zidl_py_from_char((char)({s}));\n", .{ pad, py_out, c_expr }),
+                .wchar => try self.print("{s}{s} = _zidl_py_from_wchar((uint16_t)({s}));\n", .{ pad, py_out, c_expr }),
+                .float, .double => try self.print("{s}{s} = PyFloat_FromDouble((double)({s}));\n", .{ pad, py_out, c_expr }),
+                else => return error.UnsupportedInterfaceType,
             },
             .string => try self.print("{s}{s} = PyUnicode_FromString(({s}) ? ({s}) : \"\");\n", .{ pad, py_out, c_expr, c_expr }),
+            .wstring => try self.print("{s}{s} = _zidl_py_from_wstring({s});\n", .{ pad, py_out, c_expr }),
             .named => |td| switch (td) {
                 .enum_ => |e| try self.print("{s}{s} = _zidl_py_wrap_enum(\"{s}\", (long long)({s}));\n", .{ pad, py_out, e.qualified_name, c_expr }),
                 .bitmask => |bm| try self.print("{s}{s} = _zidl_py_wrap_enum(\"{s}\", (long long)({s}));\n", .{ pad, py_out, bm.qualified_name, c_expr }),
@@ -1126,13 +1369,13 @@ const CGen = struct {
                     try self.print("{s}{s} = _zidl_py_box_in_callback((void *)({s}), {s});\n", .{ pad, py_out, c_expr, tag });
                 },
                 .typedef => |t| {
-                    if (t.dimensions.len == 1) {
-                        try self.emitFieldToPy(t.type_ref, t.dimensions, c_expr, py_out, pad);
+                    if (t.dimensions.len > 0) {
+                        try self.emitArrayToPy(t.type_ref, t.dimensions, c_expr, py_out, pad, 0);
                     } else {
-                        try self.print("{s}Py_INCREF(Py_None); {s} = Py_None;\n", .{ pad, py_out });
+                        try self.emitValueToPy(t.type_ref, c_expr, py_out, pad);
                     }
                 },
-                else => try self.print("{s}Py_INCREF(Py_None); {s} = Py_None;\n", .{ pad, py_out }),
+                else => return error.UnsupportedInterfaceType,
             },
             .sequence => |seq| {
                 const elem = seq.element.*;
@@ -1149,12 +1392,30 @@ const CGen = struct {
                     try self.print("{s}        if (!_sel) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_si, _sel);\n{s}    }}\n{s}}}\n", .{ pad, py_out, py_out, pad, py_out, pad, pad });
                 }
             },
-            else => try self.print("{s}Py_INCREF(Py_None); {s} = Py_None;\n", .{ pad, py_out }),
+            else => return error.UnsupportedInterfaceType,
         }
     }
 
+    fn emitCleanupArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, pad: []const u8, depth: usize) anyerror!void {
+        if (!elemNeedsCleanup(tr)) return;
+        try self.print("{s}for (size_t _ci{d} = 0; _ci{d} < {d}; _ci{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
+        const el = try std.fmt.allocPrint(self.alloc, "({s})[_ci{d}]", .{ c_expr, depth });
+        defer self.alloc.free(el);
+        const sp = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+        defer self.alloc.free(sp);
+        if (dims.len > 1) {
+            try self.emitCleanupArray(tr, dims[1..], el, sp, depth + 1);
+        } else {
+            try self.emitCleanupField(tr, &.{}, el, sp);
+        }
+        try self.print("{s}}}\n", .{pad});
+    }
+
     fn emitCleanupField(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, pad: []const u8) anyerror!void {
-        if (dims.len > 0) return;
+        if (dims.len > 0) {
+            try self.emitCleanupArray(tr, dims, c_expr, pad, 0);
+            return;
+        }
         if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0) {
             const cn = try self.cName(tr.named.typedef.qualified_name);
             defer self.alloc.free(cn);
@@ -1168,11 +1429,21 @@ const CGen = struct {
                     try self.print("{s}if ({s}) {{ _zidl_py_free({s}, strlen({s}) + 1); {s} = NULL; }}\n", .{ pad, c_expr, c_expr, c_expr, c_expr });
                 }
             },
+            .wstring => |bound| {
+                if (bound == null) {
+                    try self.print("{s}_zidl_py_free_wstring(&({s}));\n", .{ pad, c_expr });
+                }
+            },
             .named => |td| switch (td) {
                 .struct_ => |s| {
                     const cn = try self.cName(s.qualified_name);
                     defer self.alloc.free(cn);
                     try self.print("{s}_zidl_py_cleanup_{s}(&({s}));\n", .{ pad, cn, c_expr });
+                },
+                .typedef => |t| {
+                    if (t.dimensions.len > 0) {
+                        try self.emitCleanupArray(t.type_ref, t.dimensions, c_expr, pad, 0);
+                    }
                 },
                 else => {},
             },
@@ -1201,8 +1472,13 @@ const CGen = struct {
         const r = cdr_skip.resolveAlias(tr);
         return switch (r) {
             .string => |b| b == null,
+            .wstring => |b| b == null,
             .sequence => true,
-            .named => |td| td == .struct_,
+            .named => |td| switch (td) {
+                .struct_ => true,
+                .typedef => |t| elemNeedsCleanup(t.type_ref),
+                else => false,
+            },
             else => false,
         };
     }
@@ -1221,7 +1497,7 @@ const CGen = struct {
                 try self.print("static void _zidl_py_cb_{s}_{s}(", .{ cb_cn, op.name });
                 for (op.params, 0..) |p, idx| {
                     if (idx > 0) try self.write(", ");
-                    const ct = try self.cCallbackParamType(p.type_ref);
+                    const ct = try self.cCallbackParamType(p);
                     defer self.alloc.free(ct);
                     try self.print("{s} p{d}", .{ ct, idx });
                 }
@@ -1246,12 +1522,18 @@ const CGen = struct {
                 try self.write("    if (!_args) { Py_DECREF(_fn); PyErr_Clear(); _zidl_py_report_listener_failure(2); PyGILState_Release(_gstate); return; }\n");
                 for (op.params, 0..) |p, idx| {
                     try self.write("    {\n        PyObject *_pv = NULL;\n");
-                    const pexpr = if (isStructTypeRef(p.type_ref))
-                        try std.fmt.allocPrint(self.alloc, "*p{d}", .{idx})
-                    else
-                        try std.fmt.allocPrint(self.alloc, "p{d}", .{idx});
-                    defer self.alloc.free(pexpr);
-                    try self.emitValueToPy(p.type_ref, pexpr, "_pv", "        ");
+                    const by_ptr = (p.mode == .out or p.mode == .inout) or !isCPrimitiveParam(p.type_ref);
+                    if (by_ptr) {
+                        const pexpr = try std.fmt.allocPrint(self.alloc, "*p{d}", .{idx});
+                        defer self.alloc.free(pexpr);
+                        try self.print("        if (p{d} != NULL) {{\n", .{idx});
+                        try self.emitValueToPy(p.type_ref, pexpr, "_pv", "            ");
+                        try self.write("        } else { Py_INCREF(Py_None); _pv = Py_None; }\n");
+                    } else {
+                        const pexpr = try std.fmt.allocPrint(self.alloc, "p{d}", .{idx});
+                        defer self.alloc.free(pexpr);
+                        try self.emitValueToPy(p.type_ref, pexpr, "_pv", "        ");
+                    }
                     try self.write("        if (!_pv) {\n");
                     if (self.opts.listener_failure_report.len > 0) {
                         try self.write("            PyErr_Clear(); _zidl_py_report_listener_failure(2);\n");
@@ -1259,7 +1541,7 @@ const CGen = struct {
                         try self.write("            PyErr_Print();\n");
                     }
                     try self.write("            Py_DECREF(_args); Py_DECREF(_fn); PyGILState_Release(_gstate); return;\n        }\n");
-                    if (isEntityTypeRef(p.type_ref)) {
+                    if (isEntityTypeRef(p.type_ref) and !by_ptr) {
                         try self.print("        if (p{d} != NULL && _pv == Py_None) {{ Py_DECREF(_pv); Py_DECREF(_args); Py_DECREF(_fn); PyGILState_Release(_gstate); return; }}\n", .{idx});
                     }
                     try self.print("        PyTuple_SetItem(_args, {d}, _pv);\n    }}\n", .{idx});
@@ -1376,10 +1658,18 @@ const CGen = struct {
             try self.write("    }\n");
         }
 
-        // Declare & marshal C parameters.
+        // Phase A: Declare & zero-initialize all C parameters so a conversion
+        // error in any later parameter can safely jump to _zidl_fail and clean up.
         var has_cleanup = false;
+        var has_cb_param = false;
         for (op.params, 0..) |p, idx| {
-            try self.emitParamPrep(p, idx, &has_cleanup);
+            try self.emitParamDecl(p, idx, &has_cleanup, &has_cb_param);
+        }
+
+        // Phase B: Marshal Python arguments into C parameters.
+        var has_fail_label = false;
+        for (op.params, 0..) |p, idx| {
+            try self.emitParamPrep(p, idx, &has_fail_label);
         }
 
         // Invoke C function with GIL released.
@@ -1444,6 +1734,22 @@ const CGen = struct {
         } else {
             try self.write("    Py_RETURN_NONE;\n");
         }
+        if (has_fail_label) {
+            try self.write("_zidl_fail:\n");
+            if (has_cb_param) {
+                for (op.params, 0..) |p, idx| {
+                    if (isCallbackTypeRef(p.type_ref)) {
+                        try self.print("    if (_cb_ctx_{d}) {{ zidl_py_release_listener_data(_cb_ctx_{d}); _cb_ctx_{d} = NULL; }}\n", .{ idx, idx, idx });
+                    }
+                }
+            }
+            if (has_cleanup) {
+                for (op.params, 0..) |p, idx| {
+                    try self.emitParamCleanup(p, idx);
+                }
+            }
+            try self.write("    return NULL;\n");
+        }
         try self.write("}\n\n");
     }
 
@@ -1468,13 +1774,13 @@ const CGen = struct {
         }
     }
 
-    fn emitParamPrep(self: *CGen, p: ir.Parameter, idx: usize, has_cleanup: *bool) !void {
+    fn emitParamDecl(self: *CGen, p: ir.Parameter, idx: usize, has_cleanup: *bool, has_cb_param: *bool) !void {
         const is_mut = (p.mode == .out or p.mode == .inout);
         if (isCallbackTypeRef(p.type_ref)) {
             const cb_cn = try self.cName(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named));
             defer self.alloc.free(cb_cn);
-            try self.print("    {s} _c_p{d}; zidl_py_listener_ctx *_cb_ctx_{d} = NULL;\n", .{ cb_cn, idx, idx });
-            try self.print("    if (_zidl_py_fill_cb_{s}(_py_p{d}, &_c_p{d}, &_cb_ctx_{d}) < 0) return NULL;\n", .{ cb_cn, idx, idx, idx });
+            has_cb_param.* = true;
+            try self.print("    {s} _c_p{d}; memset(&_c_p{d}, 0, sizeof(_c_p{d})); zidl_py_listener_ctx *_cb_ctx_{d} = NULL;\n", .{ cb_cn, idx, idx, idx, idx });
             return;
         }
         if (isSeqTypedef(p.type_ref)) {
@@ -1482,9 +1788,6 @@ const CGen = struct {
             defer self.alloc.free(cn);
             has_cleanup.* = true;
             try self.print("    {s} _c_p{d}; memset(&_c_p{d}, 0, sizeof(_c_p{d}));\n", .{ cn, idx, idx, idx });
-            if (p.mode != .out) {
-                try self.print("    if (_zidl_py_to_{s}(_py_p{d}, &_c_p{d}) < 0) {{ _zidl_py_cleanup_{s}(&_c_p{d}); return NULL; }}\n", .{ cn, idx, idx, cn, idx });
-            }
             return;
         }
         if (isStructTypeRef(p.type_ref)) {
@@ -1493,9 +1796,6 @@ const CGen = struct {
             has_cleanup.* = true;
             try self.print("    {s} _c_p{d}; memset(&_c_p{d}, 0, sizeof(_c_p{d}));\n", .{ cn, idx, idx, idx });
             try self.print("    int _p{d}_is_none = (_py_p{d} == Py_None);\n", .{ idx, idx });
-            if (p.mode != .out) {
-                try self.print("    if (!_p{d}_is_none && _zidl_py_to_{s}(_py_p{d}, &_c_p{d}) < 0) {{ _zidl_py_cleanup_{s}(&_c_p{d}); return NULL; }}\n", .{ idx, cn, idx, idx, cn, idx });
-            }
             return;
         }
         const r = cdr_skip.resolveAlias(p.type_ref);
@@ -1504,15 +1804,96 @@ const CGen = struct {
                 if (is_mut) {
                     has_cleanup.* = true;
                     try self.print("    char *_c_p{d} = NULL;\n", .{idx});
+                } else {
+                    try self.print("    const char *_c_p{d} = NULL;\n", .{idx});
+                }
+            },
+            .wstring => {
+                has_cleanup.* = true;
+                try self.print("    uint16_t *_c_p{d} = NULL;\n", .{idx});
+            },
+            .named => |td| switch (td) {
+                .interface => |iface| {
+                    const cn = try self.cName(iface.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("    {s} _c_p{d} = NULL;\n", .{ cn, idx });
+                },
+                .enum_ => |e| {
+                    const cn = try self.cName(e.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("    {s} _c_p{d} = ({s})0;\n", .{ cn, idx, cn });
+                },
+                .bitmask => |bm| {
+                    const cn = try self.cName(bm.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("    {s} _c_p{d} = ({s})0;\n", .{ cn, idx, cn });
+                },
+                else => return error.UnsupportedInterfaceType,
+            },
+            .base => {
+                const ct = try self.cTypeName(p.type_ref);
+                defer self.alloc.free(ct);
+                try self.print("    {s} _c_p{d} = 0;\n", .{ ct, idx });
+            },
+            else => return error.UnsupportedInterfaceType,
+        }
+    }
+
+    fn emitParamPrep(self: *CGen, p: ir.Parameter, idx: usize, has_fail_label: *bool) !void {
+        const is_mut = (p.mode == .out or p.mode == .inout);
+        if (isCallbackTypeRef(p.type_ref)) {
+            const cb_cn = try self.cName(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named));
+            defer self.alloc.free(cb_cn);
+            has_fail_label.* = true;
+            try self.print("    if (_zidl_py_fill_cb_{s}(_py_p{d}, &_c_p{d}, &_cb_ctx_{d}) < 0) goto _zidl_fail;\n", .{ cb_cn, idx, idx, idx });
+            return;
+        }
+        if (isSeqTypedef(p.type_ref)) {
+            if (p.mode != .out) {
+                const cn = try self.cName(p.type_ref.named.typedef.qualified_name);
+                defer self.alloc.free(cn);
+                has_fail_label.* = true;
+                try self.print("    if (_zidl_py_to_{s}(_py_p{d}, &_c_p{d}) < 0) goto _zidl_fail;\n", .{ cn, idx, idx });
+            }
+            return;
+        }
+        if (isStructTypeRef(p.type_ref)) {
+            if (p.mode != .out) {
+                const cn = try self.cName(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named));
+                defer self.alloc.free(cn);
+                has_fail_label.* = true;
+                try self.print("    if (!_p{d}_is_none && _zidl_py_to_{s}(_py_p{d}, &_c_p{d}) < 0) goto _zidl_fail;\n", .{ idx, cn, idx, idx });
+            }
+            return;
+        }
+        const r = cdr_skip.resolveAlias(p.type_ref);
+        switch (r) {
+            .string => {
+                if (is_mut) {
                     if (p.mode == .inout) {
+                        has_fail_label.* = true;
                         try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{\n", .{ idx, idx });
                         try self.print("        PyObject *_h0 = PyList_GetItem(_py_p{d}, 0);\n", .{idx});
-                        try self.print("        if (_h0 != Py_None) {{ Py_ssize_t _sl{d} = 0; const char *_s{d} = PyUnicode_AsUTF8AndSize(_h0, &_sl{d}); if (!_s{d}) return NULL; _c_p{d} = _zidl_py_strdup(_s{d}, (size_t)_sl{d}); if (!_c_p{d}) {{ PyErr_NoMemory(); return NULL; }} }}\n", .{ idx, idx, idx, idx, idx, idx, idx, idx });
+                        try self.print("        if (_h0 != Py_None) {{ Py_ssize_t _sl{d} = 0; const char *_s{d} = PyUnicode_AsUTF8AndSize(_h0, &_sl{d}); if (!_s{d}) goto _zidl_fail; _c_p{d} = _zidl_py_strdup(_s{d}, (size_t)_sl{d}); if (!_c_p{d}) {{ PyErr_NoMemory(); goto _zidl_fail; }} }}\n", .{ idx, idx, idx, idx, idx, idx, idx, idx });
                         try self.write("    }\n");
                     }
                 } else {
-                    try self.print("    const char *_c_p{d} = NULL;\n", .{idx});
-                    try self.print("    if (_py_p{d} != Py_None) {{ Py_ssize_t _sl{d} = 0; _c_p{d} = PyUnicode_AsUTF8AndSize(_py_p{d}, &_sl{d}); if (!_c_p{d}) return NULL; }}\n", .{ idx, idx, idx, idx, idx, idx });
+                    has_fail_label.* = true;
+                    try self.print("    if (_py_p{d} != Py_None) {{ Py_ssize_t _sl{d} = 0; _c_p{d} = PyUnicode_AsUTF8AndSize(_py_p{d}, &_sl{d}); if (!_c_p{d}) goto _zidl_fail; }}\n", .{ idx, idx, idx, idx, idx, idx });
+                }
+            },
+            .wstring => {
+                if (is_mut) {
+                    if (p.mode == .inout) {
+                        has_fail_label.* = true;
+                        try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{\n", .{ idx, idx });
+                        try self.print("        PyObject *_h0 = PyList_GetItem(_py_p{d}, 0);\n", .{idx});
+                        try self.print("        if (_h0 != Py_None && _zidl_py_to_wstring_alloc(_h0, &_c_p{d}) < 0) goto _zidl_fail;\n", .{idx});
+                        try self.write("    }\n");
+                    }
+                } else {
+                    has_fail_label.* = true;
+                    try self.print("    if (_py_p{d} != Py_None && _zidl_py_to_wstring_alloc(_py_p{d}, &_c_p{d}) < 0) goto _zidl_fail;\n", .{ idx, idx, idx });
                 }
             },
             .named => |td| switch (td) {
@@ -1520,71 +1901,64 @@ const CGen = struct {
                     const cn = try self.cName(iface.qualified_name);
                     defer self.alloc.free(cn);
                     if (is_mut) {
-                        try self.print("    {s} _c_p{d} = NULL;\n", .{ cn, idx });
                         if (p.mode == .inout) {
                             try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) _c_p{d} = ({s})_zidl_py_handle_ptr(PyList_GetItem(_py_p{d}, 0), NULL);\n", .{ idx, idx, idx, cn, idx });
                         }
                     } else {
-                        try self.print("    {s} _c_p{d} = ({s})_zidl_py_handle_ptr(_py_p{d}, NULL);\n", .{ cn, idx, cn, idx });
+                        try self.print("    _c_p{d} = ({s})_zidl_py_handle_ptr(_py_p{d}, NULL);\n", .{ idx, cn, idx });
                     }
                 },
                 .enum_ => |e| {
                     const cn = try self.cName(e.qualified_name);
                     defer self.alloc.free(cn);
                     if (is_mut) {
-                        try self.print("    {s} _c_p{d} = ({s})0;\n", .{ cn, idx, cn });
                         if (p.mode == .inout) {
-                            try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{ _c_p{d} = ({s})PyLong_AsLongLong(PyList_GetItem(_py_p{d}, 0)); if (PyErr_Occurred()) return NULL; }}\n", .{ idx, idx, idx, cn, idx });
+                            has_fail_label.* = true;
+                            try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{ int64_t _ev{d} = 0; if (_zidl_py_to_i64_range(PyList_GetItem(_py_p{d}, 0), -2147483648LL, 2147483647LL, &_ev{d}) < 0) goto _zidl_fail; _c_p{d} = ({s})_ev{d}; }}\n", .{ idx, idx, idx, idx, idx, idx, cn, idx });
                         }
                     } else {
-                        try self.print("    {s} _c_p{d} = ({s})PyLong_AsLongLong(_py_p{d}); if (PyErr_Occurred()) return NULL;\n", .{ cn, idx, cn, idx });
+                        has_fail_label.* = true;
+                        try self.print("    {{ int64_t _ev{d} = 0; if (_zidl_py_to_i64_range(_py_p{d}, -2147483648LL, 2147483647LL, &_ev{d}) < 0) goto _zidl_fail; _c_p{d} = ({s})_ev{d}; }}\n", .{ idx, idx, idx, idx, cn, idx });
                     }
                 },
                 .bitmask => |bm| {
                     const cn = try self.cName(bm.qualified_name);
                     defer self.alloc.free(cn);
+                    const bits: u7 = @intCast(bm.annotations.bit_bound orelse 32);
+                    const max_u: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
                     if (is_mut) {
-                        try self.print("    {s} _c_p{d} = ({s})0;\n", .{ cn, idx, cn });
                         if (p.mode == .inout) {
-                            try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{ _c_p{d} = ({s})PyLong_AsUnsignedLongLong(PyList_GetItem(_py_p{d}, 0)); if (PyErr_Occurred()) return NULL; }}\n", .{ idx, idx, idx, cn, idx });
+                            has_fail_label.* = true;
+                            try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{ uint64_t _bv{d} = 0; if (_zidl_py_to_u64_range(PyList_GetItem(_py_p{d}, 0), {d}ULL, &_bv{d}) < 0) goto _zidl_fail; _c_p{d} = ({s})_bv{d}; }}\n", .{ idx, idx, idx, idx, max_u, idx, idx, cn, idx });
                         }
                     } else {
-                        try self.print("    {s} _c_p{d} = ({s})PyLong_AsUnsignedLongLong(_py_p{d}); if (PyErr_Occurred()) return NULL;\n", .{ cn, idx, cn, idx });
+                        has_fail_label.* = true;
+                        try self.print("    {{ uint64_t _bv{d} = 0; if (_zidl_py_to_u64_range(_py_p{d}, {d}ULL, &_bv{d}) < 0) goto _zidl_fail; _c_p{d} = ({s})_bv{d}; }}\n", .{ idx, idx, max_u, idx, idx, cn, idx });
                     }
                 },
-                else => {
-                    const ct = try self.cTypeName(p.type_ref);
-                    defer self.alloc.free(ct);
-                    try self.print("    {s} _c_p{d} = 0;\n", .{ ct, idx });
-                },
+                else => unreachable,
             },
             .base => |b| {
-                const ct = try self.cTypeName(p.type_ref);
-                defer self.alloc.free(ct);
                 if (is_mut) {
-                    try self.print("    {s} _c_p{d} = 0;\n", .{ ct, idx });
                     if (p.mode == .inout) {
+                        has_fail_label.* = true;
                         try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{\n", .{ idx, idx });
                         try self.print("        PyObject *_h0 = PyList_GetItem(_py_p{d}, 0);\n", .{idx});
                         const tgt = try std.fmt.allocPrint(self.alloc, "_c_p{d}", .{idx});
                         defer self.alloc.free(tgt);
-                        try self.emitPyToBase(b, "_h0", tgt, "        ", "NULL");
+                        try self.emitPyToBase(b, "_h0", tgt, "        ", "goto _zidl_fail;");
                         try self.write("    }\n");
                     }
                 } else {
-                    try self.print("    {s} _c_p{d};\n", .{ ct, idx });
+                    has_fail_label.* = true;
                     const tgt = try std.fmt.allocPrint(self.alloc, "_c_p{d}", .{idx});
                     defer self.alloc.free(tgt);
                     const pexpr = try std.fmt.allocPrint(self.alloc, "_py_p{d}", .{idx});
                     defer self.alloc.free(pexpr);
-                    try self.emitPyToBase(b, pexpr, tgt, "    ", "NULL");
+                    try self.emitPyToBase(b, pexpr, tgt, "    ", "goto _zidl_fail;");
                 }
             },
-            else => {
-                const ct = try self.cTypeName(p.type_ref);
-                defer self.alloc.free(ct);
-                try self.print("    {s} _c_p{d}; memset(&_c_p{d}, 0, sizeof(_c_p{d}));\n", .{ ct, idx, idx, idx });
-            },
+            else => unreachable,
         }
     }
 
@@ -1622,7 +1996,7 @@ const CGen = struct {
             return;
         }
         const r = cdr_skip.resolveAlias(p.type_ref);
-        if (r == .base or r == .string or (r == .named and (r.named == .enum_ or r.named == .bitmask or r.named == .interface))) {
+        if (r == .base or r == .string or r == .wstring or (r == .named and (r.named == .enum_ or r.named == .bitmask or r.named == .interface))) {
             try self.print("    if (!_wb_err && PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{\n", .{ idx, idx });
             try self.write("        PyObject *_wv = NULL;\n");
             const cexpr = try std.fmt.allocPrint(self.alloc, "_c_p{d}", .{idx});
@@ -1643,6 +2017,8 @@ const CGen = struct {
             try self.print("    _zidl_py_cleanup_{s}(&_c_p{d});\n", .{ cn, idx });
         } else if ((p.mode == .out or p.mode == .inout) and cdr_skip.resolveAlias(p.type_ref) == .string) {
             try self.print("    if (_c_p{d}) {{ _zidl_py_free(_c_p{d}, strlen(_c_p{d}) + 1); _c_p{d} = NULL; }}\n", .{ idx, idx, idx, idx });
+        } else if (cdr_skip.resolveAlias(p.type_ref) == .wstring) {
+            try self.print("    _zidl_py_free_wstring(&_c_p{d});\n", .{idx});
         }
     }
 
@@ -1787,7 +2163,36 @@ const CGen = struct {
 
     // ── C type name helpers ───────────────────────────────────────────────────
 
-    fn cTypeName(self: *CGen, tr: ir.TypeRef) ![]u8 {
+    fn cSeqTypeName(self: *CGen, elem: ir.TypeRef) anyerror![]u8 {
+        const key = switch (elem) {
+            .base => |b| try self.alloc.dupe(u8, switch (b) {
+                .boolean => "bool",
+                .int8 => "int8_t",
+                .octet, .uint8 => "uint8_t",
+                .char => "char",
+                .wchar => "uint16_t",
+                .short, .int16 => "int16_t",
+                .unsigned_short, .uint16 => "uint16_t",
+                .long, .int32 => "int32_t",
+                .unsigned_long, .uint32 => "uint32_t",
+                .long_long, .int64 => "int64_t",
+                .unsigned_long_long, .uint64 => "uint64_t",
+                .float => "float",
+                .double => "double",
+                .long_double => "long_double",
+                else => return error.UnsupportedInterfaceType,
+            }),
+            .named => |td| try self.cName(ir.typeDeclQualifiedName(td)),
+            .sequence => |inner| try self.cSeqTypeName(inner.element.*),
+            .string => |b| if (b) |n| try std.fmt.allocPrint(self.alloc, "string{d}", .{n}) else try self.alloc.dupe(u8, "string"),
+            .wstring => |b| if (b) |n| try std.fmt.allocPrint(self.alloc, "wstring{d}", .{n}) else try self.alloc.dupe(u8, "wstring"),
+            else => return error.UnsupportedInterfaceType,
+        };
+        defer self.alloc.free(key);
+        return std.fmt.allocPrint(self.alloc, "{s}_seq", .{key});
+    }
+
+    fn cTypeName(self: *CGen, tr: ir.TypeRef) anyerror![]u8 {
         if (tr == .named and tr.named == .typedef) {
             return self.cName(tr.named.typedef.qualified_name);
         }
@@ -1808,27 +2213,45 @@ const CGen = struct {
                 .float => "float",
                 .double => "double",
                 .long_double => "long double",
-                else => "void *",
+                else => return error.UnsupportedInterfaceType,
             }),
             .string => self.alloc.dupe(u8, "char *"),
             .wstring => self.alloc.dupe(u8, "uint16_t *"),
+            .sequence => |seq| self.cSeqTypeName(seq.element.*),
             .named => |td| self.cName(ir.typeDeclQualifiedName(td)),
-            else => self.alloc.dupe(u8, "void *"),
+            else => error.UnsupportedInterfaceType,
         };
     }
 
-    fn cCallbackParamType(self: *CGen, tr: ir.TypeRef) ![]u8 {
-        if (isStructTypeRef(tr)) {
-            const cn = try self.cName(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(tr).named));
-            defer self.alloc.free(cn);
-            return std.fmt.allocPrint(self.alloc, "const {s} *", .{cn});
-        }
-        if (cdr_skip.resolveAlias(tr) == .string) {
-            return self.alloc.dupe(u8, "const char *");
-        }
-        return self.cTypeName(tr);
+    fn cCallbackParamType(self: *CGen, p: ir.Parameter) ![]u8 {
+        const base = try self.cTypeName(p.type_ref);
+        defer self.alloc.free(base);
+        return switch (p.mode) {
+            .in_ => switch (p.type_ref) {
+                .string => self.alloc.dupe(u8, "const char *"),
+                .wstring => self.alloc.dupe(u8, "const uint16_t *"),
+                else => if (isCPrimitiveParam(p.type_ref))
+                    self.alloc.dupe(u8, base)
+                else
+                    std.fmt.allocPrint(self.alloc, "const {s} *", .{base}),
+            },
+            .out, .inout => std.fmt.allocPrint(self.alloc, "{s} *", .{base}),
+        };
     }
 };
+
+fn isCPrimitiveParam(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .base, .string, .wstring => true,
+        .named => |td| switch (td) {
+            .typedef => |t| isCPrimitiveParam(t.type_ref),
+            .enum_, .bitmask, .bitset => true,
+            .interface => |iface| !ir.isCallbackInterface(iface),
+            else => false,
+        },
+        else => false,
+    };
+}
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -1906,4 +2329,197 @@ fn pyIdent(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
         }
     }
     return alloc.dupe(u8, name);
+}
+
+const testing = std.testing;
+const parser_mod = @import("../parser.zig");
+const semantic_mod = @import("../semantic/root.zig");
+
+fn genCExt(alloc: std.mem.Allocator, src: []const u8, opts: interface.Options) ![]u8 {
+    var ast_arena = std.heap.ArenaAllocator.init(alloc);
+    defer ast_arena.deinit();
+    var p = parser_mod.Parser.init(src, ast_arena.allocator());
+    const ast_spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(alloc);
+    try generateCSource(alloc, &ir_spec, opts, &out);
+    return out.toOwnedSlice(alloc);
+}
+
+test "python_capi: comprehensive C-ABI marshaling, imported types, and cdr allocator" {
+    const dep_src =
+        \\module Dep {
+        \\    struct BaseInfo {
+        \\        string<16> tag;
+        \\        wstring<8> wtag;
+        \\        @optional long opt_base;
+        \\    };
+        \\    typedef sequence<octet> Bytes;
+        \\    typedef sequence<BaseInfo> BaseInfoSeq;
+        \\    @callback interface DepListener {
+        \\        void on_info(in BaseInfo info, in Bytes raw);
+        \\    };
+        \\};
+    ;
+    const main_src =
+        \\module Api {
+        \\    const long RC_OK = 0;
+        \\    @success_result(RC_OK) typedef long ReturnCode_t;
+        \\    enum Kind { K0, K1 };
+        \\    @bit_bound(64) bitmask Mask64 { M0, M1 };
+        \\    typedef long Grid2x2[2][2];
+        \\    typedef sequence<string> StrSeq;
+        \\    typedef sequence<Kind> KindSeq;
+        \\
+        \\    struct ChildInfo : Dep::BaseInfo {
+        \\        boolean b;
+        \\        int8 i8;
+        \\        octet u8;
+        \\        short s16;
+        \\        unsigned short u16;
+        \\        long s32;
+        \\        unsigned long u32;
+        \\        long long s64;
+        \\        unsigned long long u64;
+        \\        float f32;
+        \\        double f64;
+        \\        char ch;
+        \\        wchar wch;
+        \\        string str;
+        \\        wstring wstr;
+        \\        Kind k;
+        \\        Mask64 m64;
+        \\        Grid2x2 grid;
+        \\        octet buf4[4];
+        \\        sequence<octet> inline_bytes;
+        \\        sequence<long> inline_longs;
+        \\        @optional string opt_note;
+        \\    };
+        \\
+        \\    @callback interface MyListener {
+        \\        void on_event(in long code, in ChildInfo info, in sequence<octet> data, inout long count);
+        \\    };
+        \\
+        \\    interface Item {
+        \\        long get_id();
+        \\    };
+        \\
+        \\    typedef sequence<Item> ItemSeq;
+        \\
+        \\    @standalone interface Service {
+        \\        @constructor Service open(in string name);
+        \\        @destructor ReturnCode_t close();
+        \\        @finalizer void release();
+        \\        void all_in(in boolean b, in int8 i8, in octet u8, in short s16, in unsigned short u16,
+        \\                    in long s32, in unsigned long u32, in long long s64, in unsigned long long u64,
+        \\                    in float f32, in double f64, in char c, in wchar wc,
+        \\                    in string s, in wstring ws, in Kind k, in Mask64 m, in ChildInfo ci,
+        \\                    in Dep::Bytes bytes, in StrSeq strs, in KindSeq kinds, in ItemSeq items);
+        \\        void all_inout(inout boolean b, inout int8 i8, inout octet u8, inout short s16,
+        \\                       inout unsigned short u16, inout long s32, inout unsigned long u32,
+        \\                       inout long long s64, inout unsigned long long u64, inout float f32,
+        \\                       inout double f64, inout char c, inout wchar wc, inout string s,
+        \\                       inout wstring ws, inout Kind k, inout Mask64 m, inout ChildInfo ci,
+        \\                       inout Dep::Bytes bytes, inout StrSeq strs, inout Item item);
+        \\        void set_listeners(in MyListener a, in Dep::DepListener b);
+        \\        string ret_str();
+        \\        wstring ret_wstr();
+        \\        boolean ret_bool();
+        \\        float ret_f32();
+        \\        double ret_f64();
+        \\        char ret_char();
+        \\        wchar ret_wchar();
+        \\        unsigned long long ret_u64();
+        \\        Kind ret_enum();
+        \\        Mask64 ret_mask();
+        \\        ChildInfo ret_struct();
+        \\    };
+        \\};
+    ;
+    const alloc = testing.allocator;
+    var base_arena = std.heap.ArenaAllocator.init(alloc);
+    defer base_arena.deinit();
+    var p_dep = parser_mod.Parser.init(dep_src, base_arena.allocator());
+    const dep_spec = try p_dep.parseSpecification();
+    var dep_az = try semantic_mod.Analyzer.init(alloc);
+    defer dep_az.deinit();
+    try dep_az.analyze(&dep_spec);
+
+    var main_arena = std.heap.ArenaAllocator.init(alloc);
+    defer main_arena.deinit();
+    var p_main = parser_mod.Parser.init(main_src, main_arena.allocator());
+    const main_spec = try p_main.parseSpecification();
+    var main_az = try semantic_mod.Analyzer.init(alloc);
+    defer main_az.deinit();
+    try main_az.preloadScope(dep_az.global_scope);
+    try main_az.analyze(&main_spec);
+
+    var ir_spec = try ir.buildWithImportedUnits(
+        alloc,
+        &main_spec,
+        main_az.global_scope,
+        &.{"Dep"},
+        &.{.{ .ast_spec = &dep_spec, .scope = dep_az.global_scope }},
+        &.{"dep"},
+        false,
+    );
+    defer ir_spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try generateCSource(alloc, &ir_spec, .{
+        .input_stem = "api",
+        .generate_interfaces = true,
+        .python_c_api_cdr_allocator = true,
+        .python_init_hook = "api_init_hook",
+        .handle_retire_hook = "api_retire",
+        .handle_retire_query = "api_is_retired",
+    }, &out);
+
+    try testing.expect(std.mem.indexOf(u8, out.items, "#include \"dep.h\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "zidl_cdr_alloc") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "_zidl_py_to_Api_ChildInfo") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "_zidl_py_to_Dep_Bytes") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "_zidl_py_cb_Api_MyListener_on_event") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "api_init_hook") != null);
+}
+
+test "python_capi: unsupported C-ABI field and parameter types fail explicitly" {
+    const fixed_struct =
+        \\module Bad {
+        \\    struct HasFixed { fixed<5, 2> price; };
+        \\    interface Svc { void send(in HasFixed x); };
+        \\};
+    ;
+    try testing.expectError(error.UnsupportedInterfaceType, genCExt(testing.allocator, fixed_struct, .{
+        .input_stem = "bad",
+        .generate_interfaces = true,
+    }));
+
+    const map_struct =
+        \\module BadMap {
+        \\    struct HasMap { map<long, long> m; };
+        \\    interface Svc { void send(in HasMap x); };
+        \\};
+    ;
+    try testing.expectError(error.UnsupportedInterfaceType, genCExt(testing.allocator, map_struct, .{
+        .input_stem = "bad_map",
+        .generate_interfaces = true,
+    }));
+
+    const any_struct =
+        \\module BadAny {
+        \\    struct HasAny { any v; };
+        \\    interface Svc { void send(in HasAny x); };
+        \\};
+    ;
+    try testing.expectError(error.UnsupportedInterfaceType, genCExt(testing.allocator, any_struct, .{
+        .input_stem = "bad_any",
+        .generate_interfaces = true,
+    }));
 }

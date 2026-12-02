@@ -58,6 +58,97 @@ def main() -> int:
         check(ctr == [42], f"bump counter mismatch: {ctr!r}")
         check(lbl == ["count=42"], f"bump label mismatch: {lbl!r}")
 
+        # Extra struct: char, wchar, wstring, 2D long array, octet[4], bitmask, @optional
+        ex_in = Rich.Extra(
+            ch="\u00e9",
+            wch="\u03a9",
+            wmsg="hello-\u2603-\U0001F600",
+            matrix=[[1, 2], [3, 4]],
+            raw4=b"\x01\x02\x03\x04",
+            perm_flags=Rich.Flags.FLAG_A | Rich.Flags.FLAG_B,
+            opt_num=14,
+        )
+        ex_out = Rich.Extra()
+        check(sess.roundtrip_extra(ex_in, ex_out) == Rich.RC_OK, "roundtrip_extra OK")
+        check(ex_out.ch == "\u00e9", f"extra.ch mismatch: {ex_out.ch!r}")
+        check(ex_out.wch == "\u03a9", f"extra.wch mismatch: {ex_out.wch!r}")
+        check(ex_out.wmsg == "hello-\u2603-\U0001F600", f"extra.wmsg mismatch: {ex_out.wmsg!r}")
+        check(ex_out.matrix == [[2, 3], [4, 5]], f"extra.matrix mismatch: {ex_out.matrix!r}")
+        check(ex_out.raw4 == b"\x01\x02\x03\x04", f"extra.raw4 mismatch: {ex_out.raw4!r}")
+        check(ex_out.perm_flags == (Rich.Flags.FLAG_A | Rich.Flags.FLAG_B), f"extra.perm_flags mismatch: {ex_out.perm_flags!r}")
+        check(ex_out.opt_num == 42, f"extra.opt_num mismatch: {ex_out.opt_num!r}")
+
+        # @optional = None round-trip
+        ex_none = Rich.Extra(ch="A", wch="B", wmsg="", matrix=[[0, 0], [0, 0]], raw4=b"\x00\x00\x00\x00", perm_flags=Rich.Flags(0), opt_num=None)
+        ex_none_out = Rich.Extra(opt_num=99)
+        check(sess.roundtrip_extra(ex_none, ex_none_out) == Rich.RC_OK, "roundtrip_extra(None) OK")
+        check(ex_none_out.opt_num is None, f"extra.opt_num should be None: {ex_none_out.opt_num!r}")
+
+        # Scalar range checks + char/wchar marshaling
+        check(
+            sess.check_scalars(
+                255, -32768, 4000000000, -9000000000000, 18000000000000000000,
+                "\u00e9", "\u03a9", Rich.Flags.FLAG_A | Rich.Flags.FLAG_B,
+            ) == Rich.RC_OK,
+            "check_scalars boundary values OK",
+        )
+        for bad_args, exc_ty in (
+            ((256, 0, 0, 0, 0, "a", "b", Rich.Flags(0)), OverflowError),
+            ((-1, 0, 0, 0, 0, "a", "b", Rich.Flags(0)), OverflowError),
+            ((0, 40000, 0, 0, 0, "a", "b", Rich.Flags(0)), OverflowError),
+            ((0, 0, -1, 0, 0, "a", "b", Rich.Flags(0)), OverflowError),
+            ((0, 0, 0, 0, 0, "ab", "b", Rich.Flags(0)), ValueError),
+            ((0, 0, 0, 0, 0, "\u03a9", "b", Rich.Flags(0)), ValueError),
+            ((0, 0, 0, 0, 0, "a", "ab", Rich.Flags(0)), ValueError),
+            ((0, 0, 0, 0, 0, "a", "\U0001F600", Rich.Flags(0)), ValueError),
+            ((0, 0, 0, 0, 0, "a", "b", 1 << 20), OverflowError),
+        ):
+            try:
+                sess.check_scalars(*bad_args)
+                raise AssertionError(f"expected {exc_ty.__name__} for {bad_args!r}")
+            except exc_ty:
+                pass
+
+        # Entity out and inout parameters
+        cloned_slot: list[Rich.Session | None] = [None]
+        check(sess.clone_out(cloned_slot) == Rich.RC_OK, "clone_out OK")
+        cloned = cloned_slot[0]
+        check(isinstance(cloned, Rich.Session), f"clone_out produced Session, got {cloned!r}")
+        assert cloned is not None
+        check(Rich.Session.active_count() == 2, "active_count == 2 after clone_out")
+
+        # Mutate cloned threads to 99, then swap_inout with sess (threads=8)
+        check(cloned.set_config(Rich.Config(name="cloned", threads=99, run_mode=Rich.Mode.MODE_IDLE, token=b"")) == Rich.RC_OK, "set cloned cfg")
+        inout_slot: list[Rich.Session | None] = [cloned]
+        check(sess.swap_inout(inout_slot) == Rich.RC_OK, "swap_inout OK")
+        check(inout_slot[0] is sess, f"swap_inout updated slot to sess, got {inout_slot[0]!r}")
+        got_s = Rich.Config()
+        check(sess.get_config(got_s) == Rich.RC_OK and got_s.threads == 99, "sess received cloned threads")
+        check(cloned.destroy() == Rich.RC_OK, "destroy cloned OK")
+        check(Rich.Session.active_count() == 1, "active_count == 1 after destroying clone")
+
+        # Sequence + struct callback parameter trampoline
+        received: list[tuple[list[int], str, int]] = []
+
+        class MyDataListener(Rich.DataListener):
+            def on_longs(self, vals: list[int], cfg: Rich.Config) -> None:
+                received.append((list(vals), cfg.name, cfg.threads))
+
+        check(sess.set_data_listener(MyDataListener()) == Rich.RC_OK, "set_data_listener OK")
+        check(sess.emit_data([10, 20, 30]) == Rich.RC_OK, "emit_data OK")
+        check(received == [([10, 20, 30], "beta", 99)], f"data listener mismatch: {received!r}")
+        check(sess.set_data_listener(None) == Rich.RC_OK, "clear data listener OK")
+
+        # Failed argument marshaling cleans up earlier prepared heap-allocated struct args (verified under Valgrind).
+        try:
+            sess.fail_cleanup_test(
+                Rich.Config(name="should-not-leak", threads=1, run_mode=Rich.Mode.MODE_ACTIVE, token=b"heap-bytes"),
+                256,
+            )
+            raise AssertionError("expected OverflowError in fail_cleanup_test")
+        except OverflowError:
+            pass
+
     # Exiting `with` ran @finalizer release() and retired the handle.
     check(Rich.Session.active_count() == 0, "active_count == 0 after with")
     check(sess.destroy() == Rich.RC_ALREADY_DELETED, "retired session returns RC_ALREADY_DELETED")

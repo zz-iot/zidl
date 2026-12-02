@@ -25,7 +25,10 @@ def main() -> int:
         "assert 'zidl_cdr' not in sys.modules;"
         "d = features.PyFeat.Derived();"
         "assert d.version == 7 and d.count is None and len(d.entity_guid) == 16;"
-        "assert features.PyFeat.MAGIC == 42 and features.PyFeat.TAG == 'zidl'"
+        "assert features.PyFeat.MAGIC == 42 and features.PyFeat.TAG == 'zidl';"
+        "assert features.PyFeat.UTF8_TAG == 'caf\\u00e9-\\u03a9';"
+        "cb = features.OuterMod.InnerMod.ChildBox(x=3, y='ok'); assert cb.x == 3 and cb.y == 'ok';"
+        "assert hasattr(features, 'IfaceOnlyMod')"
     )
     subprocess.run([sys.executable, "-I", "-B", "-c", probe], check=True, env=dict(os.environ, PATH=""))
 
@@ -34,7 +37,16 @@ def main() -> int:
     sys.path.insert(0, gen_dir)
 
     import zidl_cdr  # noqa: E402
-    from features import PyFeat  # noqa: E402
+    from features import PyFeat, OuterMod, IfaceOnlyMod  # noqa: E402
+
+    # UTF-8 constant preservation
+    assert PyFeat.UTF8_TAG == "caf\u00e9-\u03a9"
+    assert PyFeat.UTF8_TAG.encode("utf-8") == b"caf\xc3\xa9-\xce\xa9"
+
+    # Nested module inheritance + skipped-interface-only module
+    assert IfaceOnlyMod is not None
+    child = OuterMod.InnerMod.ChildBox(x=123, y="nested")
+    assert OuterMod.InnerMod.ChildBox.from_cdr(child.to_cdr()) == child
 
     # Defaults + inheritance
     d0 = PyFeat.Derived()
@@ -56,7 +68,7 @@ def main() -> int:
         state=PyFeat.Status(99),  # unknown wire enum value!
         small=PyFeat.SmallEnum.B,
         perms=PyFeat.Perm.READ | PyFeat.Perm.EXEC,
-        bit_flags=PyFeat.Bits(flag=True, mode=5, level=12),
+        bit_flags=PyFeat.Bits(flag=True, mode=5, level=12, delta=-9),
         prim_map={1: 10, 2: 20},
         str_map={"k1": 100, "k2": 200},
     )
@@ -123,6 +135,32 @@ def main() -> int:
         eu_dec = PyFeat.EnumUnion.from_cdr(eu.to_cdr(version=ver))
         assert eu_dec == eu and int(eu_dec.discriminator) == 77 and eu_dec.fallback == 3.5
 
+    # Default arm setter picks an unclaimed discriminant (never an explicitly claimed label).
+    eu_def = PyFeat.EnumUnion()
+    eu_def.fallback = 9.25
+    assert eu_def.discriminator not in (PyFeat.Status.OK, PyFeat.Status.WARN, PyFeat.Status.ERR)
+    assert eu_def.fallback == 9.25
+    assert PyFeat.EnumUnion.from_cdr(eu_def.to_cdr()) == eu_def
+
+    tu_def = PyFeat.TriUnion()
+    tu_def.d_val = 4.5
+    assert tu_def.discriminator == PyFeat.TriState.TRI_C
+    assert tu_def.d_val == 4.5
+    assert PyFeat.TriUnion.from_cdr(tu_def.to_cdr()) == tu_def
+
+    # Bitset field range validation + signed bitfield sign-extension
+    for bad_bits in (
+        PyFeat.Bits(flag=False, mode=8, level=0, delta=0),
+        PyFeat.Bits(flag=False, mode=-1, level=0, delta=0),
+        PyFeat.Bits(flag=False, mode=0, level=0, delta=16),
+        PyFeat.Bits(flag=False, mode=0, level=0, delta=-17),
+    ):
+        try:
+            bad_bits.serialize(zidl_cdr.CdrWriter())
+            raise AssertionError(f"expected CdrBoundsError for {bad_bits!r}")
+        except zidl_cdr.CdrBoundsError:
+            pass
+
     mu = PyFeat.MutUnion()
     mu.s = "mutable-arm"
     assert PyFeat.MutUnion.from_cdr(mu.to_cdr(version=2)) == mu
@@ -130,6 +168,36 @@ def main() -> int:
         mu.to_cdr(version=1)
         raise AssertionError("XCDR1 mutable union must fail")
     except zidl_cdr.CdrUnsupportedEncodingError:
+        pass
+
+    # Mutable union decode rejects mismatched arm member_id for decoded discriminator.
+    wm = zidl_cdr.CdrWriter(version=2, order=zidl_cdr.ByteOrder.LITTLE)
+    wm.write_encap_header(PyFeat.MutUnion.EXTENSIBILITY)
+    with wm.dheader():
+        with wm.emheader(0, must_understand=True):
+            wm.write_i32(1)  # expects arm id 10 (i)
+        with wm.emheader(20, must_understand=False):
+            wm.write_string("wrong-arm")  # arm id 20 (s)
+    try:
+        PyFeat.MutUnion.from_cdr(wm.to_bytes())
+        raise AssertionError("mismatched mutable union arm should fail")
+    except zidl_cdr.CdrInvalidDataError:
+        pass
+
+    # Mutable union decode rejects payloads containing multiple arm members.
+    wm2 = zidl_cdr.CdrWriter(version=2, order=zidl_cdr.ByteOrder.LITTLE)
+    wm2.write_encap_header(PyFeat.MutUnion.EXTENSIBILITY)
+    with wm2.dheader():
+        with wm2.emheader(0, must_understand=True):
+            wm2.write_i32(1)
+        with wm2.emheader(10, must_understand=False):
+            wm2.write_i32(42)
+        with wm2.emheader(20, must_understand=False):
+            wm2.write_string("extra-arm")
+    try:
+        PyFeat.MutUnion.from_cdr(wm2.to_bytes())
+        raise AssertionError("multiple mutable union arms should fail")
+    except zidl_cdr.CdrInvalidDataError:
         pass
 
     # Map duplicate key rejection
@@ -147,7 +215,7 @@ def main() -> int:
         w.write_u32(0)  # status
         w.write_u8(0)  # small
         w.write_u16(0)  # perms
-        w.write_u8(0)  # bits
+        w.write_u16(0)  # bits (13 bits -> 2 bytes)
         # prim_map with duplicate key 5
         w.write_u32(2)
         w.write_i32(5)

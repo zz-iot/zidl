@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from .constants import as_byte_view
 from .errors import CdrBoundsError, CdrInvalidDataError, CdrTruncatedError
 
 
@@ -46,27 +47,33 @@ def encode_fixed(digits: int, scale: int, value: Decimal | int | str) -> bytes:
     sign_bit, tup_digits, exponent = dec.as_tuple()
     assert isinstance(exponent, int)
 
-    # Convert dec * 10**scale to an exact integer without float precision loss.
-    shift = exponent + scale
-    raw_int = 0
-    for d in tup_digits:
-        raw_int = raw_int * 10 + d
+    # Trim leading/trailing zeros before any power-of-10 math so extreme
+    # exponents (e.g. 1e1000000000 or 1e-1000000000) fail in O(len(digits)).
+    first_nz = 0
+    while first_nz < len(tup_digits) and tup_digits[first_nz] == 0:
+        first_nz += 1
 
-    if shift >= 0:
-        scaled = raw_int * (10**shift)
+    if first_nz == len(tup_digits):
+        scaled = 0
     else:
-        divisor = 10 ** (-shift)
-        if raw_int % divisor != 0:
+        last_nz = len(tup_digits) - 1
+        while last_nz > first_nz and tup_digits[last_nz] == 0:
+            last_nz -= 1
+        sig = tup_digits[first_nz : last_nz + 1]
+        eff_exp = exponent + (len(tup_digits) - 1 - last_nz)
+        shift = eff_exp + scale
+        if shift < 0:
             raise CdrBoundsError(
                 f"fixed<{digits},{scale}> value {dec} has precision finer than scale {scale}"
             )
-        scaled = raw_int // divisor
-
-    limit = 10**digits
-    if scaled >= limit:
-        raise CdrBoundsError(
-            f"fixed<{digits},{scale}> value {dec} exceeds {digits} decimal digits"
-        )
+        if len(sig) + shift > digits:
+            raise CdrBoundsError(
+                f"fixed<{digits},{scale}> value {dec} exceeds {digits} decimal digits"
+            )
+        raw_int = 0
+        for d in sig:
+            raw_int = raw_int * 10 + d
+        scaled = raw_int * (10**shift)
 
     out = bytearray(n)
     # Negative zero normalizes to 0xC (positive), matching packages/zidl-cdr/src/cdr_fixed.zig.
@@ -92,7 +99,7 @@ def decode_fixed(
 ) -> Decimal:
     """Decode CDR packed BCD bytes into an exact Decimal."""
     n = fixed_byte_count(digits, scale)
-    view = memoryview(data)
+    view = as_byte_view(data, f"fixed<{digits},{scale}>")
     if len(view) < n:
         raise CdrTruncatedError(
             f"truncated fixed<{digits},{scale}>: need {n} bytes, have {len(view)}"

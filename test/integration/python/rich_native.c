@@ -12,6 +12,8 @@ struct Rich_Session_s {
     Rich_Mode mode;
     uint8_t *token;
     uint32_t token_len;
+    Rich_DataListener listener;
+    int has_listener;
     int destroyed;
 };
 
@@ -22,6 +24,15 @@ static char *dup_str(const char *s) {
     size_t n = strlen(s);
     char *out = (char *)malloc(n + 1);
     if (out) memcpy(out, s, n + 1);
+    return out;
+}
+
+static uint16_t *dup_wstr(const uint16_t *s) {
+    if (!s) return NULL;
+    size_t n = 0;
+    while (s[n] != 0) n++;
+    uint16_t *out = (uint16_t *)malloc((n + 1) * sizeof(uint16_t));
+    if (out) memcpy(out, s, (n + 1) * sizeof(uint16_t));
     return out;
 }
 
@@ -58,6 +69,9 @@ Rich_ReturnCode_t Rich_Session_destroy(Rich_Session self) {
     if (!self || self->destroyed) return Rich_RC_ALREADY_DELETED;
     self->destroyed = 1;
     g_active_sessions--;
+    if (self->has_listener && self->listener.release_listener_data) {
+        self->listener.release_listener_data(self->listener.listener_data);
+    }
     free(self->name);
     free(self->token);
     free(self);
@@ -122,5 +136,105 @@ Rich_ReturnCode_t Rich_Session_bump(Rich_Session self, int32_t *counter, char **
     char buf[64];
     snprintf(buf, sizeof(buf), "count=%d", (int)*counter);
     *label = dup_str(buf);
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_roundtrip_extra(Rich_Session self, const Rich_Extra *inp, Rich_Extra *outp) {
+    (void)self;
+    if (!inp || !outp) return 1;
+    outp->ch = inp->ch;
+    outp->wch = inp->wch;
+    outp->wmsg = dup_wstr(inp->wmsg);
+    for (int r = 0; r < 2; r++) {
+        for (int c = 0; c < 2; c++) {
+            outp->matrix[r][c] = inp->matrix[r][c] + 1;
+        }
+    }
+    memcpy(outp->raw4, inp->raw4, 4);
+    outp->perm_flags = inp->perm_flags;
+    outp->_present = 0;
+    if (Rich_Extra_has_opt_num(inp)) {
+        Rich_Extra_set_opt_num(outp, inp->opt_num * 3);
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_check_scalars(
+    Rich_Session self,
+    uint8_t o,
+    int16_t s,
+    uint32_t ul,
+    int64_t ll,
+    uint64_t ull,
+    char c,
+    uint16_t wc,
+    Rich_Flags fl
+) {
+    (void)self;
+    if (o != 255 || s != -32768 || ul != 4000000000U || ll != -9000000000000LL ||
+        ull != 18000000000000000000ULL || (unsigned char)c != 0xe9 || wc != 0x03A9 ||
+        fl != (Rich_Flags_FLAG_A | Rich_Flags_FLAG_B)) {
+        return 1;
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_clone_out(Rich_Session self, Rich_Session *cloned) {
+    if (!self || !cloned) return 1;
+    Rich_Config cfg = {0};
+    cfg.name = self->name;
+    cfg.threads = self->threads;
+    cfg.run_mode = self->mode;
+    cfg.token._buffer = self->token;
+    cfg.token._length = self->token_len;
+    cfg.token._maximum = self->token_len;
+    *cloned = Rich_Session_create(&cfg);
+    return *cloned ? Rich_RC_OK : 1;
+}
+
+Rich_ReturnCode_t Rich_Session_swap_inout(Rich_Session self, Rich_Session *other) {
+    if (!self || !other || !*other) return 1;
+    /* Swap the `threads` count and return `self` back via the inout parameter. */
+    int32_t tmp = self->threads;
+    self->threads = (*other)->threads;
+    (*other)->threads = tmp;
+    *other = self;
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_set_data_listener(Rich_Session self, const Rich_DataListener *listener) {
+    if (!self) return 1;
+    if (self->has_listener && self->listener.release_listener_data) {
+        self->listener.release_listener_data(self->listener.listener_data);
+    }
+    if (listener) {
+        self->listener = *listener;
+        self->has_listener = 1;
+    } else {
+        memset(&self->listener, 0, sizeof(self->listener));
+        self->has_listener = 0;
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_emit_data(Rich_Session self, const Rich_LongSeq *vals) {
+    if (!self || !vals) return 1;
+    if (self->has_listener && self->listener.on_longs) {
+        Rich_Config cfg = {0};
+        cfg.name = self->name ? self->name : "";
+        cfg.threads = self->threads;
+        cfg.run_mode = self->mode;
+        cfg.token._buffer = self->token;
+        cfg.token._length = self->token_len;
+        cfg.token._maximum = self->token_len;
+        self->listener.on_longs(vals, &cfg, self->listener.listener_data);
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_fail_cleanup_test(Rich_Session self, const Rich_Config *cfg, uint8_t o) {
+    (void)self;
+    (void)cfg;
+    (void)o;
     return Rich_RC_OK;
 }

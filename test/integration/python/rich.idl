@@ -10,6 +10,11 @@ module Rich {
         MODE_ERROR
     };
 
+    @bit_bound(16) bitmask Flags {
+        FLAG_A,
+        FLAG_B
+    };
+
     typedef sequence<octet> OctetSeq;
     typedef sequence<string> StringSeq;
     typedef sequence<long> LongSeq;
@@ -19,6 +24,20 @@ module Rich {
         long threads;
         Mode run_mode;
         OctetSeq token;
+    };
+
+    struct Extra {
+        char ch;
+        wchar wch;
+        wstring wmsg;
+        long matrix[2][2];
+        octet raw4[4];
+        Flags perm_flags;
+        @optional long opt_num;
+    };
+
+    @callback interface DataListener {
+        void on_longs(in sequence<long> vals, in Config cfg);
     };
 
     @standalone interface Session {
@@ -32,5 +51,12 @@ module Rich {
         ReturnCode_t echo_strings(in StringSeq inp, out StringSeq outp);
         ReturnCode_t double_longs(inout LongSeq vals);
         ReturnCode_t bump(inout long counter, out string label);
+        ReturnCode_t roundtrip_extra(in Extra inp, out Extra outp);
+        ReturnCode_t check_scalars(in octet o, in short s, in unsigned long ul, in long long ll, in unsigned long long ull, in char c, in wchar wc, in Flags fl);
+        ReturnCode_t clone_out(out Session cloned);
+        ReturnCode_t swap_inout(inout Session other);
+        ReturnCode_t set_data_listener(in DataListener listener);
+        ReturnCode_t emit_data(in LongSeq vals);
+        ReturnCode_t fail_cleanup_test(in Config cfg, in octet o);
     };
 };

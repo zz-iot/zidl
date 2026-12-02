@@ -1,8 +1,10 @@
 module PyFeat {
     const long MAGIC = 42;
     const string TAG = "zidl";
+    const string UTF8_TAG = "café-Ω";
 
     enum Status { OK, WARN, ERR };
+    enum TriState { TRI_A, TRI_B, TRI_C };
     @bit_bound(8) enum SmallEnum { A, B };
     @bit_bound(16) bitmask Perm { READ, WRITE, EXEC };
 
@@ -10,6 +12,7 @@ module PyFeat {
         bitfield<1> flag;
         bitfield<3> mode;
         bitfield<4> level;
+        bitfield<5, short> delta;
     };
 
     typedef octet Guid[16];
@@ -46,6 +49,12 @@ module PyFeat {
         default: double fallback;
     };
 
+    @final union TriUnion switch (TriState) {
+        case TRI_A: long a_val;
+        case TRI_B: string b_val;
+        default: double d_val;
+    };
+
     @mutable union MutUnion switch (long) {
         @id(10) case 1: long i;
         @id(20) case 2: string s;
@@ -55,5 +64,23 @@ module PyFeat {
         @key unsigned long id;
         @key string<4> tag;
         long payload;
+    };
+};
+
+module OuterMod {
+    @final struct BaseBox {
+        long x;
+    };
+
+    module InnerMod {
+        @final struct ChildBox : OuterMod::BaseBox {
+            string y;
+        };
+    };
+};
+
+module IfaceOnlyMod {
+    interface IgnoredService {
+        void ping();
     };
 };

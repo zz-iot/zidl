@@ -325,11 +325,24 @@ jobs:
           collect zig-out/bin/zidl -b java --generate-interfaces \
             --handle-retire-hook entity_retire --handle-retire-query entity_is_retired \
             -o "${RUNNER_TEMP}/coverage-java" test/integration/java/entity.idl
-          if collect zig-out/bin/zidl --handle-retire-query >"${RUNNER_TEMP}/coverage-cli-error.log" 2>&1; then
-            echo "Expected --handle-retire-query without a value to fail" >&2
+          collect zig-out/bin/zidl -b python --generate-interfaces \
+            --python-package covpkg --python-c-module covpkg._entity_py \
+            --python-init-hook entity_py_test_init --python-c-api-cdr-allocator \
+            --python-import-package dep=covpkg.dep \
+            --handle-retire-hook entity_retire --handle-retire-query entity_is_retired \
+            -o "${RUNNER_TEMP}/coverage-python" test/integration/java/entity.idl
+          for flag in --handle-retire-query --python-package --python-c-module --python-init-hook --python-import-package; do
+            if collect zig-out/bin/zidl "$flag" >"${RUNNER_TEMP}/coverage-cli-error.log" 2>&1; then
+              echo "Expected $flag without a value to fail" >&2
+              exit 1
+            fi
+            grep -q -- "$flag requires an argument" "${RUNNER_TEMP}/coverage-cli-error.log"
+          done
+          if collect zig-out/bin/zidl -b bogus test/integration/java/entity.idl >"${RUNNER_TEMP}/coverage-cli-error.log" 2>&1; then
+            echo "Expected unknown backend to fail" >&2
             exit 1
           fi
-          grep -q -- '--handle-retire-query requires an argument' "${RUNNER_TEMP}/coverage-cli-error.log"
+          grep -q -- "unknown backend 'bogus'" "${RUNNER_TEMP}/coverage-cli-error.log"
           fixtures=zig-out/coverage-typesupport
           for host in ts-host ts-c-host; do
             collect "$fixtures/$host" "$fixtures/liba.so" "$fixtures/libb.so" "$fixtures/libconflict.so"

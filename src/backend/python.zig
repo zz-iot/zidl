@@ -323,22 +323,37 @@ fn qualifiedToPy(
     return out.toOwnedSlice(alloc);
 }
 
-/// Name usable inside a class header (`class Derived(Base):`) while `current_module`
-/// is still being constructed: strip the matching current-module prefix so Python
-/// resolves sibling classes inside the enclosing class body.
+/// Name usable inside a class header (`class Derived(Base):`) while an enclosing
+/// module class is still being constructed:
+/// - direct siblings inside `current_module_qname` use their bare name;
+/// - declarations elsewhere in the same outermost enclosing module (such as an
+///   ancestor module `Outer::B` referenced from `Outer::Inner::D`) resolve via
+///   the module-level `_ZIDL_DECLS` table because `Outer` is not bound yet;
+/// - declarations outside the enclosing module use their normal qualified name.
 fn classHeaderRef(
     alloc: std.mem.Allocator,
     qname: []const u8,
     current_module_qname: []const u8,
     prefix: []const u8,
 ) ![]u8 {
-    if (current_module_qname.len > 0 and
-        std.mem.startsWith(u8, qname, current_module_qname) and
-        qname.len > current_module_qname.len + 2 and
-        std.mem.eql(u8, qname[current_module_qname.len .. current_module_qname.len + 2], "::"))
-    {
-        const rel = qname[current_module_qname.len + 2 ..];
-        return qualifiedToPy(alloc, rel, prefix, true);
+    if (current_module_qname.len > 0) {
+        if (std.mem.startsWith(u8, qname, current_module_qname) and
+            qname.len > current_module_qname.len + 2 and
+            std.mem.eql(u8, qname[current_module_qname.len .. current_module_qname.len + 2], "::"))
+        {
+            const rel = qname[current_module_qname.len + 2 ..];
+            if (std.mem.indexOf(u8, rel, "::") == null) {
+                return qualifiedToPy(alloc, rel, prefix, true);
+            }
+        }
+        const root_end = std.mem.indexOf(u8, current_module_qname, "::") orelse current_module_qname.len;
+        const root_mod = current_module_qname[0..root_end];
+        if (std.mem.startsWith(u8, qname, root_mod) and
+            qname.len > root_mod.len + 2 and
+            std.mem.eql(u8, qname[root_mod.len .. root_mod.len + 2], "::"))
+        {
+            return std.fmt.allocPrint(alloc, "_ZIDL_DECLS[\"{s}\"]", .{qname});
+        }
     }
     return qualifiedToPy(alloc, qname, prefix, true);
 }
@@ -369,6 +384,7 @@ const Generator = struct {
     coll_depth: usize = 0,
     canonical_key: bool = false,
     current_module_qname: []const u8 = "",
+    emitted_stmt: bool = false,
 
     fn write(self: *Generator, s: []const u8) !void {
         try self.out.appendSlice(self.alloc, s);
@@ -437,6 +453,7 @@ const Generator = struct {
             }
         }
         try self.write("\n_UNSET: Final[object] = object()\n");
+        try self.write("_ZIDL_DECLS: dict[str, type] = {}\n");
 
         if (self.opts.generate_interfaces) {
             const c_mod_full = if (self.opts.python_c_module.len > 0)
@@ -481,7 +498,19 @@ const Generator = struct {
                 \\        if found is not None:
                 \\            return found
                 \\    obj = cls._from_handle(handle)
-                \\    _IDENTITY_CACHE.setdefault(key, []).append(weakref.ref(obj))
+                \\
+                \\    def _evict(dead_ref: weakref.ref[Any], _k: tuple[str, int] = key) -> None:
+                \\        bucket = _IDENTITY_CACHE.get(_k)
+                \\        if bucket is None:
+                \\            return
+                \\        try:
+                \\            bucket.remove(dead_ref)
+                \\        except ValueError:
+                \\            pass
+                \\        if not bucket:
+                \\            _IDENTITY_CACHE.pop(_k, None)
+                \\
+                \\    _IDENTITY_CACHE.setdefault(key, []).append(weakref.ref(obj, _evict))
                 \\    return obj
                 \\
                 \\
@@ -519,40 +548,79 @@ const Generator = struct {
         }
     }
 
+    fn emitDeclRecord(self: *Generator, qname: []const u8, raw_name: []const u8) !void {
+        if (self.current_module_qname.len == 0) return;
+        const py_name = try prefixedName(self.alloc, self.opts.type_prefix, raw_name);
+        defer self.alloc.free(py_name);
+        try self.printI("_ZIDL_DECLS[\"{s}\"] = {s}\n", .{ qname, py_name });
+    }
+
     fn emitModule(self: *Generator, m: *const ir.Module) anyerror!void {
         const name = try escapeIdent(self.alloc, m.name);
         defer self.alloc.free(name);
         try self.write("\n");
         try self.printI("class {s}:\n", .{name});
         const prev_mod = self.current_module_qname;
+        const prev_emitted = self.emitted_stmt;
         self.current_module_qname = m.qualified_name;
+        self.emitted_stmt = false;
         self.depth += 1;
         defer {
             self.depth -= 1;
             self.current_module_qname = prev_mod;
-        }
-        if (m.items.len == 0) {
-            try self.writeI("pass\n");
-            return;
+            self.emitted_stmt = true;
+            _ = prev_emitted;
         }
         for (m.items) |sub| {
             try self.emitItem(sub);
+        }
+        if (!self.emitted_stmt) {
+            try self.writeI("pass\n");
         }
     }
 
     fn emitTypeDecl(self: *Generator, td: ir.TypeDecl) anyerror!void {
         switch (td) {
-            .struct_ => |s| try self.emitStruct(s),
-            .union_ => |u| try self.emitUnion(u),
-            .enum_ => |e| try self.emitEnum(e),
-            .bitmask => |bm| try self.emitBitmask(bm),
-            .bitset => |bs| try self.emitBitset(bs),
-            .typedef => |t| try self.emitTypedef(t),
-            .exception => |ex| try self.emitException(ex),
+            .struct_ => |s| {
+                try self.emitStruct(s);
+                try self.emitDeclRecord(s.qualified_name, s.name);
+                self.emitted_stmt = true;
+            },
+            .union_ => |u| {
+                try self.emitUnion(u);
+                try self.emitDeclRecord(u.qualified_name, u.name);
+                self.emitted_stmt = true;
+            },
+            .enum_ => |e| {
+                try self.emitEnum(e);
+                try self.emitDeclRecord(e.qualified_name, e.name);
+                self.emitted_stmt = true;
+            },
+            .bitmask => |bm| {
+                try self.emitBitmask(bm);
+                try self.emitDeclRecord(bm.qualified_name, bm.name);
+                self.emitted_stmt = true;
+            },
+            .bitset => |bs| {
+                try self.emitBitset(bs);
+                try self.emitDeclRecord(bs.qualified_name, bs.name);
+                self.emitted_stmt = true;
+            },
+            .typedef => |t| {
+                try self.emitTypedef(t);
+                self.emitted_stmt = true;
+            },
+            .exception => |ex| {
+                try self.emitException(ex);
+                try self.emitDeclRecord(ex.qualified_name, ex.name);
+                self.emitted_stmt = true;
+            },
             .native => |n| try self.printI("# native {s}\n", .{n.name}),
             .interface => |iface| {
                 if (self.opts.generate_interfaces) {
                     try self.emitInterface(iface);
+                    try self.emitDeclRecord(iface.qualified_name, iface.name);
+                    self.emitted_stmt = true;
                 } else {
                     try self.printI("# interface {s} (use --generate-interfaces)\n", .{iface.name});
                 }
@@ -571,6 +639,7 @@ const Generator = struct {
         defer self.alloc.free(lit);
         try self.write("\n");
         try self.printI("{s}: Final[{s}] = {s}\n", .{ name, py_ty, lit });
+        self.emitted_stmt = true;
     }
 
     fn emitTypedef(self: *Generator, t: *const ir.Typedef) !void {
@@ -716,6 +785,23 @@ const Generator = struct {
         }
     }
 
+    fn bitfieldIsSigned(f: ir.BitsetField) bool {
+        const tr = f.type_ref orelse return false;
+        const r = cdr_skip.resolveAlias(tr);
+        return r == .base and switch (r.base) {
+            .int8, .short, .int16, .long, .int32, .long_long, .int64 => true,
+            else => false,
+        };
+    }
+
+    fn bitfieldIsBool(f: ir.BitsetField) bool {
+        if (f.type_ref) |tr| {
+            const r = cdr_skip.resolveAlias(tr);
+            return r == .base and r.base == .boolean;
+        }
+        return f.bits == 1;
+    }
+
     fn emitBitsetPack(self: *Generator, bs: *const ir.Bitset, bit_off: *usize) anyerror!void {
         if (bs.base) |base| {
             if (base == .bitset) try self.emitBitsetPack(base.bitset, bit_off);
@@ -726,10 +812,33 @@ const Generator = struct {
                 bit_off.* += f.bits;
                 continue;
             }
+            const is_signed = bitfieldIsSigned(f);
+            const is_bool = bitfieldIsBool(f);
             for (f.names) |fname_raw| {
                 const fname = try escapeIdent(self.alloc, fname_raw);
                 defer self.alloc.free(fname);
-                try self.printI("_bits |= (int(self.{s}) & 0x{x}) << {d}\n", .{ fname, mask, bit_off.* });
+                try self.printI("_fv = self.{s}\n", .{fname});
+                if (is_bool) {
+                    try self.printI("if not isinstance(_fv, (bool, int)) or int(_fv) < 0 or int(_fv) > 1:\n", .{});
+                    self.depth += 1;
+                    try self.printI("raise zidl_cdr.CdrBoundsError(f\"bitset field '{s}' out of 1-bit range: {{_fv!r}}\")\n", .{fname_raw});
+                    self.depth -= 1;
+                    try self.printI("_bits |= (int(_fv) & 0x{x}) << {d}\n", .{ mask, bit_off.* });
+                } else if (is_signed) {
+                    const min_v: i128 = -(@as(i128, 1) << @intCast(f.bits - 1));
+                    const max_v: i128 = (@as(i128, 1) << @intCast(f.bits - 1)) - 1;
+                    try self.printI("if isinstance(_fv, bool) or not isinstance(_fv, int) or _fv < {d} or _fv > {d}:\n", .{ min_v, max_v });
+                    self.depth += 1;
+                    try self.printI("raise zidl_cdr.CdrBoundsError(f\"bitset field '{s}' out of signed {d}-bit range: {{_fv!r}}\")\n", .{ fname_raw, f.bits });
+                    self.depth -= 1;
+                    try self.printI("_bits |= (_fv & 0x{x}) << {d}\n", .{ mask, bit_off.* });
+                } else {
+                    try self.printI("if isinstance(_fv, bool) or not isinstance(_fv, int) or _fv < 0 or _fv > 0x{x}:\n", .{mask});
+                    self.depth += 1;
+                    try self.printI("raise zidl_cdr.CdrBoundsError(f\"bitset field '{s}' out of unsigned {d}-bit range: {{_fv!r}}\")\n", .{ fname_raw, f.bits });
+                    self.depth -= 1;
+                    try self.printI("_bits |= (_fv & 0x{x}) << {d}\n", .{ mask, bit_off.* });
+                }
                 bit_off.* += f.bits;
             }
         }
@@ -745,11 +854,18 @@ const Generator = struct {
                 bit_off.* += f.bits;
                 continue;
             }
+            const is_signed = bitfieldIsSigned(f);
+            const is_bool = bitfieldIsBool(f);
             for (f.names) |fname_raw| {
                 const fname = try escapeIdent(self.alloc, fname_raw);
                 defer self.alloc.free(fname);
-                if (f.type_ref == null and f.bits == 1) {
+                if (is_bool) {
                     try self.printI("_out.{s} = bool((_bits >> {d}) & 1)\n", .{ fname, bit_off.* });
+                } else if (is_signed) {
+                    const sign_bit: u64 = @as(u64, 1) << @intCast(f.bits - 1);
+                    const modulus: u128 = @as(u128, 1) << @intCast(f.bits);
+                    try self.printI("_uv = (_bits >> {d}) & 0x{x}\n", .{ bit_off.*, mask });
+                    try self.printI("_out.{s} = _uv - {d} if (_uv & 0x{x}) else _uv\n", .{ fname, modulus, sign_bit });
                 } else {
                     try self.printI("_out.{s} = (_bits >> {d}) & 0x{x}\n", .{ fname, bit_off.*, mask });
                 }
@@ -959,7 +1075,13 @@ const Generator = struct {
             defer self.alloc.free(pname);
             const pty = try self.pyTypeAnnotation(p.type_ref, &.{});
             defer self.alloc.free(pty);
-            if (isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) {
+            if (isEntityRef(p.type_ref)) {
+                if (p.mode == .out or p.mode == .inout) {
+                    try self.print(", {s}: list[{s} | None]", .{ pname, pty });
+                } else {
+                    try self.print(", {s}: {s} | None", .{ pname, pty });
+                }
+            } else if (isCallbackRef(p.type_ref)) {
                 try self.print(", {s}: {s} | None", .{ pname, pty });
             } else {
                 try self.print(", {s}: {s}", .{ pname, pty });
@@ -973,6 +1095,22 @@ const Generator = struct {
         self.depth += 1;
         defer self.depth -= 1;
 
+        for (op.params, 0..) |p, idx| {
+            if (isEntityRef(p.type_ref) and (p.mode == .out or p.mode == .inout)) {
+                const pname = try paramPyName(self.alloc, p.name, idx);
+                defer self.alloc.free(pname);
+                const target_q = ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named);
+                if (p.mode == .inout) {
+                    try self.printI(
+                        "_ent_p{d}: list[Any] = [({s}[0]._as_handle(\"{s}\") if (isinstance({s}, list) and len({s}) > 0 and {s}[0] is not None) else None)]\n",
+                        .{ idx, pname, target_q, pname, pname, pname },
+                    );
+                } else {
+                    try self.printI("_ent_p{d}: list[Any] = [None]\n", .{idx});
+                }
+            }
+        }
+
         try self.ind();
         try self.print("_res = _cmod.{s}_{s}(", .{ cn, op.name });
         var arg_count: usize = 0;
@@ -985,14 +1123,29 @@ const Generator = struct {
             const pname = try paramPyName(self.alloc, p.name, idx);
             defer self.alloc.free(pname);
             if (isEntityRef(p.type_ref)) {
-                const target_q = ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named);
-                try self.print("({s}._as_handle(\"{s}\") if {s} is not None else None)", .{ pname, target_q, pname });
+                if (p.mode == .out or p.mode == .inout) {
+                    try self.print("_ent_p{d}", .{idx});
+                } else {
+                    const target_q = ir.typeDeclQualifiedName(cdr_skip.resolveAlias(p.type_ref).named);
+                    try self.print("({s}._as_handle(\"{s}\") if {s} is not None else None)", .{ pname, target_q, pname });
+                }
             } else {
                 try self.write(pname);
             }
             arg_count += 1;
         }
         try self.write(")\n");
+
+        for (op.params, 0..) |p, idx| {
+            if (isEntityRef(p.type_ref) and (p.mode == .out or p.mode == .inout)) {
+                const pname = try paramPyName(self.alloc, p.name, idx);
+                defer self.alloc.free(pname);
+                try self.printI("if isinstance({s}, list) and len({s}) > 0:\n", .{ pname, pname });
+                self.depth += 1;
+                try self.printI("{s}[0] = _ent_p{d}[0]\n", .{ pname, idx });
+                self.depth -= 1;
+            }
+        }
 
         if (is_constructor) {
             try self.writeI("_obj = _box_pair(_res)\n");
@@ -2289,6 +2442,7 @@ const Generator = struct {
                 try self.writeI("_has_d = False\n");
                 try self.writeI("_d: Any = None\n");
                 try self.writeI("_val: Any = _UNSET\n");
+                try self.writeI("_arm_id: int | None = None\n");
                 try self.writeI("_seen: set[int] = set()\n");
                 try self.writeI("with _r.dheader_scope():\n");
                 self.depth += 1;
@@ -2312,7 +2466,12 @@ const Generator = struct {
                     const cid = cas.annotations.memberId(@intCast(idx + 1));
                     try self.printI("case {d}:\n", .{cid});
                     self.depth += 1;
+                    try self.writeI("if _arm_id is not None:\n");
+                    self.depth += 1;
+                    try self.printI("raise zidl_cdr.CdrInvalidDataError(f\"multiple union arm members ({{_arm_id}} and {d})\")\n", .{cid});
+                    self.depth -= 1;
                     try self.emitReadMemberValue(cas.type_ref, cas.dimensions, "_val");
+                    try self.printI("_arm_id = {d}\n", .{cid});
                     self.depth -= 1;
                 }
                 try self.writeI("case _:\n");
@@ -2329,6 +2488,23 @@ const Generator = struct {
                 try self.writeI("if not _has_d:\n");
                 self.depth += 1;
                 try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"missing mutable union discriminator\")\n");
+                self.depth -= 1;
+                try self.writeI("_expected_id: int | None = None\n");
+                var first_arm = true;
+                for (u.cases, 0..) |cas, idx| {
+                    const cid = cas.annotations.memberId(@intCast(idx + 1));
+                    const cond = try self.unionCaseCondition(u, cas, "_d");
+                    defer self.alloc.free(cond);
+                    const kw = if (first_arm) "if" else "elif";
+                    first_arm = false;
+                    try self.printI("{s} {s}:\n", .{ kw, cond });
+                    self.depth += 1;
+                    try self.printI("_expected_id = {d}\n", .{cid});
+                    self.depth -= 1;
+                }
+                try self.writeI("if _arm_id is not None and _arm_id != _expected_id:\n");
+                self.depth += 1;
+                try self.writeI("raise zidl_cdr.CdrInvalidDataError(f\"mutable union arm member {_arm_id} does not match discriminator {_d!r}\")\n");
                 self.depth -= 1;
                 try self.writeI("return cls(_d, _val)\n");
             },
@@ -2484,15 +2660,97 @@ const Generator = struct {
         for (cas.labels) |lbl| {
             if (lbl != .default) return self.unionLabelLiteral(u, lbl);
         }
-        return self.unionDefaultDiscriminant(u);
+        return self.unionUnclaimedDiscriminant(u);
+    }
+
+    fn unionLabelMatchesInt(lbl: ir.UnionLabel, val: i128) bool {
+        return switch (lbl) {
+            .default => false,
+            .integer => |i| @as(i128, i) == val,
+            .boolean => |b| @as(i128, if (b) 1 else 0) == val,
+            .enumerator => false,
+        };
+    }
+
+    fn unionIsDiscClaimed(u: *const ir.Union, val: i128) bool {
+        for (u.cases) |cas| {
+            for (cas.labels) |lbl| {
+                if (unionLabelMatchesInt(lbl, val)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn unionIsEnumClaimed(u: *const ir.Union, en: ir.Enumerator) bool {
+        for (u.cases) |cas| {
+            for (cas.labels) |lbl| {
+                switch (lbl) {
+                    .enumerator => |name| if (std.mem.eql(u8, name, en.name)) return true,
+                    .integer => |i| if (@as(i128, i) == @as(i128, en.value)) return true,
+                    else => {},
+                }
+            }
+        }
+        return false;
+    }
+
+    fn unionUnclaimedDiscriminant(self: *Generator, u: *const ir.Union) ![]u8 {
+        const disc_r = cdr_skip.resolveAlias(u.discriminant);
+        switch (disc_r) {
+            .named => |td| if (td == .enum_) {
+                const e = td.enum_;
+                const q = try qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
+                defer self.alloc.free(q);
+                for (e.enumerators) |en| {
+                    if (!unionIsEnumClaimed(u, en)) {
+                        const en_name = try escapeIdent(self.alloc, en.name);
+                        defer self.alloc.free(en_name);
+                        return std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ q, en_name });
+                    }
+                }
+                var cand: i64 = 0;
+                while (unionIsDiscClaimed(u, cand) or blk: {
+                    for (e.enumerators) |en| {
+                        if (@as(i128, en.value) == cand) break :blk true;
+                    }
+                    break :blk false;
+                }) : (cand += 1) {}
+                return std.fmt.allocPrint(self.alloc, "{s}({d})", .{ q, cand });
+            },
+            .base => |b| switch (b) {
+                .boolean => {
+                    if (!unionIsDiscClaimed(u, 0)) return self.alloc.dupe(u8, "False");
+                    if (!unionIsDiscClaimed(u, 1)) return self.alloc.dupe(u8, "True");
+                    return self.alloc.dupe(u8, "False");
+                },
+                .char => {
+                    var c: i64 = 0;
+                    while (c <= 127) : (c += 1) {
+                        if (!unionIsDiscClaimed(u, c)) {
+                            const buf = [_]u8{@intCast(c)};
+                            return formatPyStringLiteral(self.alloc, &buf);
+                        }
+                    }
+                    return self.alloc.dupe(u8, "\"\\x00\"");
+                },
+                else => {
+                    var cand: i64 = 0;
+                    while (unionIsDiscClaimed(u, cand)) : (cand += 1) {}
+                    return std.fmt.allocPrint(self.alloc, "{d}", .{cand});
+                },
+            },
+            else => {},
+        }
+        return self.defaultValueExpr(u.discriminant, &.{});
     }
 
     fn unionDefaultDiscriminant(self: *Generator, u: *const ir.Union) ![]u8 {
-        // Prefer the first explicit label of the first case if present, else type default.
+        // Prefer the first explicit label of the first case if present, else an unclaimed/type default.
         if (u.cases.len > 0) {
             for (u.cases[0].labels) |lbl| {
                 if (lbl != .default) return self.unionLabelLiteral(u, lbl);
             }
+            return self.unionUnclaimedDiscriminant(u);
         }
         return self.defaultValueExpr(u.discriminant, &.{});
     }
@@ -3227,20 +3485,43 @@ fn formatPyStringLiteral(alloc: std.mem.Allocator, bytes: []const u8) ![]u8 {
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
     try out.append(alloc, '"');
-    for (bytes) |c| {
-        switch (c) {
-            '\\' => try out.appendSlice(alloc, "\\\\"),
-            '"' => try out.appendSlice(alloc, "\\\""),
-            '\n' => try out.appendSlice(alloc, "\\n"),
-            '\r' => try out.appendSlice(alloc, "\\r"),
-            '\t' => try out.appendSlice(alloc, "\\t"),
-            0x20...0x21, 0x23...0x5B, 0x5D...0x7E => try out.append(alloc, c),
-            else => {
-                const esc = try std.fmt.allocPrint(alloc, "\\x{x:0>2}", .{c});
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = bytes[i];
+        if (c < 0x80) {
+            switch (c) {
+                '\\' => try out.appendSlice(alloc, "\\\\"),
+                '"' => try out.appendSlice(alloc, "\\\""),
+                '\n' => try out.appendSlice(alloc, "\\n"),
+                '\r' => try out.appendSlice(alloc, "\\r"),
+                '\t' => try out.appendSlice(alloc, "\\t"),
+                0x20...0x21, 0x23...0x5B, 0x5D...0x7E => try out.append(alloc, c),
+                else => {
+                    const esc = try std.fmt.allocPrint(alloc, "\\x{x:0>2}", .{c});
+                    defer alloc.free(esc);
+                    try out.appendSlice(alloc, esc);
+                },
+            }
+            i += 1;
+            continue;
+        }
+        const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+        if (seq_len > 0 and i + seq_len <= bytes.len) {
+            if (std.unicode.utf8Decode(bytes[i .. i + seq_len])) |cp| {
+                const esc = if (cp <= 0xFFFF)
+                    try std.fmt.allocPrint(alloc, "\\u{x:0>4}", .{cp})
+                else
+                    try std.fmt.allocPrint(alloc, "\\U{x:0>8}", .{cp});
                 defer alloc.free(esc);
                 try out.appendSlice(alloc, esc);
-            },
+                i += seq_len;
+                continue;
+            } else |_| {}
         }
+        const esc = try std.fmt.allocPrint(alloc, "\\x{x:0>2}", .{c});
+        defer alloc.free(esc);
+        try out.appendSlice(alloc, esc);
+        i += 1;
     }
     try out.append(alloc, '"');
     return out.toOwnedSlice(alloc);
@@ -3392,4 +3673,216 @@ test "python: --generate-zzdds-wrappers emits TypeSupport, DataWriter, DataReade
     try testing.expect(std.mem.indexOf(u8, out, "Demo.MsgDataWriter = Demo_MsgDataWriter") != null);
     try testing.expect(std.mem.indexOf(u8, out, "class Demo_InnerTypeSupport:") == null);
     try testing.expect(std.mem.indexOf(u8, out, "def copy_key_fields_from(") != null);
+}
+
+test "python: --split-files, --python-package, --type-prefix, and zzdds wrappers" {
+    const src =
+        \\const long ROOT_K = 1;
+        \\struct RootKeyless { long v; };
+        \\interface RootSvc { void ping(); };
+        \\module Demo {
+        \\    const string S = "hi";
+        \\    @key struct Keyed { @key long id; string name; };
+        \\    struct Keyless { long a; };
+        \\    interface Svc { void run(); };
+        \\};
+    ;
+    const alloc = testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var ast_arena = std.heap.ArenaAllocator.init(alloc);
+    defer ast_arena.deinit();
+    var p = parser_mod.Parser.init(src, ast_arena.allocator());
+    const ast_spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_dir = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer alloc.free(out_dir);
+
+    const be = try PythonBackend.create(alloc);
+    var iface_be = be.backend();
+    defer iface_be.deinit();
+    try testing.expectEqualStrings("python", iface_be.languageId());
+
+    // 1) Split files with zzdds wrappers + type prefix + interfaces
+    try iface_be.generate(&ir_spec, .{
+        .input_stem = "demo",
+        .output_dir = out_dir,
+        .split_files = true,
+        .generate_zzdds_wrappers = true,
+        .generate_interfaces = true,
+        .type_prefix = "Px",
+    });
+    const init_py = try tmp.dir.readFileAlloc(io, "__init__.py", alloc, .unlimited);
+    defer alloc.free(init_py);
+    try testing.expect(std.mem.indexOf(u8, init_py, "PxRootKeyless") != null);
+    try testing.expect(std.mem.indexOf(u8, init_py, "Demo") != null);
+
+    // 2) Single file with --python-package (emits __init__.py re-exports)
+    var tmp2 = testing.tmpDir(.{});
+    defer tmp2.cleanup();
+    const out_dir2 = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp2.sub_path});
+    defer alloc.free(out_dir2);
+    try iface_be.generate(&ir_spec, .{
+        .input_stem = "demo",
+        .output_dir = out_dir2,
+        .python_package = "mypkg",
+        .generate_zzdds_wrappers = true,
+        .generate_interfaces = true,
+    });
+    const pkg_init = try tmp2.dir.readFileAlloc(io, "__init__.py", alloc, .unlimited);
+    defer alloc.free(pkg_init);
+    try testing.expect(std.mem.indexOf(u8, pkg_init, "from .demo import") != null);
+    try testing.expect(std.mem.indexOf(u8, pkg_init, "Demo_KeyedTypeSupport") != null);
+}
+
+test "python: comprehensive IDL constructs (mutable, defaults, bitset inheritance, exceptions, unions, arrays, maps)" {
+    const src =
+        \\module All {
+        \\    const boolean B_CONST = TRUE;
+        \\    const double D_CONST = 3.25;
+        \\    const char C_CONST = 'z';
+        \\    const string S_CONST = "line1\nline2\"\\";
+        \\    const long NEG_CONST = -42;
+        \\
+        \\    @bit_bound(32) enum E32 { E0, E1 };
+        \\    @bit_bound(64) bitmask M64 { B0, B1 };
+        \\    @bit_bound(8) bitmask M8 { A0 };
+        \\    @bit_bound(32) bitmask M32 { C0 };
+        \\
+        \\    bitset BaseBits {
+        \\        bitfield<3> a;
+        \\        bitfield<2>;
+        \\    };
+        \\    bitset SubBits : BaseBits {
+        \\        bitfield<4, short> b;
+        \\        bitfield<1, boolean> c;
+        \\    };
+        \\
+        \\    typedef long Mat2x2[2][2];
+        \\    typedef octet Buf4[4];
+        \\    typedef sequence<long, 8> BoundedLongs;
+        \\    typedef sequence<octet, 16> BoundedOctets;
+        \\    typedef sequence<string, 4> BoundedStrings;
+        \\
+        \\    exception Boom {
+        \\        long code;
+        \\        string detail;
+        \\    };
+        \\
+        \\    @mutable struct MutRec {
+        \\        @key @id(1) long id;
+        \\        @optional @must_understand @id(2) string note;
+        \\        @default(TRUE) boolean flag;
+        \\        @default(-5) int8 i8;
+        \\        @default(200) uint8 u8;
+        \\        @default(-100) short s16;
+        \\        @default(100) unsigned short u16;
+        \\        @default(1000) unsigned long u32;
+        \\        @default(-100000) long long i64;
+        \\        @default(100000) unsigned long long u64;
+        \\        @default(1.5) float f32;
+        \\        @default(2.5) double f64;
+        \\        @default('A') char ch;
+        \\        wchar wch;
+        \\        @default("abc") string<16> bstr;
+        \\        wstring<16> bwstr;
+        \\        wstring uwstr;
+        \\        fixed<10, 2> fx;
+        \\        @default(E1) E32 e32;
+        \\        M64 m64;
+        \\        M8 m8;
+        \\        M32 m32;
+        \\        SubBits bits;
+        \\        Mat2x2 mat;
+        \\        Buf4 buf;
+        \\        long arr2d[2][3];
+        \\        BoundedLongs bl;
+        \\        BoundedOctets bo;
+        \\        BoundedStrings bs;
+        \\        sequence<Mat2x2> seq_mat;
+        \\        map<string, long, 4> bmap;
+        \\        map<long, BoundedLongs> nested_map;
+        \\    };
+        \\
+        \\    @final union IntUnion switch (long) {
+        \\        case 0: long z;
+        \\        case 1: string o;
+        \\        default: double d;
+        \\    };
+        \\    @final union BoolDefUnion switch (boolean) {
+        \\        case FALSE: long f;
+        \\        default: long t;
+        \\    };
+        \\};
+    ;
+    const out = try genPy(testing.allocator, src, .{ .input_stem = "all", .generate_zzdds_wrappers = true });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "class Boom(Exception):") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "class MutRec:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "class IntUnion:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "class SubBits(BaseBits):") != null);
+}
+
+test "python: imported units with --python-import-package" {
+    const dep_src =
+        \\module Dep {
+        \\    struct Shared { long x; };
+        \\    enum Kind { K_A, K_B };
+        \\};
+    ;
+    const main_src =
+        \\module Main {
+        \\    struct Holder {
+        \\        Dep::Shared s;
+        \\        Dep::Kind k;
+        \\    };
+        \\};
+    ;
+    const alloc = testing.allocator;
+    var base_arena = std.heap.ArenaAllocator.init(alloc);
+    defer base_arena.deinit();
+    var p_dep = parser_mod.Parser.init(dep_src, base_arena.allocator());
+    const dep_spec = try p_dep.parseSpecification();
+    var dep_az = try semantic_mod.Analyzer.init(alloc);
+    defer dep_az.deinit();
+    try dep_az.analyze(&dep_spec);
+
+    var main_arena = std.heap.ArenaAllocator.init(alloc);
+    defer main_arena.deinit();
+    var p_main = parser_mod.Parser.init(main_src, main_arena.allocator());
+    const main_spec = try p_main.parseSpecification();
+    var main_az = try semantic_mod.Analyzer.init(alloc);
+    defer main_az.deinit();
+    try main_az.preloadScope(dep_az.global_scope);
+    try main_az.analyze(&main_spec);
+
+    var ir_spec = try ir.buildWithImportedUnits(
+        alloc,
+        &main_spec,
+        main_az.global_scope,
+        &.{"Dep"},
+        &.{.{ .ast_spec = &dep_spec, .scope = dep_az.global_scope }},
+        &.{"dep"},
+        false,
+    );
+    defer ir_spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    const mappings = [_][]const u8{"Dep=mydep.dep"};
+    try generateFile(alloc, &ir_spec, .{
+        .input_stem = "main",
+        .python_import_packages = &mappings,
+    }, &out);
+    try testing.expect(std.mem.indexOf(u8, out.items, "from mydep.dep import Dep") != null);
+}
+
+test {
+    _ = python_capi;
 }
