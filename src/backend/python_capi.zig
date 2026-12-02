@@ -54,11 +54,18 @@ const CGen = struct {
     seen_structs: std.StringHashMapUnmanaged(void) = .empty,
     seen_seqs: std.StringHashMapUnmanaged(void) = .empty,
     seen_callbacks: std.StringHashMapUnmanaged(void) = .empty,
+    loop_id: usize = 0,
 
     const MethodEntry = struct {
         py_name: []u8,
         c_fn: []u8,
     };
+
+    fn nextLoopId(self: *CGen) usize {
+        const id = self.loop_id;
+        self.loop_id += 1;
+        return id;
+    }
 
     fn deinit(self: *CGen) void {
         self.structs.deinit(self.alloc);
@@ -772,6 +779,37 @@ const CGen = struct {
             \\    return PyUnicode_DecodeUTF16((const char *)&w, 2, NULL, &bo);
             \\}
             \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_string_alloc(PyObject *obj, char **out) {
+            \\    Py_ssize_t slen = 0;
+            \\    const char *s = PyUnicode_AsUTF8AndSize(obj, &slen);
+            \\    if (!s) return -1;
+            \\    if (slen > 0 && memchr(s, '\0', (size_t)slen) != NULL) {
+            \\        PyErr_SetString(PyExc_ValueError, "string must not contain embedded NUL");
+            \\        return -1;
+            \\    }
+            \\    char *dup = _zidl_py_strdup(s, (size_t)slen);
+            \\    if (!dup) { PyErr_NoMemory(); return -1; }
+            \\    *out = dup;
+            \\    return 0;
+            \\}
+            \\
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_string_bounded(PyObject *obj, char *out, size_t max_bytes) {
+            \\    Py_ssize_t slen = 0;
+            \\    const char *s = PyUnicode_AsUTF8AndSize(obj, &slen);
+            \\    if (!s) return -1;
+            \\    if (slen > 0 && memchr(s, '\0', (size_t)slen) != NULL) {
+            \\        PyErr_SetString(PyExc_ValueError, "string must not contain embedded NUL");
+            \\        return -1;
+            \\    }
+            \\    if ((size_t)slen > max_bytes) {
+            \\        PyErr_SetString(PyExc_ValueError, "bounded string exceeds bound");
+            \\        return -1;
+            \\    }
+            \\    if (slen > 0) memcpy(out, s, (size_t)slen);
+            \\    out[slen] = '\0';
+            \\    return 0;
+            \\}
+            \\
             \\ZIDL_PY_UNUSED static int _zidl_py_to_wstring_alloc(PyObject *obj, uint16_t **out) {
             \\    if (!PyUnicode_Check(obj)) {
             \\        PyErr_SetString(PyExc_TypeError, "expected str for wstring");
@@ -782,6 +820,15 @@ const CGen = struct {
             \\    Py_ssize_t nbytes = PyBytes_Size(u16);
             \\    const char *raw = PyBytes_AsString(u16);
             \\    size_t units = (nbytes >= 2) ? (size_t)(nbytes - 2) / 2 : 0;
+            \\    for (size_t _i = 0; _i < units; _i++) {
+            \\        uint16_t _cu = 0;
+            \\        memcpy(&_cu, raw + 2 + _i * 2, sizeof(uint16_t));
+            \\        if (_cu == 0) {
+            \\            Py_DECREF(u16);
+            \\            PyErr_SetString(PyExc_ValueError, "wstring must not contain embedded NUL");
+            \\            return -1;
+            \\        }
+            \\    }
             \\    uint16_t *buf = (uint16_t *)_zidl_py_alloc((units + 1) * sizeof(uint16_t));
             \\    if (!buf) { Py_DECREF(u16); PyErr_NoMemory(); return -1; }
             \\    if (units > 0) memcpy(buf, raw + 2, units * sizeof(uint16_t));
@@ -801,6 +848,15 @@ const CGen = struct {
             \\    Py_ssize_t nbytes = PyBytes_Size(u16);
             \\    const char *raw = PyBytes_AsString(u16);
             \\    size_t units = (nbytes >= 2) ? (size_t)(nbytes - 2) / 2 : 0;
+            \\    for (size_t _i = 0; _i < units; _i++) {
+            \\        uint16_t _cu = 0;
+            \\        memcpy(&_cu, raw + 2 + _i * 2, sizeof(uint16_t));
+            \\        if (_cu == 0) {
+            \\            Py_DECREF(u16);
+            \\            PyErr_SetString(PyExc_ValueError, "wstring must not contain embedded NUL");
+            \\            return -1;
+            \\        }
+            \\    }
             \\    if (units > max_units) {
             \\        Py_DECREF(u16);
             \\        PyErr_SetString(PyExc_ValueError, "wstring exceeds declared bound");
@@ -1123,13 +1179,14 @@ const CGen = struct {
 
     fn emitPyToField(self: *CGen, tr: ir.TypeRef, dims: []const u64, py_expr: []const u8, c_target: []const u8, pad: []const u8) anyerror!void {
         if (dims.len > 0) {
-            try self.emitPyToArray(tr, dims, py_expr, c_target, pad, 0);
+            try self.emitPyToArray(tr, dims, py_expr, c_target, pad);
             return;
         }
         try self.emitPyToValue(tr, py_expr, c_target, pad);
     }
 
-    fn emitPyToArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, py_expr: []const u8, c_target: []const u8, pad: []const u8, depth: usize) anyerror!void {
+    fn emitPyToArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, py_expr: []const u8, c_target: []const u8, pad: []const u8) anyerror!void {
+        const lid = self.nextLoopId();
         if (dims.len == 1 and cdr_skip.arrayTypedefOf(tr) == null) {
             const elem_r = cdr_skip.resolveAlias(tr);
             if (elem_r == .base and elem_r.base == .octet) {
@@ -1137,40 +1194,40 @@ const CGen = struct {
                 try self.print("{s}    if (PyBytes_Size({s}) != {d}) {{ PyErr_SetString(PyExc_ValueError, \"octet array length mismatch\"); return -1; }}\n", .{ pad, py_expr, dims[0] });
                 try self.print("{s}    memcpy({s}, PyBytes_AsString({s}), {d});\n", .{ pad, c_target, py_expr, dims[0] });
                 try self.print("{s}}} else {{\n", .{pad});
-                try self.print("{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected octet array\");\n", .{ pad, depth, py_expr });
-                try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, depth });
-                try self.print("{s}    if (PySequence_Size(_aseq{d}) != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"octet array length mismatch\"); return -1; }}\n", .{ pad, depth, dims[0], depth });
-                try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
-                try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, depth, depth, depth });
-                try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth });
-                try self.print("{s}        uint64_t _av{d} = 0;\n", .{ pad, depth });
-                try self.print("{s}        if (_zidl_py_to_u64_range(_ael{d}, 255ULL, &_av{d}) < 0) {{ Py_DECREF(_ael{d}); Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth, depth, depth });
-                try self.print("{s}        ({s})[_ai{d}] = (uint8_t)_av{d};\n", .{ pad, c_target, depth, depth });
-                try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, depth });
-                try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, depth, pad });
+                try self.print("{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected octet array\");\n", .{ pad, lid, py_expr });
+                try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, lid });
+                try self.print("{s}    if (PySequence_Size(_aseq{d}) != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"octet array length mismatch\"); return -1; }}\n", .{ pad, lid, dims[0], lid });
+                try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, lid, lid, dims[0], lid });
+                try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, lid, lid, lid });
+                try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, lid, lid });
+                try self.print("{s}        uint64_t _av{d} = 0;\n", .{ pad, lid });
+                try self.print("{s}        if (_zidl_py_to_u64_range(_ael{d}, 255ULL, &_av{d}) < 0) {{ Py_DECREF(_ael{d}); Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, lid, lid, lid, lid });
+                try self.print("{s}        ({s})[_ai{d}] = (uint8_t)_av{d};\n", .{ pad, c_target, lid, lid });
+                try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, lid });
+                try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, lid, pad });
                 return;
             }
         }
-        try self.print("{s}{{\n{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected array\");\n", .{ pad, pad, depth, py_expr });
-        try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, depth });
-        try self.print("{s}    Py_ssize_t _an{d} = PySequence_Size(_aseq{d});\n", .{ pad, depth, depth });
-        try self.print("{s}    if (_an{d} != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"fixed array length mismatch\"); return -1; }}\n", .{ pad, depth, dims[0], depth });
-        try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
-        try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, depth, depth, depth });
-        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, depth, depth });
-        const elem_target = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_target, depth });
+        try self.print("{s}{{\n{s}    PyObject *_aseq{d} = PySequence_Fast({s}, \"expected array\");\n", .{ pad, pad, lid, py_expr });
+        try self.print("{s}    if (!_aseq{d}) return -1;\n", .{ pad, lid });
+        try self.print("{s}    Py_ssize_t _an{d} = PySequence_Size(_aseq{d});\n", .{ pad, lid, lid });
+        try self.print("{s}    if (_an{d} != {d}) {{ Py_DECREF(_aseq{d}); PyErr_SetString(PyExc_ValueError, \"fixed array length mismatch\"); return -1; }}\n", .{ pad, lid, dims[0], lid });
+        try self.print("{s}    for (Py_ssize_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n", .{ pad, lid, lid, dims[0], lid });
+        try self.print("{s}        PyObject *_ael{d} = PySequence_GetItem(_aseq{d}, _ai{d});\n", .{ pad, lid, lid, lid });
+        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF(_aseq{d}); return -1; }}\n", .{ pad, lid, lid });
+        const elem_target = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_target, lid });
         defer self.alloc.free(elem_target);
-        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{depth});
+        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{lid});
         defer self.alloc.free(elem_py);
         const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
         defer self.alloc.free(sub_pad);
         if (dims.len > 1) {
-            try self.emitPyToArray(tr, dims[1..], elem_py, elem_target, sub_pad, depth + 1);
+            try self.emitPyToArray(tr, dims[1..], elem_py, elem_target, sub_pad);
         } else {
             try self.emitPyToValue(tr, elem_py, elem_target, sub_pad);
         }
-        try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, depth });
-        try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, depth, pad });
+        try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, lid });
+        try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, lid, pad });
     }
 
     fn emitPyToBase(self: *CGen, b: ast.BaseTypeSpec, py_expr: []const u8, c_target: []const u8, pad: []const u8, err_stmt: []const u8) !void {
@@ -1205,9 +1262,9 @@ const CGen = struct {
             .base => |b| try self.emitPyToBase(b, py_expr, c_target, pad, "return -1;"),
             .string => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{{\n{s}    Py_ssize_t _slen = 0; const char *_s = PyUnicode_AsUTF8AndSize({s}, &_slen);\n{s}    if (!_s) return -1;\n{s}    if ((size_t)_slen > {d}) {{ PyErr_SetString(PyExc_ValueError, \"bounded string exceeds bound\"); return -1; }}\n{s}    if (_slen > 0) memcpy({s}, _s, (size_t)_slen); {s}[_slen] = '\\0';\n{s}}}\n", .{ pad, pad, py_expr, pad, pad, n, pad, c_target, c_target, pad });
+                    try self.print("{s}if (_zidl_py_to_string_bounded({s}, {s}, {d}) < 0) return -1;\n", .{ pad, py_expr, c_target, n });
                 } else {
-                    try self.print("{s}{{\n{s}    Py_ssize_t _slen = 0; const char *_s = PyUnicode_AsUTF8AndSize({s}, &_slen);\n{s}    if (!_s) return -1;\n{s}    {s} = _zidl_py_strdup(_s, (size_t)_slen);\n{s}    if (!({s})) {{ PyErr_NoMemory(); return -1; }}\n{s}}}\n", .{ pad, pad, py_expr, pad, pad, c_target, pad, c_target, pad });
+                    try self.print("{s}if (_zidl_py_to_string_alloc({s}, &({s})) < 0) return -1;\n", .{ pad, py_expr, c_target });
                 }
             },
             .wstring => |bound| {
@@ -1242,7 +1299,7 @@ const CGen = struct {
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
-                        try self.emitPyToArray(t.type_ref, t.dimensions, py_expr, c_target, pad, 0);
+                        try self.emitPyToArray(t.type_ref, t.dimensions, py_expr, c_target, pad);
                     } else {
                         try self.emitPyToValue(t.type_ref, py_expr, c_target, pad);
                     }
@@ -1251,48 +1308,51 @@ const CGen = struct {
             },
             .sequence => |seq| {
                 // Inline anonymous sequence inside a struct (e.g. `sequence<QosPolicyCount> policies;` in dcps.idl)
+                const lid = self.nextLoopId();
                 const elem = seq.element.*;
                 const elem_r = cdr_skip.resolveAlias(elem);
                 const c_elem = try self.cTypeName(elem);
                 defer self.alloc.free(c_elem);
                 if (elem_r == .base and elem_r.base == .octet) {
                     try self.print("{s}if (PyBytes_Check({s})) {{\n", .{ pad, py_expr });
-                    try self.print("{s}    Py_ssize_t _sn = PyBytes_Size({s});\n", .{ pad, py_expr });
-                    try self.print("{s}    if (_sn > 0) {{\n", .{pad});
-                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn);\n", .{ pad, c_target });
+                    try self.print("{s}    Py_ssize_t _sn{d} = PyBytes_Size({s});\n", .{ pad, lid, py_expr });
+                    try self.print("{s}    if (_sn{d} > 0) {{\n", .{ pad, lid });
+                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn{d});\n", .{ pad, c_target, lid });
                     try self.print("{s}        if (!({s})._buffer) {{ PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
-                    try self.print("{s}        memcpy(({s})._buffer, PyBytes_AsString({s}), (size_t)_sn);\n", .{ pad, c_target, py_expr });
-                    try self.print("{s}        ({s})._length = (uint32_t)_sn; ({s})._maximum = (uint32_t)_sn; ({s})._release = true;\n", .{ pad, c_target, c_target, c_target });
+                    try self.print("{s}        memcpy(({s})._buffer, PyBytes_AsString({s}), (size_t)_sn{d});\n", .{ pad, c_target, py_expr, lid });
+                    try self.print("{s}        ({s})._length = (uint32_t)_sn{d}; ({s})._maximum = (uint32_t)_sn{d}; ({s})._release = true;\n", .{ pad, c_target, lid, c_target, lid, c_target });
                     try self.print("{s}    }}\n{s}}} else {{\n", .{ pad, pad });
-                    try self.print("{s}    PyObject *_oseq = PySequence_Fast({s}, \"expected bytes or octet sequence\");\n", .{ pad, py_expr });
-                    try self.print("{s}    if (!_oseq) return -1;\n", .{pad});
-                    try self.print("{s}    Py_ssize_t _sn = PySequence_Size(_oseq);\n", .{pad});
-                    try self.print("{s}    if (_sn > 0) {{\n", .{pad});
-                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn);\n", .{ pad, c_target });
-                    try self.print("{s}        if (!({s})._buffer) {{ Py_DECREF(_oseq); PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
-                    try self.print("{s}        ({s})._maximum = (uint32_t)_sn; ({s})._release = true;\n", .{ pad, c_target, c_target });
-                    try self.print("{s}        for (Py_ssize_t _si = 0; _si < _sn; _si++) {{\n", .{pad});
-                    try self.print("{s}            PyObject *_sel = PySequence_GetItem(_oseq, _si);\n", .{pad});
-                    try self.print("{s}            if (!_sel) {{ ({s})._length = (uint32_t)_si; Py_DECREF(_oseq); return -1; }}\n", .{ pad, c_target });
-                    try self.print("{s}            uint64_t _ov = 0;\n", .{pad});
-                    try self.print("{s}            if (_zidl_py_to_u64_range(_sel, 255ULL, &_ov) < 0) {{ ({s})._length = (uint32_t)_si; Py_DECREF(_sel); Py_DECREF(_oseq); return -1; }}\n", .{ pad, c_target });
-                    try self.print("{s}            ({s})._buffer[_si] = (uint8_t)_ov;\n", .{ pad, c_target });
-                    try self.print("{s}            Py_DECREF(_sel);\n", .{pad});
-                    try self.print("{s}            ({s})._length = (uint32_t)(_si + 1);\n", .{ pad, c_target });
-                    try self.print("{s}        }}\n{s}    }}\n{s}    Py_DECREF(_oseq);\n{s}}}\n", .{ pad, pad, pad, pad });
+                    try self.print("{s}    PyObject *_oseq{d} = PySequence_Fast({s}, \"expected bytes or octet sequence\");\n", .{ pad, lid, py_expr });
+                    try self.print("{s}    if (!_oseq{d}) return -1;\n", .{ pad, lid });
+                    try self.print("{s}    Py_ssize_t _sn{d} = PySequence_Size(_oseq{d});\n", .{ pad, lid, lid });
+                    try self.print("{s}    if (_sn{d} > 0) {{\n", .{ pad, lid });
+                    try self.print("{s}        ({s})._buffer = (uint8_t *)_zidl_py_alloc((size_t)_sn{d});\n", .{ pad, c_target, lid });
+                    try self.print("{s}        if (!({s})._buffer) {{ Py_DECREF(_oseq{d}); PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target, lid });
+                    try self.print("{s}        ({s})._maximum = (uint32_t)_sn{d}; ({s})._release = true;\n", .{ pad, c_target, lid, c_target });
+                    try self.print("{s}        for (Py_ssize_t _si{d} = 0; _si{d} < _sn{d}; _si{d}++) {{\n", .{ pad, lid, lid, lid, lid });
+                    try self.print("{s}            PyObject *_sel{d} = PySequence_GetItem(_oseq{d}, _si{d});\n", .{ pad, lid, lid, lid });
+                    try self.print("{s}            if (!_sel{d}) {{ ({s})._length = (uint32_t)_si{d}; Py_DECREF(_oseq{d}); return -1; }}\n", .{ pad, lid, c_target, lid, lid });
+                    try self.print("{s}            uint64_t _ov{d} = 0;\n", .{ pad, lid });
+                    try self.print("{s}            if (_zidl_py_to_u64_range(_sel{d}, 255ULL, &_ov{d}) < 0) {{ ({s})._length = (uint32_t)_si{d}; Py_DECREF(_sel{d}); Py_DECREF(_oseq{d}); return -1; }}\n", .{ pad, lid, lid, c_target, lid, lid, lid });
+                    try self.print("{s}            ({s})._buffer[_si{d}] = (uint8_t)_ov{d};\n", .{ pad, c_target, lid, lid });
+                    try self.print("{s}            Py_DECREF(_sel{d});\n", .{ pad, lid });
+                    try self.print("{s}            ({s})._length = (uint32_t)(_si{d} + 1);\n", .{ pad, c_target, lid });
+                    try self.print("{s}        }}\n{s}    }}\n{s}    Py_DECREF(_oseq{d});\n{s}}}\n", .{ pad, pad, pad, lid, pad });
                 } else {
-                    try self.print("{s}{{\n{s}    PyObject *_iseq = PySequence_Fast({s}, \"expected sequence\");\n{s}    if (!_iseq) return -1;\n{s}    Py_ssize_t _in = PySequence_Size(_iseq);\n{s}    if (_in > 0) {{\n", .{ pad, pad, py_expr, pad, pad, pad });
-                    try self.print("{s}        ({s})._buffer = ({s} *)_zidl_py_alloc((size_t)_in * sizeof({s}));\n", .{ pad, c_target, c_elem, c_elem });
-                    try self.print("{s}        if (!({s})._buffer) {{ Py_DECREF(_iseq); PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
-                    try self.print("{s}        memset(({s})._buffer, 0, (size_t)_in * sizeof({s}));\n", .{ pad, c_target, c_elem });
-                    try self.print("{s}        ({s})._maximum = (uint32_t)_in; ({s})._release = true;\n", .{ pad, c_target, c_target });
-                    try self.print("{s}        for (Py_ssize_t _ii = 0; _ii < _in; _ii++) {{\n{s}            PyObject *_iel = PySequence_GetItem(_iseq, _ii);\n{s}            if (!_iel) {{ ({s})._length = (uint32_t)_ii; Py_DECREF(_iseq); return -1; }}\n", .{ pad, pad, pad, c_target });
-                    const elem_tgt = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ii]", .{c_target});
+                    try self.print("{s}{{\n{s}    PyObject *_iseq{d} = PySequence_Fast({s}, \"expected sequence\");\n{s}    if (!_iseq{d}) return -1;\n{s}    Py_ssize_t _in{d} = PySequence_Size(_iseq{d});\n{s}    if (_in{d} > 0) {{\n", .{ pad, pad, lid, py_expr, pad, lid, pad, lid, lid, pad, lid });
+                    try self.print("{s}        ({s})._buffer = ({s} *)_zidl_py_alloc((size_t)_in{d} * sizeof({s}));\n", .{ pad, c_target, c_elem, lid, c_elem });
+                    try self.print("{s}        if (!({s})._buffer) {{ Py_DECREF(_iseq{d}); PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target, lid });
+                    try self.print("{s}        memset(({s})._buffer, 0, (size_t)_in{d} * sizeof({s}));\n", .{ pad, c_target, lid, c_elem });
+                    try self.print("{s}        ({s})._maximum = (uint32_t)_in{d}; ({s})._release = true;\n", .{ pad, c_target, lid, c_target });
+                    try self.print("{s}        for (Py_ssize_t _ii{d} = 0; _ii{d} < _in{d}; _ii{d}++) {{\n{s}            PyObject *_iel{d} = PySequence_GetItem(_iseq{d}, _ii{d});\n{s}            if (!_iel{d}) {{ ({s})._length = (uint32_t)_ii{d}; Py_DECREF(_iseq{d}); return -1; }}\n", .{ pad, lid, lid, lid, lid, pad, lid, lid, lid, pad, lid, c_target, lid, lid });
+                    const elem_tgt = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ii{d}]", .{ c_target, lid });
                     defer self.alloc.free(elem_tgt);
+                    const iel_name = try std.fmt.allocPrint(self.alloc, "_iel{d}", .{lid});
+                    defer self.alloc.free(iel_name);
                     const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}            ", .{pad});
                     defer self.alloc.free(sub_pad);
-                    try self.emitPyToValue(elem, "_iel", elem_tgt, sub_pad);
-                    try self.print("{s}            Py_DECREF(_iel);\n{s}            ({s})._length = (uint32_t)(_ii + 1);\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq);\n{s}}}\n", .{ pad, pad, c_target, pad, pad, pad, pad });
+                    try self.emitPyToValue(elem, iel_name, elem_tgt, sub_pad);
+                    try self.print("{s}            Py_DECREF(_iel{d});\n{s}            ({s})._length = (uint32_t)(_ii{d} + 1);\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq{d});\n{s}}}\n", .{ pad, lid, pad, c_target, lid, pad, pad, pad, lid, pad });
                 }
             },
             else => return error.UnsupportedInterfaceType,
@@ -1301,13 +1361,14 @@ const CGen = struct {
 
     fn emitFieldToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
         if (dims.len > 0) {
-            try self.emitArrayToPy(tr, dims, c_expr, py_out, pad, 0);
+            try self.emitArrayToPy(tr, dims, c_expr, py_out, pad);
             return;
         }
         try self.emitValueToPy(tr, c_expr, py_out, pad);
     }
 
-    fn emitArrayToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, py_out: []const u8, pad: []const u8, depth: usize) anyerror!void {
+    fn emitArrayToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
+        const lid = self.nextLoopId();
         if (dims.len == 1 and cdr_skip.arrayTypedefOf(tr) == null) {
             const elem_r = cdr_skip.resolveAlias(tr);
             if (elem_r == .base and elem_r.base == .octet) {
@@ -1315,19 +1376,19 @@ const CGen = struct {
                 return;
             }
         }
-        try self.print("{s}{s} = PyList_New({d});\n{s}if ({s}) {{\n{s}    for (size_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n{s}        PyObject *_ael{d} = NULL;\n", .{ pad, py_out, dims[0], pad, py_out, pad, depth, depth, dims[0], depth, pad, depth });
-        const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_expr, depth });
+        try self.print("{s}{s} = PyList_New({d});\n{s}if ({s}) {{\n{s}    for (size_t _ai{d} = 0; _ai{d} < {d}; _ai{d}++) {{\n{s}        PyObject *_ael{d} = NULL;\n", .{ pad, py_out, dims[0], pad, py_out, pad, lid, lid, dims[0], lid, pad, lid });
+        const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})[_ai{d}]", .{ c_expr, lid });
         defer self.alloc.free(elem_expr);
-        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{depth});
+        const elem_py = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{lid});
         defer self.alloc.free(elem_py);
         const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
         defer self.alloc.free(sub_pad);
         if (dims.len > 1) {
-            try self.emitArrayToPy(tr, dims[1..], elem_expr, elem_py, sub_pad, depth + 1);
+            try self.emitArrayToPy(tr, dims[1..], elem_expr, elem_py, sub_pad);
         } else {
             try self.emitValueToPy(tr, elem_expr, elem_py, sub_pad);
         }
-        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_ai{d}, _ael{d});\n{s}    }}\n{s}}}\n", .{ pad, depth, py_out, py_out, pad, py_out, depth, depth, pad, pad });
+        try self.print("{s}        if (!_ael{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_ai{d}, _ael{d});\n{s}    }}\n{s}}}\n", .{ pad, lid, py_out, py_out, pad, py_out, lid, lid, pad, pad });
     }
 
     fn emitValueToPy(self: *CGen, tr: ir.TypeRef, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
@@ -1370,7 +1431,7 @@ const CGen = struct {
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
-                        try self.emitArrayToPy(t.type_ref, t.dimensions, c_expr, py_out, pad, 0);
+                        try self.emitArrayToPy(t.type_ref, t.dimensions, c_expr, py_out, pad);
                     } else {
                         try self.emitValueToPy(t.type_ref, c_expr, py_out, pad);
                     }
@@ -1378,33 +1439,37 @@ const CGen = struct {
                 else => return error.UnsupportedInterfaceType,
             },
             .sequence => |seq| {
+                const lid = self.nextLoopId();
                 const elem = seq.element.*;
                 const elem_r = cdr_skip.resolveAlias(elem);
                 if (elem_r == .base and elem_r.base == .octet) {
                     try self.print("{s}{s} = PyBytes_FromStringAndSize(({s})._buffer ? (const char *)({s})._buffer : \"\", (Py_ssize_t)({s})._length);\n", .{ pad, py_out, c_expr, c_expr, c_expr });
                 } else {
-                    try self.print("{s}{s} = PyList_New((Py_ssize_t)({s})._length);\n{s}if ({s}) {{\n{s}    for (uint32_t _si = 0; _si < ({s})._length; _si++) {{\n{s}        PyObject *_sel = NULL;\n", .{ pad, py_out, c_expr, pad, py_out, pad, c_expr, pad });
-                    const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_si]", .{c_expr});
+                    try self.print("{s}{s} = PyList_New((Py_ssize_t)({s})._length);\n{s}if ({s}) {{\n{s}    for (uint32_t _si{d} = 0; _si{d} < ({s})._length; _si{d}++) {{\n{s}        PyObject *_sel{d} = NULL;\n", .{ pad, py_out, c_expr, pad, py_out, pad, lid, lid, c_expr, lid, pad, lid });
+                    const elem_expr = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_si{d}]", .{ c_expr, lid });
                     defer self.alloc.free(elem_expr);
+                    const sel_name = try std.fmt.allocPrint(self.alloc, "_sel{d}", .{lid});
+                    defer self.alloc.free(sel_name);
                     const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
                     defer self.alloc.free(sub_pad);
-                    try self.emitValueToPy(elem, elem_expr, "_sel", sub_pad);
-                    try self.print("{s}        if (!_sel) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_si, _sel);\n{s}    }}\n{s}}}\n", .{ pad, py_out, py_out, pad, py_out, pad, pad });
+                    try self.emitValueToPy(elem, elem_expr, sel_name, sub_pad);
+                    try self.print("{s}        if (!_sel{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_si{d}, _sel{d});\n{s}    }}\n{s}}}\n", .{ pad, lid, py_out, py_out, pad, py_out, lid, lid, pad, pad });
                 }
             },
             else => return error.UnsupportedInterfaceType,
         }
     }
 
-    fn emitCleanupArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, pad: []const u8, depth: usize) anyerror!void {
+    fn emitCleanupArray(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, pad: []const u8) anyerror!void {
         if (!elemNeedsCleanup(tr)) return;
-        try self.print("{s}for (size_t _ci{d} = 0; _ci{d} < {d}; _ci{d}++) {{\n", .{ pad, depth, depth, dims[0], depth });
-        const el = try std.fmt.allocPrint(self.alloc, "({s})[_ci{d}]", .{ c_expr, depth });
+        const lid = self.nextLoopId();
+        try self.print("{s}for (size_t _ci{d} = 0; _ci{d} < {d}; _ci{d}++) {{\n", .{ pad, lid, lid, dims[0], lid });
+        const el = try std.fmt.allocPrint(self.alloc, "({s})[_ci{d}]", .{ c_expr, lid });
         defer self.alloc.free(el);
         const sp = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
         defer self.alloc.free(sp);
         if (dims.len > 1) {
-            try self.emitCleanupArray(tr, dims[1..], el, sp, depth + 1);
+            try self.emitCleanupArray(tr, dims[1..], el, sp);
         } else {
             try self.emitCleanupField(tr, &.{}, el, sp);
         }
@@ -1413,7 +1478,7 @@ const CGen = struct {
 
     fn emitCleanupField(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_expr: []const u8, pad: []const u8) anyerror!void {
         if (dims.len > 0) {
-            try self.emitCleanupArray(tr, dims, c_expr, pad, 0);
+            try self.emitCleanupArray(tr, dims, c_expr, pad);
             return;
         }
         if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0) {
@@ -1442,18 +1507,19 @@ const CGen = struct {
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
-                        try self.emitCleanupArray(t.type_ref, t.dimensions, c_expr, pad, 0);
+                        try self.emitCleanupArray(t.type_ref, t.dimensions, c_expr, pad);
                     }
                 },
                 else => {},
             },
             .sequence => |seq| {
+                const lid = self.nextLoopId();
                 const c_elem = try self.cTypeName(seq.element.*);
                 defer self.alloc.free(c_elem);
                 try self.print("{s}if (({s})._buffer && ({s})._release) {{\n", .{ pad, c_expr, c_expr });
                 if (elemNeedsCleanup(seq.element.*)) {
-                    try self.print("{s}    for (uint32_t _ci = 0; _ci < ({s})._length; _ci++) {{\n", .{ pad, c_expr });
-                    const el = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ci]", .{c_expr});
+                    try self.print("{s}    for (uint32_t _ci{d} = 0; _ci{d} < ({s})._length; _ci{d}++) {{\n", .{ pad, lid, lid, c_expr, lid });
+                    const el = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ci{d}]", .{ c_expr, lid });
                     defer self.alloc.free(el);
                     const sp = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
                     defer self.alloc.free(sp);
@@ -1874,12 +1940,12 @@ const CGen = struct {
                         has_fail_label.* = true;
                         try self.print("    if (PyList_Check(_py_p{d}) && PyList_Size(_py_p{d}) > 0) {{\n", .{ idx, idx });
                         try self.print("        PyObject *_h0 = PyList_GetItem(_py_p{d}, 0);\n", .{idx});
-                        try self.print("        if (_h0 != Py_None) {{ Py_ssize_t _sl{d} = 0; const char *_s{d} = PyUnicode_AsUTF8AndSize(_h0, &_sl{d}); if (!_s{d}) goto _zidl_fail; _c_p{d} = _zidl_py_strdup(_s{d}, (size_t)_sl{d}); if (!_c_p{d}) {{ PyErr_NoMemory(); goto _zidl_fail; }} }}\n", .{ idx, idx, idx, idx, idx, idx, idx, idx });
+                        try self.print("        if (_h0 != Py_None) {{ if (_zidl_py_to_string_alloc(_h0, &_c_p{d}) < 0) goto _zidl_fail; }}\n", .{idx});
                         try self.write("    }\n");
                     }
                 } else {
                     has_fail_label.* = true;
-                    try self.print("    if (_py_p{d} != Py_None) {{ Py_ssize_t _sl{d} = 0; _c_p{d} = PyUnicode_AsUTF8AndSize(_py_p{d}, &_sl{d}); if (!_c_p{d}) goto _zidl_fail; }}\n", .{ idx, idx, idx, idx, idx, idx });
+                    try self.print("    if (_py_p{d} != Py_None) {{ Py_ssize_t _sl{d} = 0; _c_p{d} = PyUnicode_AsUTF8AndSize(_py_p{d}, &_sl{d}); if (!_c_p{d}) goto _zidl_fail; if (_sl{d} > 0 && memchr(_c_p{d}, '\\0', (size_t)_sl{d}) != NULL) {{ PyErr_SetString(PyExc_ValueError, \"string must not contain embedded NUL\"); goto _zidl_fail; }} }}\n", .{ idx, idx, idx, idx, idx, idx, idx, idx, idx });
                 }
             },
             .wstring => {

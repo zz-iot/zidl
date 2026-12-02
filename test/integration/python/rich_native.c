@@ -150,6 +150,11 @@ Rich_ReturnCode_t Rich_Session_roundtrip_extra(Rich_Session self, const Rich_Ext
             outp->matrix[r][c] = inp->matrix[r][c] + 1;
         }
     }
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 2; c++) {
+            outp->nested_mat[r][c] = inp->nested_mat[r][c] * 10;
+        }
+    }
     memcpy(outp->raw4, inp->raw4, 4);
     outp->perm_flags = inp->perm_flags;
     outp->_present = 0;

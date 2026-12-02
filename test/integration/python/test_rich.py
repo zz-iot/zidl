@@ -58,12 +58,13 @@ def main() -> int:
         check(ctr == [42], f"bump counter mismatch: {ctr!r}")
         check(lbl == ["count=42"], f"bump label mismatch: {lbl!r}")
 
-        # Extra struct: char, wchar, wstring, 2D long array, octet[4], bitmask, @optional
+        # Extra struct: char, wchar, wstring, 2D long array, nested array typedef (3x2), octet[4], bitmask, @optional
         ex_in = Rich.Extra(
             ch="\u00e9",
             wch="\u03a9",
             wmsg="hello-\u2603-\U0001F600",
             matrix=[[1, 2], [3, 4]],
+            nested_mat=[[1, 2], [3, 4], [5, 6]],
             raw4=b"\x01\x02\x03\x04",
             perm_flags=Rich.Flags.FLAG_A | Rich.Flags.FLAG_B,
             opt_num=14,
@@ -74,12 +75,28 @@ def main() -> int:
         check(ex_out.wch == "\u03a9", f"extra.wch mismatch: {ex_out.wch!r}")
         check(ex_out.wmsg == "hello-\u2603-\U0001F600", f"extra.wmsg mismatch: {ex_out.wmsg!r}")
         check(ex_out.matrix == [[2, 3], [4, 5]], f"extra.matrix mismatch: {ex_out.matrix!r}")
+        check(ex_out.nested_mat == [[10, 20], [30, 40], [50, 60]], f"extra.nested_mat mismatch: {ex_out.nested_mat!r}")
         check(ex_out.raw4 == b"\x01\x02\x03\x04", f"extra.raw4 mismatch: {ex_out.raw4!r}")
         check(ex_out.perm_flags == (Rich.Flags.FLAG_A | Rich.Flags.FLAG_B), f"extra.perm_flags mismatch: {ex_out.perm_flags!r}")
         check(ex_out.opt_num == 42, f"extra.opt_num mismatch: {ex_out.opt_num!r}")
 
+        # Embedded NUL rejection in both wstring and string (prevents silent truncation & cdr_free size mismatch)
+        try:
+            sess.roundtrip_extra(
+                Rich.Extra(ch="A", wch="B", wmsg="a\x00bc", matrix=[[0, 0], [0, 0]], nested_mat=[[0, 0], [0, 0], [0, 0]], raw4=b"\x00\x00\x00\x00", perm_flags=Rich.Flags(0)),
+                Rich.Extra(),
+            )
+            raise AssertionError("expected ValueError for embedded NUL in wstring")
+        except ValueError:
+            pass
+        try:
+            sess.set_config(Rich.Config(name="a\x00bc", threads=1, run_mode=Rich.Mode.MODE_IDLE, token=b""))
+            raise AssertionError("expected ValueError for embedded NUL in string")
+        except ValueError:
+            pass
+
         # @optional = None round-trip
-        ex_none = Rich.Extra(ch="A", wch="B", wmsg="", matrix=[[0, 0], [0, 0]], raw4=b"\x00\x00\x00\x00", perm_flags=Rich.Flags(0), opt_num=None)
+        ex_none = Rich.Extra(ch="A", wch="B", wmsg="", matrix=[[0, 0], [0, 0]], nested_mat=[[0, 0], [0, 0], [0, 0]], raw4=b"\x00\x00\x00\x00", perm_flags=Rich.Flags(0), opt_num=None)
         ex_none_out = Rich.Extra(opt_num=99)
         check(sess.roundtrip_extra(ex_none, ex_none_out) == Rich.RC_OK, "roundtrip_extra(None) OK")
         check(ex_none_out.opt_num is None, f"extra.opt_num should be None: {ex_none_out.opt_num!r}")

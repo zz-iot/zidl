@@ -18,6 +18,8 @@ module Rich {
     typedef sequence<octet> OctetSeq;
     typedef sequence<string> StringSeq;
     typedef sequence<long> LongSeq;
+    typedef long Row2[2];
+    typedef Row2 Mat3x2[3];
 
     struct Config {
         string name;
@@ -31,6 +33,7 @@ module Rich {
         wchar wch;
         wstring wmsg;
         long matrix[2][2];
+        Mat3x2 nested_mat;
         octet raw4[4];
         Flags perm_flags;
         @optional long opt_num;
