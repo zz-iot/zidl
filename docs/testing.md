@@ -255,3 +255,16 @@ output and runs under the main test step when `java` and `javac` are available.
 reproducibility, source rebuilds, and fresh native-free consumption with prebuilt
 zidl in all three Java output modes. The normal Java integration targets add the
 built JAR to both compiler and JVM classpaths automatically.
+
+`zig build test-python-runtime` (also run under `zig build test` when `python3` is
+available) runs `packages/zidl-cdr-python/test.py`, checking standalone pure-Python
+CDR API 1 against independent wire vectors (`xcdr_known_answer/vectors.txt`,
+exact 31-digit BCD fixed-point, XCDR1/XCDR2 framing and optionals, canonical key
+hashes, negative inputs) plus reproducible wheel and source-archive rebuilds.
+`zig build test-python-cdr` tests generated `-b python` codecs against the shared
+`xcdr_known_answer` vectors and feature/negative fixtures (`test/integration/python_cdr/`).
+`zig build test-python-interfaces` compiles and runs generated `Py_LIMITED_API` (`abi3`)
+C extensions (`test/integration/python/test_entity.py`, `test_rich.py`) when Python C
+headers (and `python3.lib` on Windows) are available.
+`zig build python-runtime` installs the versioned `py3-none-any` wheel under
+`zig-out/share/python/`.

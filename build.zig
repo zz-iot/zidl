@@ -29,6 +29,40 @@ fn findJniIncludeDir(b: *std.Build, java_path: []const u8) ?JniIncludeDirs {
     return .{ .base = base, .platform = platform };
 }
 
+fn findPythonIncludeDir(b: *std.Build, python_path: []const u8) ?[]const u8 {
+    var code: u8 = 0;
+    const out = b.runAllowFail(
+        &.{ python_path, "-B", "-c", "import sysconfig; print(sysconfig.get_path('include'))" },
+        &code,
+        .ignore,
+    ) catch return null;
+    if (code != 0) return null;
+    const inc = std.mem.trim(u8, out, " \r\n\t");
+    if (inc.len == 0) return null;
+    const py_h = std.fs.path.join(b.allocator, &.{ inc, "Python.h" }) catch return null;
+    std.Io.Dir.cwd().access(b.graph.io, py_h, .{}) catch return null;
+    return inc;
+}
+
+fn findPythonWindowsLib(b: *std.Build, python_path: []const u8) ?[]const u8 {
+    var code: u8 = 0;
+    const out = b.runAllowFail(
+        &.{
+            python_path,
+            "-B",
+            "-c",
+            "import os, sys; p = os.path.join(sys.base_prefix, 'libs', 'python3.lib'); print(p if os.path.isfile(p) else '')",
+        },
+        &code,
+        .ignore,
+    ) catch return null;
+    if (code != 0) return null;
+    const lib = std.mem.trim(u8, out, " \r\n\t");
+    if (lib.len == 0) return null;
+    std.Io.Dir.cwd().access(b.graph.io, lib, .{}) catch return null;
+    return lib;
+}
+
 fn versionFromZon(comptime zon: []const u8) []const u8 {
     const needle = ".version = \"";
     const idx = (std.mem.indexOf(u8, zon, needle) orelse
@@ -57,6 +91,36 @@ fn addJavaCdrRuntime(b: *std.Build) JavaCdrRuntime {
     const install = b.addInstallFile(jar, b.fmt("share/java/{s}", .{name}));
     b.step("java-runtime", "Build and install the standalone Java CDR JAR").dependOn(&install.step);
     return .{ .jar = jar, .python = python };
+}
+
+fn addPythonCdrRuntime(b: *std.Build) void {
+    const python = b.findProgram(.{ .names = &.{ "python3", "python" } }) orelse "python3";
+    const version = comptime versionFromZon(@embedFile("build.zig.zon"));
+    const pep440 = b.allocator.dupe(u8, version) catch @panic("OOM");
+    if (std.mem.indexOfScalar(u8, pep440, '-')) |first_dash| {
+        pep440[first_dash] = '+';
+        std.mem.replaceScalar(u8, pep440[first_dash + 1 ..], '-', '.');
+    }
+    const name = b.fmt("zidl_cdr-{s}-py3-none-any.whl", .{pep440});
+    const builder = b.addSystemCommand(&.{ python, "-B" });
+    builder.addFileArg(b.path("packages/zidl-cdr-python/build.py"));
+    builder.addArgs(&.{ "wheel", "--version", version, "--output" });
+    const whl = builder.addOutputFileArg(name);
+    const py_inputs = [_][]const u8{
+        "packages/zidl-cdr-python/README.md",
+        "packages/zidl-cdr-python/src/zidl_cdr/__init__.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/py.typed",
+        "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
+        "LICENSE",
+    };
+    for (py_inputs) |path| builder.addFileInput(b.path(path));
+    const install = b.addInstallFile(whl, b.fmt("share/python/{s}", .{name}));
+    b.step("python-runtime", "Build and install the standalone Python CDR wheel").dependOn(&install.step);
 }
 
 fn javaCommand(b: *std.Build, args: []const []const u8, runtime: JavaCdrRuntime) *std.Build.Step.Run {
@@ -170,6 +234,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const java_cdr = addJavaCdrRuntime(b);
+    addPythonCdrRuntime(b);
 
     // ── run ───────────────────────────────────────────────────────────────────
     const run_step = b.step("run", "Run the app");
@@ -201,6 +266,164 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const test_step = b.step("test", "Run unit tests + Zig integration tests");
+    if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+        const py_runtime_tests = b.step("test-python-runtime", "Test standalone Python CDR runtime");
+        test_step.dependOn(py_runtime_tests);
+        const run_py_tests = b.addSystemCommand(&.{ python, "-B" });
+        run_py_tests.addFileArg(b.path("packages/zidl-cdr-python/test.py"));
+        const py_test_inputs = [_][]const u8{
+            "packages/zidl-cdr-python/build.py",
+            "packages/zidl-cdr-python/README.md",
+            "packages/zidl-cdr-python/src/zidl_cdr/__init__.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/py.typed",
+            "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
+            "test/integration/xcdr_known_answer/vectors.txt",
+            "LICENSE",
+        };
+        for (py_test_inputs) |path| run_py_tests.addFileInput(b.path(path));
+        py_runtime_tests.dependOn(&run_py_tests.step);
+
+        const py_cdr_tests = b.step("test-python-cdr", "Test zidl -b python generated CDR and known-answer vectors");
+        test_step.dependOn(py_cdr_tests);
+        {
+            const gen_ka = gens.run();
+            gen_ka.addArgs(&.{ "-b", "python", "-o" });
+            const gen_ka_dir = gen_ka.addOutputDirectoryArg("python-xcdr-ka");
+            gen_ka.addFileArg(b.path("test/integration/xcdr_known_answer/ka.idl"));
+
+            const run_ka = b.addSystemCommand(&.{ python, "-B" });
+            run_ka.addFileArg(b.path("test/integration/xcdr_known_answer/test_python.py"));
+            run_ka.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_ka.addDirectoryArg(gen_ka_dir);
+            run_ka.addFileArg(b.path("test/integration/xcdr_known_answer/vectors.txt"));
+            for (py_test_inputs) |path| run_ka.addFileInput(b.path(path));
+            py_cdr_tests.dependOn(&run_ka.step);
+        }
+        {
+            const gen_feat = gens.run();
+            gen_feat.addArgs(&.{ "-b", "python", "-o" });
+            const gen_feat_dir = gen_feat.addOutputDirectoryArg("python-features");
+            gen_feat.addFileArg(b.path("test/integration/python_cdr/features.idl"));
+
+            const gen_decl = gens.run();
+            gen_decl.addArgs(&.{ "-b", "python", "--no-typesupport", "-o" });
+            const gen_decl_dir = gen_decl.addOutputDirectoryArg("python-features-decl");
+            gen_decl.addFileArg(b.path("test/integration/python_cdr/features.idl"));
+
+            const run_feat = b.addSystemCommand(&.{ python, "-B" });
+            run_feat.addFileArg(b.path("test/integration/python_cdr/test_features.py"));
+            run_feat.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_feat.addDirectoryArg(gen_feat_dir);
+            run_feat.addDirectoryArg(gen_decl_dir);
+            for (py_test_inputs) |path| run_feat.addFileInput(b.path(path));
+            py_cdr_tests.dependOn(&run_feat.step);
+        }
+
+        const py_win_lib: ?[]const u8 = if (builtin.os.tag == .windows) findPythonWindowsLib(b, python) else null;
+        if (findPythonIncludeDir(b, python)) |py_inc| if (builtin.os.tag != .windows or py_win_lib != null) {
+            const py_iface_tests = b.step("test-python-interfaces", "Compile and run Python abi3 C extension interface tests");
+            test_step.dependOn(py_iface_tests);
+            const ext_suffix = if (builtin.os.tag == .windows) ".pyd" else ".abi3.so";
+
+            // 1) Entity boxing, @shared_c_abi_box identity cache, handle retirement,
+            //    @retired_result, and callback trampolines (including foreign thread).
+            {
+                const gen_c = gens.run();
+                gen_c.addArgs(&.{ "-b", "c", "--no-typesupport", "--generate-interfaces", "-o" });
+                const c_dir = gen_c.addOutputDirectoryArg("py-integ-entity-c");
+                gen_c.addFileArg(b.path("test/integration/java/entity.idl"));
+
+                const gen_py = gens.run();
+                gen_py.addArgs(&.{
+                    "-b",                        "python",
+                    "--no-typesupport",          "--generate-interfaces",
+                    "--handle-retire-hook",      "entity_retire",
+                    "--handle-retire-query",     "entity_is_retired",
+                    "--listener-failure-report", "entity_listener_failed",
+                    "--python-init-hook",        "entity_py_test_init",
+                    "-o",
+                });
+                const py_dir = gen_py.addOutputDirectoryArg("py-integ-entity-py");
+                gen_py.addFileArg(b.path("test/integration/java/entity.idl"));
+
+                const ext_mod = b.createModule(.{
+                    .root_source_file = null,
+                    .target = target,
+                    .optimize = .Debug,
+                    .link_libc = true,
+                });
+                const cflags = &.{ "-Wall", "-Wextra", "-Werror", "-DZIDL_PY_EXPORT_RUNTIME" };
+                ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "entity_py.c"), .flags = cflags });
+                ext_mod.addCSourceFile(.{ .file = b.path("test/integration/python/entity_native.c"), .flags = cflags });
+                ext_mod.addIncludePath(c_dir);
+                ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+                ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+                if (py_win_lib) |win_lib| ext_mod.addObjectFile(.{ .cwd_relative = win_lib });
+                const ext_lib = b.addLibrary(.{ .name = "_entity_py", .linkage = .dynamic, .root_module = ext_mod });
+                ext_lib.linker_allow_shlib_undefined = true;
+
+                const stage = b.addWriteFiles();
+                _ = stage.addCopyFile(ext_lib.getEmittedBin(), b.fmt("_entity_py{s}", .{ext_suffix}));
+                _ = stage.addCopyFile(py_dir.path(b, "entity.py"), "entity.py");
+
+                const run_entity = b.addSystemCommand(&.{ python, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); exec(open(sys.argv[2], encoding='utf-8').read(), {'__name__': '__main__'})" });
+                run_entity.addDirectoryArg(stage.getDirectory());
+                run_entity.addFileArg(b.path("test/integration/python/test_entity.py"));
+                py_iface_tests.dependOn(&run_entity.step);
+            }
+
+            // 2) @standalone context manager, @static, struct/sequence/scalar in/out/inout,
+            //    and --python-package packaging.
+            {
+                const gen_c = gens.run();
+                gen_c.addArgs(&.{ "-b", "c", "--no-typesupport", "--generate-interfaces", "-o" });
+                const c_dir = gen_c.addOutputDirectoryArg("py-integ-rich-c");
+                gen_c.addFileArg(b.path("test/integration/python/rich.idl"));
+
+                const gen_py = gens.run();
+                gen_py.addArgs(&.{
+                    "-b",                "python",
+                    "--no-typesupport",  "--generate-interfaces",
+                    "--python-package",  "mypkg",
+                    "--python-c-module", "mypkg._rich_py",
+                    "-o",
+                });
+                const py_dir = gen_py.addOutputDirectoryArg("py-integ-rich-py");
+                gen_py.addFileArg(b.path("test/integration/python/rich.idl"));
+
+                const ext_mod = b.createModule(.{
+                    .root_source_file = null,
+                    .target = target,
+                    .optimize = .Debug,
+                    .link_libc = true,
+                });
+                const cflags = &.{ "-Wall", "-Wextra", "-Werror" };
+                ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "rich_py.c"), .flags = cflags });
+                ext_mod.addCSourceFile(.{ .file = b.path("test/integration/python/rich_native.c"), .flags = cflags });
+                ext_mod.addIncludePath(c_dir);
+                ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+                ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+                if (py_win_lib) |win_lib| ext_mod.addObjectFile(.{ .cwd_relative = win_lib });
+                const ext_lib = b.addLibrary(.{ .name = "_rich_py", .linkage = .dynamic, .root_module = ext_mod });
+                ext_lib.linker_allow_shlib_undefined = true;
+
+                const stage = b.addWriteFiles();
+                _ = stage.addCopyFile(py_dir.path(b, "__init__.py"), "mypkg/__init__.py");
+                _ = stage.addCopyFile(py_dir.path(b, "rich.py"), "mypkg/rich.py");
+                _ = stage.addCopyFile(ext_lib.getEmittedBin(), b.fmt("mypkg/_rich_py{s}", .{ext_suffix}));
+
+                const run_rich = b.addSystemCommand(&.{ python, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); exec(open(sys.argv[2], encoding='utf-8').read(), {'__name__': '__main__'})" });
+                run_rich.addDirectoryArg(stage.getDirectory());
+                run_rich.addFileArg(b.path("test/integration/python/test_rich.py"));
+                py_iface_tests.dependOn(&run_rich.step);
+            }
+        };
+    }
     const java_validation_step = b.step("test-java-cdr-validation", "Test Java CDR validation and output modes");
     test_step.dependOn(java_validation_step);
     if (b.findProgram(.{ .names = &.{"javac"} })) |javac| {

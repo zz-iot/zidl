@@ -26,3 +26,7 @@ build-tmp/
 
 # Compiled object files
 *.o
+
+# Python bytecode
+__pycache__/
+*.pyc

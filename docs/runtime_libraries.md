@@ -16,6 +16,7 @@ the original extraction boundary.
 | `packages/zidl-cdr/c-api/` | C ABI validation and temporary C reference comparison |
 | `packages/zidl-xtypes/` | Zig XTypes constants |
 | `packages/zidl-cdr-java/` | Standalone Java codec helpers and JAR build |
+| `packages/zidl-cdr-python/` | Standalone pure-Python CDR/XCDR runtime (`zidl_cdr`) and wheel build |
 
 Generated C/C++ code uses the stable C ABI backed by the canonical native codec.
 The independent C reference is test-only; building the production archive from
@@ -25,7 +26,9 @@ Generated Zig code imports `zidl_cdr` and `zidl_bindings` directly. The
 following zzdds migration. See [the Zig build guide](backend_zig.md) to update
 old imports. Java retains generated schema traversal and now shares alignment
 and other codec helpers through `zidl-cdr-java`; see its
-[package guide](../packages/zidl-cdr-java/README.md). Rust, Python and C# runtime
+[package guide](../packages/zidl-cdr-java/README.md). Python similarly generates
+schema traversal over the pure-Python `zidl-cdr-python` runtime (`zidl_cdr`); see its
+[package guide](../packages/zidl-cdr-python/README.md). Rust and C# runtime
 descriptions in older documents are proposals, not implemented backend guarantees.
 
 ---

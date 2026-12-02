@@ -1,0 +1,36 @@
+module Rich {
+    const long RC_OK = 0;
+    const long RC_ALREADY_DELETED = 9;
+    @success_result(RC_OK) @retired_result(RC_ALREADY_DELETED)
+    typedef long ReturnCode_t;
+
+    enum Mode {
+        MODE_IDLE,
+        MODE_ACTIVE,
+        MODE_ERROR
+    };
+
+    typedef sequence<octet> OctetSeq;
+    typedef sequence<string> StringSeq;
+    typedef sequence<long> LongSeq;
+
+    struct Config {
+        string name;
+        long threads;
+        Mode run_mode;
+        OctetSeq token;
+    };
+
+    @standalone interface Session {
+        @constructor Session create(in Config cfg);
+        @static long active_count();
+        @destructor ReturnCode_t destroy();
+        @finalizer void release();
+
+        ReturnCode_t get_config(out Config cfg);
+        ReturnCode_t set_config(in Config cfg);
+        ReturnCode_t echo_strings(in StringSeq inp, out StringSeq outp);
+        ReturnCode_t double_longs(inout LongSeq vals);
+        ReturnCode_t bump(inout long counter, out string label);
+    };
+};

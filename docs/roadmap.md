@@ -313,25 +313,19 @@ is the first MicroZig-enabling slice, not a complete freestanding output mode. R
 6. Keep DDS-XRCE agent/broker work out of zidl unless codegen needs explicit hooks — zidl
    generates client-side type support only.
 
-### Python backend (`-b python`)
+### Python backend (`-b python`) — implemented
 
-Target: Python 3.10+. No OMG spec; pragmatic conventions. Inline CDR (no companion runtime
-package), following Java's model.
+Status: implemented per the [Python CDR & backend design plan](design/python-cdr-plan.md).
+`packages/zidl-cdr-python/` (`zidl_cdr`, API level 1, stdlib-only `py3-none-any` wheel/sdist),
+`src/backend/python.zig` (Python 3.10+ dataclasses/enums/unions/bitmasks/bitsets, XCDR1/XCDR2
+codecs, exact `decimal.Decimal` `fixed<D,S>`, `--split-files`, `--python-package`,
+`--python-import-package`, `--generate-zzdds-wrappers`), and `src/backend/python_capi.zig`
+(`--generate-interfaces` emitting `Py_LIMITED_API 0x030A0000` `abi3` C extensions with
+GIL-free handle retirement and foreign-thread callback trampolines) are built and tested in
+`zig build test` (`test-python-runtime`, `test-python-cdr`, `test-python-interfaces`).
 
-**Type mapping**: `struct` → `@dataclass(slots=True)`; `enum` → `enum.IntEnum`; `union` →
-class with `_d` property + `T | None` case properties (`match` dispatch); `sequence<T>` /
-`T[N]` → `list[T]`; `map<K,V>` → `dict[K, V]`; `string`/`wstring` → `str`; `@optional` →
-`T | None`; module → Python module (flat file; `--split-files` → per-type `.py`); `@key` →
-`serialize_key()` / `deserialize_key()` / `compute_key_hash()`; no TypeObject.
-
-**CDR**: inline `struct.pack`/`unpack` with an alignment-tracking writer/reader class per
-file. XCDR2 LE baseline; `@appendable` → DHEADER; `@mutable` → EMHEADER per member.
-
-**Steps**: (1) `src/backend/python.zig` declarations + `--no-typesupport`; (2) `@final`
-struct + union CDR + inline writer/reader; (3) `@appendable`/`@mutable`/sequences/arrays/
-maps; (4) `@key` / `deserialize_key` / `compute_key_hash` / `@optional` / wstring / fixed-pt;
-(5) `--split-files` + `--python-package <pkg>` + tests + golden; (6) roundtrip integration
-test.
+Optional future follow-up: an optional native-accelerated backend underneath the same
+`zidl_cdr` API if representative benchmarks justify it.
 
 ### C# / .NET backend (`-b csharp`)
 

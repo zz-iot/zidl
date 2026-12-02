@@ -1,0 +1,13 @@
+[project]
+name = "zidl-cdr"
+version = "0.1.0"
+description = "Standalone pure-Python CDR/XCDR runtime for zidl-generated types"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = []
+
+[build-system]
+requires = []
+build-backend = "build"
+backend-path = ["."]
