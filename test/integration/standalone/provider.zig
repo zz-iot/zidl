@@ -216,6 +216,7 @@ const EngineCtors = struct {
     }
     pub fn create_with(alloc: std.mem.Allocator, cfg: *const S.Config, pins: i32) !S.Engine {
         if (cfg.workers < 1) return error.InvalidConfig;
+        if ((cfg.strict orelse false) and cfg.workers > 4) return error.InvalidConfig;
         return Engine.make(alloc, cfg.workers, pins);
     }
 };

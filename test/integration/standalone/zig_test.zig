@@ -65,11 +65,24 @@ test "constructor arguments cross the C ABI, and a failed constructor returns nu
     try testing.expectEqual(S.RETCODE_OK, S_Engine_destroy(e));
     try expectStats(0, 1, 0);
 
+    // An optional boolean crosses only with its `_present` bit.
+    cfg.workers = 5;
+    cfg.strict = true;
+    const unset = S_Engine_create_with(&cfg, 0).?;
+    try testing.expectEqual(S.RETCODE_OK, S_Engine_destroy(unset));
+    cfg._present = 1;
+    try testing.expect(S_Engine_create_with(&cfg, 0) == null);
+    cfg.strict = false;
+    const lax = S_Engine_create_with(&cfg, 0).?;
+    try testing.expectEqual(S.RETCODE_OK, S_Engine_destroy(lax));
+    try expectStats(0, 3, 0);
+    cfg._present = 0;
+
     cfg.workers = 0;
     try testing.expect(S_Engine_create_with(&cfg, 0) == null);
     // A null struct argument means its IDL defaults (workers = 0 here).
     try testing.expect(S_Engine_create_with(null, 0) == null);
-    try expectStats(0, 1, 0);
+    try expectStats(0, 3, 0);
 }
 
 test "the finalizer releases an object its destructor would refuse" {
