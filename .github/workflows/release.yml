@@ -74,8 +74,12 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macOS ARM64
             os: macos-latest
+          - name: macOS x86_64
+            os: macos-15-intel
           - name: Windows x86_64
             os: windows-latest
+          - name: Windows ARM64
+            os: windows-11-arm
 
     runs-on: ${{ matrix.os }}
 
@@ -241,10 +245,12 @@ jobs:
 
       - name: Build binaries
         run: |
-          zig build -Dtarget=x86_64-linux-musl  -Doptimize=ReleaseSafe --prefix dist/linux-x86_64
-          zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe --prefix dist/linux-aarch64
-          zig build -Dtarget=aarch64-macos      -Doptimize=ReleaseSafe --prefix dist/macos-aarch64
-          zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix dist/windows-x86_64
+          zig build -Dtarget=x86_64-linux-musl   -Doptimize=ReleaseSafe --prefix dist/linux-x86_64
+          zig build -Dtarget=aarch64-linux-musl  -Doptimize=ReleaseSafe --prefix dist/linux-aarch64
+          zig build -Dtarget=aarch64-macos       -Doptimize=ReleaseSafe --prefix dist/macos-aarch64
+          zig build -Dtarget=x86_64-macos        -Doptimize=ReleaseSafe --prefix dist/macos-x86_64
+          zig build -Dtarget=x86_64-windows-gnu  -Doptimize=ReleaseSafe --prefix dist/windows-x86_64
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseSafe --prefix dist/windows-arm64
 
       - name: Package binaries
         env:
@@ -254,7 +260,9 @@ jobs:
           tar czf "zidl-${TAG}-linux-x86_64.tar.gz"  -C linux-x86_64/bin  zidl
           tar czf "zidl-${TAG}-linux-aarch64.tar.gz" -C linux-aarch64/bin zidl
           tar czf "zidl-${TAG}-macos-aarch64.tar.gz" -C macos-aarch64/bin zidl
+          tar czf "zidl-${TAG}-macos-x86_64.tar.gz"  -C macos-x86_64/bin  zidl
           zip -j  "zidl-${TAG}-windows-x86_64.zip"   windows-x86_64/bin/zidl.exe
+          zip -j  "zidl-${TAG}-windows-arm64.zip"    windows-arm64/bin/zidl.exe
 
       - name: Build Java CDR runtime and source package
         env:
@@ -290,6 +298,12 @@ jobs:
             packages/zidl-cdr/c-api/build.zig \
             packages/zidl-cdr/c-api/build.zig.zon
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum zidl-*.tar.gz zidl-*.zip zidl-*.jar zidl_cdr-*.whl > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -297,6 +311,7 @@ jobs:
           path: |
             dist/zidl-*
             dist/zidl_cdr-*.whl
+            dist/SHA256SUMS.txt
           retention-days: 1
 
   # ── Version bump, tag, and GitHub release ─────────────────────────────────
@@ -391,7 +406,7 @@ jobs:
           The standalone Java runtime JAR targets Java 8 and requires no native codec. Newly generated Java codecs need it on compile and execution classpaths.
 
           ## Python CDR runtime
-          The standalone pure-Python `zidl_cdr` wheel targets Python 3.10+ (`py3-none-any`) and requires no native codec. Newly generated Python codecs need it on `PYTHONPATH` or installed via pip.
+          The standalone pure-Python \`zidl_cdr\` wheel targets Python 3.10+ (\`py3-none-any\`) and requires no native codec. Newly generated Python codecs need it on \`PYTHONPATH\` or installed via pip.
 
           ## Using zidl as a Zig package
           \`\`\`
@@ -400,7 +415,8 @@ jobs:
             dist/zidl-*.tar.gz \
             dist/zidl-*.zip \
             dist/zidl-*.jar \
-            dist/zidl_cdr-*.whl
+            dist/zidl_cdr-*.whl \
+            dist/SHA256SUMS.txt
 
       - name: Bump to post-release dev version
         env:

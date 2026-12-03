@@ -23,11 +23,12 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macOS ARM64
             os: macos-latest
-          # Uncomment to add Intel macOS coverage (uses more CI minutes):
-          # - name: macOS x86_64
-          #   os: macos-13
+          - name: macOS x86_64
+            os: macos-15-intel
           - name: Windows x86_64
             os: windows-latest
+          - name: Windows ARM64
+            os: windows-11-arm
 
     runs-on: ${{ matrix.os }}
 
