@@ -23,11 +23,12 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macOS ARM64
             os: macos-latest
-          # Uncomment to add Intel macOS coverage (uses more CI minutes):
-          # - name: macOS x86_64
-          #   os: macos-13
+          - name: macOS x86_64
+            os: macos-15-intel
           - name: Windows x86_64
             os: windows-latest
+          - name: Windows ARM64
+            os: windows-11-arm
 
     runs-on: ${{ matrix.os }}
 
@@ -110,8 +111,12 @@ jobs:
           zig build test-external-c -Dshared-primitives=true -Doptimize=ReleaseSafe
         working-directory: packages/zidl-cdr/c-api
 
-      - name: Test shared archive with MSVC
-        if: runner.os == 'Windows'
+      # Zig 0.17.1's std/debug/SelfInfo/Windows.zig:668 fails to compile on
+      # aarch64-windows-msvc (missing @alignCast on loadNtdllProc function
+      # pointer cast); run the MSVC static-archive check on Windows x64 only
+      # until upstream Zig fixes aarch64-windows-msvc.
+      - name: Test shared archive with MSVC (x64)
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
