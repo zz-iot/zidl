@@ -162,14 +162,24 @@ jobs:
           zig build test-external-c -Dshared-primitives=true -Doptimize=ReleaseSafe
         working-directory: packages/zidl-cdr/c-api
 
-      - name: Test shared archive with MSVC
-        if: runner.os == 'Windows'
+      - name: Test shared archive with MSVC (x64)
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           zig build test-external-c -Dtarget=x86_64-windows-msvc || exit /b 1
           zig build test-external-c -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe || exit /b 1
+        working-directory: packages/zidl-cdr/c-api
+
+      - name: Test shared archive with MSVC (ARM64)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" arm64 || exit /b 1
+          zig build test-external-c -Dtarget=aarch64-windows-msvc || exit /b 1
+          zig build test-external-c -Dtarget=aarch64-windows-msvc -Doptimize=ReleaseSafe || exit /b 1
         working-directory: packages/zidl-cdr/c-api
 
       - name: Test (C ABI reference)
