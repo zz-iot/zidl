@@ -162,6 +162,10 @@ jobs:
           zig build test-external-c -Dshared-primitives=true -Doptimize=ReleaseSafe
         working-directory: packages/zidl-cdr/c-api
 
+      # Zig 0.17.1's std/debug/SelfInfo/Windows.zig:668 fails to compile on
+      # aarch64-windows-msvc (missing @alignCast on loadNtdllProc function
+      # pointer cast); run the MSVC static-archive check on Windows x64 only
+      # until upstream Zig fixes aarch64-windows-msvc.
       - name: Test shared archive with MSVC (x64)
         if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: cmd
@@ -170,16 +174,6 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           zig build test-external-c -Dtarget=x86_64-windows-msvc || exit /b 1
           zig build test-external-c -Dtarget=x86_64-windows-msvc -Doptimize=ReleaseSafe || exit /b 1
-        working-directory: packages/zidl-cdr/c-api
-
-      - name: Test shared archive with MSVC (ARM64)
-        if: runner.os == 'Windows' && runner.arch == 'ARM64'
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" arm64 || exit /b 1
-          zig build test-external-c -Dtarget=aarch64-windows-msvc || exit /b 1
-          zig build test-external-c -Dtarget=aarch64-windows-msvc -Doptimize=ReleaseSafe || exit /b 1
         working-directory: packages/zidl-cdr/c-api
 
       - name: Test (C ABI reference)
