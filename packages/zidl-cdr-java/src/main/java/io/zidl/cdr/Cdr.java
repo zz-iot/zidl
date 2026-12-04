@@ -1,5 +1,9 @@
 package io.zidl.cdr;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+
 /** Stateless Java CDR buffer operations. Byte order belongs to the caller. */
 public final class Cdr {
     public static final int API_LEVEL = 2;
@@ -142,28 +146,60 @@ public final class Cdr {
         return (int)_count;
     }
 
-    public static void writeFixed(java.nio.ByteBuffer _buf, int _d, int _s, double _v) {
-        int _n = (_d / 2) + 1; int _n2 = _n * 2; int _pad = _n2 - _d - 1;
-        boolean _neg = _v < 0.0;
-        double _sf = Math.pow(10, _s); long _iv = (long)(Math.abs(_v) * _sf + 0.5);
-        byte[] _dig = new byte[_d];
-        for (int _i = _d - 1; _i >= 0; _i--) { _dig[_i] = (byte)(_iv % 10); _iv /= 10; }
-        byte[] _nib = new byte[_n2];
-        for (int _i = 0; _i < _d; _i++) _nib[_pad + _i] = _dig[_i];
-        _nib[_n2 - 1] = _neg ? (byte)0x0D : (byte)0x0C;
-        byte[] _bcd = new byte[_n];
-        for (int _i = 0; _i < _n; _i++) _bcd[_i] = (byte)((_nib[2*_i] << 4) | _nib[2*_i+1]);
-        _buf.put(_bcd);
+    private static int fixedByteCount(int digits, int scale) {
+        if (digits < 1 || digits > 31 || scale < 0 || scale > digits)
+            throw new IllegalArgumentException("invalid CDR fixed-point digits or scale");
+        return digits / 2 + 1;
     }
 
-    public static double readFixed(java.nio.ByteBuffer _buf, int _d, int _s) {
-        int _n = (_d / 2) + 1; int _n2 = _n * 2; int _pad = _n2 - _d - 1;
-        byte[] _bcd = new byte[_n]; _buf.get(_bcd);
-        byte[] _nib = new byte[_n2];
-        for (int _i = 0; _i < _n; _i++) { _nib[2*_i] = (byte)((_bcd[_i]>>4)&0x0F); _nib[2*_i+1] = (byte)(_bcd[_i]&0x0F); }
-        long _iv = 0; for (int _k = 0; _k < _d; _k++) _iv = _iv * 10 + _nib[_pad + _k];
-        boolean _neg = (_nib[_n2-1] == 0x0D || _nib[_n2-1] == 0x0B);
-        double _r = (double)_iv / Math.pow(10, _s); return _neg ? -_r : _r;
+    private static double fixedScaleFactor(int scale) {
+        double factor = 1;
+        for (int i = 0; i < scale; i++) factor *= 10;
+        return factor;
+    }
+
+    public static void writeFixed(ByteBuffer buffer, int digits, int scale, double value) {
+        int length = fixedByteCount(digits, scale);
+        if (Double.isNaN(value)) throw new IllegalArgumentException("invalid CDR fixed-point value");
+
+        // Match the native double mapping: round the magnitude and saturate at the wire limit.
+        BigInteger limit = BigInteger.TEN.pow(digits);
+        double rounded = Math.abs(value) * fixedScaleFactor(scale) + 0.5;
+        BigInteger integer = rounded >= limit.doubleValue()
+            ? limit.subtract(BigInteger.ONE)
+            : new BigDecimal(rounded).toBigInteger();
+        String decimal = integer.toString();
+        byte[] bcd = new byte[length];
+        bcd[length - 1] = (byte)(value < 0 && integer.signum() != 0 ? 0xD : 0xC);
+        int nibble = length * 2 - 1 - decimal.length();
+        for (int i = 0; i < decimal.length(); i++, nibble++) {
+            int digit = decimal.charAt(i) - '0';
+            int packedDigit = nibble % 2 == 0 ? digit << 4 : digit;
+            bcd[nibble / 2] = (byte)(bcd[nibble / 2] | packedDigit);
+        }
+        buffer.put(bcd);
+    }
+
+    public static double readFixed(ByteBuffer buffer, int digits, int scale) {
+        int length = fixedByteCount(digits, scale);
+        byte[] bcd = new byte[length];
+        buffer.get(bcd);
+        int padding = digits % 2 == 0 ? 1 : 0;
+        if (padding != 0 && (bcd[0] & 0xF0) != 0)
+            throw new IllegalArgumentException("invalid CDR fixed-point padding");
+        char[] decimal = new char[digits];
+        for (int i = 0; i < digits; i++) {
+            int nibble = padding + i;
+            int packed = bcd[nibble / 2] & 0xFF;
+            int digit = nibble % 2 == 0 ? packed >>> 4 : packed & 0xF;
+            if (digit > 9) throw new IllegalArgumentException("invalid CDR fixed-point digit");
+            decimal[i] = (char)('0' + digit);
+        }
+        int sign = bcd[length - 1] & 0xF;
+        if (sign != 0xC && sign != 0xD)
+            throw new IllegalArgumentException("invalid CDR fixed-point sign");
+        double value = new BigInteger(new String(decimal)).doubleValue() / fixedScaleFactor(scale);
+        return sign == 0xD ? -value : value;
     }
 
     public static byte[] computeKeyHash(java.nio.ByteBuffer _buf) { return computeKeyHash(_buf, false); }

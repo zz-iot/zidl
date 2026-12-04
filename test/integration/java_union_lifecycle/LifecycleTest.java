@@ -95,6 +95,23 @@ public class LifecycleTest {
       set(b, "number", int.class, 7);
       check(get(b, "discriminator").equals(false));
       check(get(roundtrip(b), "number").equals(7));
+      if (codecs) {
+        ByteBuffer malformed = ByteBuffer.allocate(64);
+        b.getClass().getMethod("serialize", ByteBuffer.class, int.class, int.class)
+            .invoke(b, malformed, 0, 2);
+        int discriminator = name.equals("BooleanFinal") ? 0
+            : name.equals("BooleanAppendable") ? 4 : 8;
+        check(malformed.get(discriminator) == 0);
+        malformed.put(discriminator, (byte)2);
+        malformed.flip();
+        try {
+          b.getClass().getMethod("deserializeFrom", ByteBuffer.class, int.class, int.class)
+              .invoke(null, malformed, 0, 2);
+          throw new AssertionError("accepted invalid boolean discriminator in " + name);
+        } catch (InvocationTargetException expected) {
+          check(expected.getCause() instanceof IllegalArgumentException);
+        }
+      }
     }
     Object wide = fresh("WideValue");
     check(get(wide, "text").equals(""));

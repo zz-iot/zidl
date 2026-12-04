@@ -474,7 +474,7 @@ pub fn build(b: *std.Build) void {
                 const classes = compile_java.addOutputDirectoryArg("classes");
                 if (split) {
                     compile_java.addFileArg(generated.path(b, "ValidationCdrUtils.java"));
-                    for ([_][]const u8{ "Narrow", "App", "AppText", "Parent", "Mut", "MutText", "AppChoice", "MutChoice", "Numbers", "Words", "WordArray", "Dict", "Bounded", "BoundedMap", "Empty", "EmptyValues", "NestedValues", "FixedValues", "Flags", "OptionalValues" }) |name| {
+                    for ([_][]const u8{ "Narrow", "App", "AppText", "Parent", "Mut", "MutText", "AppChoice", "MutChoice", "Numbers", "Words", "WordArray", "Dict", "Bounded", "BoundedMap", "Empty", "EmptyValues", "NestedValues", "BooleanValues", "FixedValues", "Flags", "OptionalValues" }) |name| {
                         compile_java.addFileArg(generated.path(b, b.fmt("{s}.java", .{name})));
                     }
                 } else compile_java.addFileArg(generated.path(b, "Validation.java"));

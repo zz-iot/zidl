@@ -151,7 +151,7 @@ public class Sample implements java.io.Serializable {
         _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
         Sample _out = new Sample();
         _cdrAlign(_buf, _cdrBase, 4); _out.id = _buf.getInt();
-        _out.b = _buf.get() != 0;
+        _out.b = _cdrReadBoolean(_buf);
         _out.u8_val = _buf.get();
         _cdrAlign(_buf, _cdrBase, 2); _out.s16_val = _buf.getShort();
         _cdrAlign(_buf, _cdrBase, 2); _out.u16_val = _buf.getShort();
@@ -192,7 +192,7 @@ public class Sample implements java.io.Serializable {
     public static void skip(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
         _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
         _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
-        _buf.get();
+        _cdrReadBoolean(_buf);
         _buf.get();
         _cdrAlign(_buf, _cdrBase, 2); _buf.getShort();
         _cdrAlign(_buf, _cdrBase, 2); _buf.getShort();
@@ -313,9 +313,9 @@ public class Sample implements java.io.Serializable {
             _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
         }
         if ((_want & (1L << 1)) != 0) {
-            _out.b = _buf.get() != 0;
+            _out.b = _cdrReadBoolean(_buf);
         } else {
-            _buf.get();
+            _cdrReadBoolean(_buf);
         }
         if ((_want & (1L << 2)) != 0) {
             _out.u8_val = _buf.get();

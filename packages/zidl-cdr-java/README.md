@@ -67,7 +67,10 @@ responsibility.
 
 Close an `OptionalScope` in a `finally` block. It restores the parent limit and
 advances to the end of an XCDR1 optional value. Wide strings preserve UTF-16 code
-units; fixed-point helpers preserve the approximate `double` mapping and expect
-validated IDL digit/scale parameters. Encapsulation lookup recognizes LE IDs only;
+units. Fixed-point helpers support 1 to 31 wire digits with the approximate
+`double` mapping. Writes round half away from zero at the declared scale,
+saturate to the field range, and encode rounded zero with a positive sign.
+Reads reject nonzero padding, nondecimal digits, and sign nibbles other than
+`0xC` and `0xD`. Encapsulation lookup recognizes LE IDs only;
 callers retain complete-header validation. These extraction policies are detailed
 in `docs/design/java-cdr-extraction-2.md` in the zidl source.

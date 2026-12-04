@@ -166,12 +166,6 @@ series and require a separate consumer-driven investigation. See
 
 ### Java backend
 
-- **Full-range fixed-point BCD values.** Generated helpers use `long`
-  intermediates, so values exceeding that range cannot use the full 31-digit
-  wire representation. Add wide integer conversion and strict BCD validation;
-  this is separate from replacing the approximate `double` value mapping.
-  Native shared BCD extraction does not change the Java helpers.
-
 - **`bitset` CDR** — no standard Java CDR mapping; emits `// TODO: bitset`. (The bitset
   *type* is generated as a real class.)
 - **`.seq_struct` interface parameter whose element is an enum** stays in the

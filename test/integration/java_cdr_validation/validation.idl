@@ -24,7 +24,8 @@ module JavaValidation {
     @final struct NestedValues { sequence<sequence<long>> values; long tail; };
 };
 module JavaValidation {
-    @final struct FixedValues { fixed<5,2> small; fixed<8,2> large; long tail; };
+    @final struct BooleanValues { @key boolean flag; boolean flags[2]; sequence<boolean> more; };
+    @final struct FixedValues { fixed<5,2> small; fixed<8,2> large; fixed<31,0> wide; @key long tail; };
     bitset Flags { bitfield<12> value; };
 };
 module JavaValidation {

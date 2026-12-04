@@ -114,7 +114,9 @@ public static void skip(java.nio.ByteBuffer buf, int cdrBase, int xcdrVersion);
 
 The buffer position supplies the current cursor, while `cdrBase` supplies the
 alignment origin (normally 4 after an encapsulation header). Ordinary generated
-methods set little-endian byte order. Supported version/shape combinations and
+methods set little-endian byte order. Boolean reads and per-field skips accept only
+wire bytes `0` and `1`. Length-based frame skips check the frame bounds.
+Supported version/shape combinations and
 known validation gaps are inventoried in the [audit](design/java-cdr-audit.md).
 
 ---

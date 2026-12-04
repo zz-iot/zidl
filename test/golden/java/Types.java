@@ -34,6 +34,11 @@ public class Types {
     private static int _cdrReadCount(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readCount(_buf, _cdrBase, _bound); }
     private static void _cdrWriteFixed(java.nio.ByteBuffer _buf, int _d, int _s, double _v) { io.zidl.cdr.Cdr.writeFixed(_buf, _d, _s, _v); }
     private static double _cdrReadFixed(java.nio.ByteBuffer _buf, int _d, int _s) { return io.zidl.cdr.Cdr.readFixed(_buf, _d, _s); }
+    private static boolean _cdrReadBoolean(java.nio.ByteBuffer _buf) {
+        int value = Byte.toUnsignedInt(_buf.get());
+        if (value > 1) throw new IllegalArgumentException("invalid CDR boolean byte");
+        return value == 1;
+    }
     private static byte[] _cdrComputeKeyHash(java.nio.ByteBuffer _buf) { return io.zidl.cdr.Cdr.computeKeyHash(_buf, false); }
     private static byte[] _cdrComputeKeyHash(java.nio.ByteBuffer _buf, boolean _forceMd5) { return io.zidl.cdr.Cdr.computeKeyHash(_buf, _forceMd5); }
     private static int _cdrDetectXcdr(byte[] _payload) { return io.zidl.cdr.Cdr.detectXcdr(_payload); }
@@ -267,7 +272,7 @@ public class Types {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             Sample _out = new Sample();
             _cdrAlign(_buf, _cdrBase, 4); _out.id = _buf.getInt();
-            _out.b = _buf.get() != 0;
+            _out.b = _cdrReadBoolean(_buf);
             _out.u8_val = _buf.get();
             _cdrAlign(_buf, _cdrBase, 2); _out.s16_val = _buf.getShort();
             _cdrAlign(_buf, _cdrBase, 2); _out.u16_val = _buf.getShort();
@@ -308,7 +313,7 @@ public class Types {
         public static void skip(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
-            _buf.get();
+            _cdrReadBoolean(_buf);
             _buf.get();
             _cdrAlign(_buf, _cdrBase, 2); _buf.getShort();
             _cdrAlign(_buf, _cdrBase, 2); _buf.getShort();
@@ -429,9 +434,9 @@ public class Types {
                 _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
             }
             if ((_want & (1L << 1)) != 0) {
-                _out.b = _buf.get() != 0;
+                _out.b = _cdrReadBoolean(_buf);
             } else {
-                _buf.get();
+                _cdrReadBoolean(_buf);
             }
             if ((_want & (1L << 2)) != 0) {
                 _out.u8_val = _buf.get();

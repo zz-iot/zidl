@@ -1,26 +1,66 @@
 import java.nio.*;
 import java.util.Arrays;
 public class ParityTest {
+    private static void rejectBoolean(String method, byte[] wire, int version) throws Exception {
+        try {
+            FrameTest.call("BooleanValues", method, ByteBuffer.wrap(wire), 0, version);
+            throw new AssertionError("accepted invalid boolean in " + method);
+        } catch (IllegalArgumentException expected) { }
+    }
+
     public static void main(String[] args) throws Exception {
         FrameTest.prefix = args[0];
         Class<?> type = Class.forName(args[0] + "FixedValues");
-        byte[] expected = {0x12,0x34,0x5c,0,1,0x23,0x45,0x6d,7,0,0,0};
+        // The double 1e30 represents the integer 1000000000000000019884624838656.
+        byte[] expected = {
+            0x12,0x34,0x5c,0,1,0x23,0x45,0x6d,
+            0x10,0,0,0,0,0,0,0,0x01,(byte)0x98,(byte)0x84,0x62,0x48,0x38,0x65,0x6c,
+            7,0,0,0
+        };
         for (int version : new int[]{1,2}) {
             Object value = type.getConstructor().newInstance();
             type.getMethod("set_small", double.class).invoke(value,123.45);
             type.getMethod("set_large", double.class).invoke(value,-1234.56);
+            type.getMethod("set_wide", double.class).invoke(value,1e30);
             type.getMethod("set_tail", int.class).invoke(value,7);
-            ByteBuffer b = ByteBuffer.allocate(12);
+            ByteBuffer b = ByteBuffer.allocate(expected.length);
             type.getMethod("serialize", ByteBuffer.class,int.class,int.class).invoke(value,b,0,version);
             FrameTest.check(Arrays.equals(b.array(),expected));
             b.flip();
             Object decoded = FrameTest.call("FixedValues","deserializeFrom",b,0,version);
             FrameTest.check(CollectionTest.get(decoded,"small").equals(123.45));
             FrameTest.check(CollectionTest.get(decoded,"large").equals(-1234.56));
+            FrameTest.check(CollectionTest.get(decoded,"wide").equals(1e30));
             FrameTest.check(CollectionTest.get(decoded,"tail").equals(7));
-            FrameTest.check(b.position() == 12);
+            FrameTest.check(b.position() == expected.length);
             b.rewind(); FrameTest.call("FixedValues","skip",b,0,version);
-            FrameTest.check(b.position() == 12);
+            FrameTest.check(b.position() == expected.length);
+            for (String method : new String[]{"deserializeFrom", "deserializeSelected", "deserializeSelectedAll", "skip"}) {
+                byte[] malformed = expected.clone();
+                malformed[23] = 0x6B;
+                try {
+                    FrameTest.call("FixedValues", method, ByteBuffer.wrap(malformed), 0, version);
+                    throw new AssertionError("accepted invalid fixed-point sign");
+                } catch (IllegalArgumentException expectedFailure) { }
+            }
+        }
+        byte[] booleans = {1,0,1,0,2,0,0,0,0,1};
+        for (int version : new int[]{1,2}) {
+            Object decoded = FrameTest.call("BooleanValues", "deserializeFrom", ByteBuffer.wrap(booleans), 0, version);
+            FrameTest.check(CollectionTest.get(decoded, "flag").equals(true));
+            FrameTest.check(Arrays.equals((boolean[])CollectionTest.get(decoded, "flags"), new boolean[]{false,true}));
+            FrameTest.check(CollectionTest.get(decoded, "more").equals(Arrays.asList(false,true)));
+            for (String method : new String[]{"deserializeFrom", "deserializeSelected",
+                                            "deserializeSelectedAll", "skip"}) {
+                for (int index : new int[]{0, 2, 9}) {
+                    for (byte invalid : new byte[]{2, (byte)0xFF}) {
+                        byte[] malformed = booleans.clone();
+                        malformed[index] = invalid;
+                        rejectBoolean(method, malformed, version);
+                    }
+                }
+            }
+            rejectBoolean("deserializeKey", new byte[]{2}, version);
         }
         Class<?> optional = Class.forName(args[0] + "OptionalValues");
         for (int version : new int[]{1,2}) {
