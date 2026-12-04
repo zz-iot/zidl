@@ -17,6 +17,11 @@ public class TypesCdrUtils {
     public static int _cdrReadCount(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readCount(_buf, _cdrBase, _bound); }
     public static void _cdrWriteFixed(java.nio.ByteBuffer _buf, int _d, int _s, double _v) { io.zidl.cdr.Cdr.writeFixed(_buf, _d, _s, _v); }
     public static double _cdrReadFixed(java.nio.ByteBuffer _buf, int _d, int _s) { return io.zidl.cdr.Cdr.readFixed(_buf, _d, _s); }
+    public static boolean _cdrReadBoolean(java.nio.ByteBuffer _buf) {
+        int value = Byte.toUnsignedInt(_buf.get());
+        if (value > 1) throw new IllegalArgumentException("invalid CDR boolean byte");
+        return value == 1;
+    }
     public static int _cdrBeginOptionalWrite(java.nio.ByteBuffer b, int base, int version, int id, boolean mu, boolean present) { return io.zidl.cdr.Cdr.beginOptionalWrite(b, base, version, id, mu, present); }
     public static void _cdrEndOptionalWrite(java.nio.ByteBuffer b, int offset) { io.zidl.cdr.Cdr.endOptionalWrite(b, offset); }
     public static final class _CdrOptional {

@@ -326,6 +326,21 @@ const Generator = struct {
         try self.write("    if (_xcdrVersion == 2) _buf.position(_frameEnd);\n");
     }
 
+    fn emitBooleanHelper(self: *Generator, visibility: []const u8) !void {
+        try self.ind();
+        try self.print("{s} static boolean _cdrReadBoolean(java.nio.ByteBuffer _buf) {{\n", .{visibility});
+        self.depth += 1;
+        try self.ind();
+        try self.write("int value = Byte.toUnsignedInt(_buf.get());\n");
+        try self.ind();
+        try self.write("if (value > 1) throw new IllegalArgumentException(\"invalid CDR boolean byte\");\n");
+        try self.ind();
+        try self.write("return value == 1;\n");
+        self.depth -= 1;
+        try self.ind();
+        try self.write("}\n");
+    }
+
     fn emitFixedHelpers(self: *Generator, visibility: []const u8) !void {
         try self.ind();
         try self.print("{s} static void _cdrWriteFixed(java.nio.ByteBuffer _buf, int _d, int _s, double _v) {{ io.zidl.cdr.Cdr.writeFixed(_buf, _d, _s, _v); }}\n", .{visibility});
@@ -345,6 +360,7 @@ const Generator = struct {
         try self.emitFrameHelpers("private");
         try self.emitCollectionHelpers("private");
         try self.emitFixedHelpers("private");
+        try self.emitBooleanHelper("private");
         try self.emitFinalizationHelpers("private");
     }
 
@@ -1044,7 +1060,7 @@ const Generator = struct {
                 try self.print("_out._discriminator = {s}.valueOf({s});\n", .{ disc_java, expr });
             } else if (disc_is_bool) {
                 try self.ind();
-                try self.write("byte _discByte=_buf.get(); if (_discByte!=0 && _discByte!=1) throw new IllegalArgumentException(\"invalid boolean discriminator\"); _out._discriminator=_discByte!=0;\n");
+                try self.write("_out._discriminator = _cdrReadBoolean(_buf);\n");
             } else {
                 switch (disc_ref) {
                     .base => |b| {
@@ -1124,7 +1140,7 @@ const Generator = struct {
                 try self.print("_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = {s}.valueOf(_buf.getInt());\n", .{disc_java});
             } else if (disc_is_bool) {
                 try self.ind();
-                try self.write("_out._discriminator = _buf.get() != 0;\n");
+                try self.write("_out._discriminator = _cdrReadBoolean(_buf);\n");
             } else {
                 switch (disc_ref) {
                     .base => |b| {
@@ -2691,7 +2707,8 @@ const Generator = struct {
                 try self.ind();
                 try self.writeAlignCall(b, extra);
                 switch (b) {
-                    .boolean, .char, .octet, .int8, .uint8 => try self.write("_buf.get();\n"),
+                    .boolean => try self.write("_cdrReadBoolean(_buf);\n"),
+                    .char, .octet, .int8, .uint8 => try self.write("_buf.get();\n"),
                     .short, .int16, .unsigned_short, .uint16, .wchar => try self.write("_buf.getShort();\n"),
                     .long, .int32, .unsigned_long, .uint32, .float => try self.write("_buf.getInt();\n"),
                     .long_long, .int64, .unsigned_long_long, .uint64, .double, .long_double => try self.write("_buf.getLong();\n"),
@@ -4456,7 +4473,7 @@ fn baseCdrIsWide(b: ast.BaseTypeSpec) bool {
 /// Return the CDR read expression for a base type.
 fn baseCdrReadExpr(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
-        .boolean => "_buf.get() != 0",
+        .boolean => "_cdrReadBoolean(_buf)",
         .char => "(char)(_buf.get() & 0xFF)",
         .wchar => "(char)_buf.getShort()",
         .octet, .int8, .uint8 => "_buf.get()",
@@ -9261,6 +9278,7 @@ fn generateCdrUtils(
     try gen.emitFrameHelpers("public");
     try gen.emitCollectionHelpers("public");
     try gen.emitFixedHelpers("public");
+    try gen.emitBooleanHelper("public");
     try gen.emitOptionalHelpers("public");
     try gen.emitFinalizationHelpers("public");
     try gen.write("}\n");

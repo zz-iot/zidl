@@ -54,6 +54,29 @@ public final class HelperTest {
         Cdr.writeFixed(fixed,5,2,123.45); Cdr.writeFixed(fixed,8,2,-1234.56);
         check(Arrays.equals(fixed.array(),new byte[]{0x12,0x34,0x5c,0,1,0x23,0x45,0x6d}));
         fixed.flip(); check(Cdr.readFixed(fixed,5,2)==123.45); check(Cdr.readFixed(fixed,8,2)==-1234.56);
+        ByteBuffer widest = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN);
+        byte[] saturated = new byte[16];
+        Arrays.fill(saturated, (byte)0x99);
+        saturated[15] = (byte)0x9D;
+        Cdr.writeFixed(widest, 31, 5, Double.NEGATIVE_INFINITY);
+        check(Arrays.equals(widest.array(), saturated));
+        widest.flip();
+        check(Cdr.readFixed(widest, 31, 5) == -1e26);
+        ByteBuffer zero = ByteBuffer.allocate(2);
+        Cdr.writeFixed(zero, 2, 1, -0.01);
+        check(Arrays.equals(zero.array(), new byte[]{0, 0x0C}));
+        for (byte[] malformed : new byte[][]{{0x10, 0x0C}, {0x0A, 0x0C}, {0, 0x0B}}) {
+            try { Cdr.readFixed(ByteBuffer.wrap(malformed), 2, 1); throw new AssertionError(); }
+            catch (IllegalArgumentException expected) { }
+        }
+        try { Cdr.readFixed(ByteBuffer.allocate(15), 31, 0); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.writeFixed(ByteBuffer.allocate(16), 31, 0, Double.NaN); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        for (int[] invalid : new int[][]{{0, 0}, {32, 0}, {5, -1}, {5, 6}}) {
+            try { Cdr.readFixed(ByteBuffer.allocate(16), invalid[0], invalid[1]); throw new AssertionError(); }
+            catch (IllegalArgumentException expected) { }
+        }
         ByteBuffer key=ByteBuffer.allocate(20); key.put(new byte[]{1,2,3});
         byte[] padded=Cdr.computeKeyHash(key); check(padded.length==16 && padded[2]==3 && padded[3]==0 && key.position()==3);
         check(Arrays.equals(Cdr.computeKeyHash(key,true),new byte[]{0x52,(byte)0x89,(byte)0xdf,0x73,0x7d,(byte)0xf5,0x73,0x26,(byte)0xfc,(byte)0xdd,0x22,0x59,0x7a,(byte)0xfb,0x1f,(byte)0xac}));
