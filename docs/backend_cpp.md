@@ -211,6 +211,29 @@ if (writer.loan_builder(std::move(b), loan) == DDS_RETCODE_OK) {
 
 ---
 
+## Typed zzdds entity adapters
+
+With `--generate-zzdds-wrappers`, register a generated type and construct its
+typed writer and reader directly from the DDS C++ entity objects:
+
+```cpp
+SampleTypeSupport::register_type(participant);
+SampleDataWriter writer(untyped_writer);
+SampleDataReader reader(untyped_reader);
+```
+
+Registration borrows the participant for the call. The typed adapters retain
+their `std::shared_ptr` to the C++ entity wrapper and resolve its native handle
+at each operation. DDS still controls entity deletion. Return-code operations
+report `BAD_PARAMETER` for an empty reference and `ALREADY_DELETED` when a
+supplied wrapper no longer provides a handle. Count-returning reads report
+`-1` and instance-handle operations return `DDS_HANDLE_NIL` in those cases.
+The raw C handle overloads remain available for C interop.
+
+Read and view loans hold the native handle that issued the loan. They can be
+returned after their typed adapter has been destroyed because the native
+loan pins the reader until return. A view remains valid until its loan ends.
+
 ## Key Serialization
 
 For structs with `@key` members:

@@ -10,8 +10,6 @@
 
 typedef int32_t DDS_ReturnCode_t;
 typedef int32_t DDS_InstanceHandle_t;
-typedef void *DDS_DataWriter;
-typedef void *DDS_DomainParticipant;
 struct DDS_Time_t { int32_t sec; uint32_t nanosec; };
 #define DDS_TIME_INVALID_SEC ((int32_t)-1)
 #define DDS_TIME_INVALID_NSEC ((uint32_t)4294967295)
@@ -108,7 +106,14 @@ inline stub_project_fn &stub_projection() {
     static stub_project_fn fn = nullptr;
     return fn;
 }
-template <class... Args> inline int zzdds_register_type_support(Args...) { return 0; }
+inline DDS_DomainParticipant &stub_registered_participant() {
+    static DDS_DomainParticipant participant = nullptr;
+    return participant;
+}
+template <class... Args> inline int zzdds_register_type_support(DDS_DomainParticipant participant, Args...) {
+    stub_registered_participant() = participant;
+    return 0;
+}
 template <class P> inline DDS_ReturnCode_t zzdds_set_key_projection(P, const char *, stub_project_fn fn, void *, void (*)(void *)) {
     stub_projection() = fn;
     return DDS_RETCODE_OK;

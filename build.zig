@@ -675,6 +675,8 @@ pub fn build(b: *std.Build) void {
     // Keep this in the default tests: signature text checks alone cannot catch
     // incompatible native_handle return types or incorrect shared_ptr upcasts.
     {
+        const step = b.step("test-cpp-conditions", "Test generated C++ entity, condition and loan adapters");
+        test_step.dependOn(step);
         const gen_c = gens.run();
         gen_c.addArgs(&.{ "-b", "c", "--generate-interfaces", "-o" });
         const c_dir = gen_c.addOutputDirectoryArg("cpp-conditions-c");
@@ -731,7 +733,7 @@ pub fn build(b: *std.Build) void {
             conditions_mod.addIncludePath(b.path("test/integration/cpp_conditions"));
             conditions_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             const conditions_test = b.addExecutable(.{ .name = variant.name, .root_module = conditions_mod });
-            test_step.dependOn(&b.addRunArtifact(conditions_test).step);
+            step.dependOn(&b.addRunArtifact(conditions_test).step);
         }
     }
 
