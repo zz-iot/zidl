@@ -50,6 +50,7 @@ struct StubWriteLoans {
     int outstanding = 0;
     int published = 0;
     int returned = 0;
+    DDS_DataWriter returned_writer = nullptr;
     DDS_ReturnCode_t publish_result = DDS_RETCODE_OK;
     std::vector<uint8_t> bytes;
     uint8_t hash[16] = {};
@@ -74,9 +75,10 @@ inline void stub_end_write_loan(DDS_OctetSeq *loan) {
     loan->_buffer = nullptr;
     stub_write_loans().outstanding--;
 }
-inline DDS_ReturnCode_t DDS_DataWriter_return_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan) {
+inline DDS_ReturnCode_t DDS_DataWriter_return_loan_raw(DDS_DataWriter writer, DDS_OctetSeq *loan) {
     stub_end_write_loan(loan);
     stub_write_loans().returned++;
+    stub_write_loans().returned_writer = writer;
     return DDS_RETCODE_OK;
 }
 inline DDS_ReturnCode_t DDS_DataWriter_publish_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan, const DDS_OctetSeq *hash, DDS_InstanceHandle_t, DDS_WriteKind kind, const DDS_Time_t *timestamp) {

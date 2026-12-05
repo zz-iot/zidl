@@ -594,8 +594,8 @@ const Generator = struct {
             try self.write("        BuilderLoan() = default;\n");
             try self.write("        BuilderLoan(const BuilderLoan&) = delete;\n");
             try self.write("        BuilderLoan& operator=(const BuilderLoan&) = delete;\n");
-            try self.print("        BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}Builder>::value) : writer_(other.writer_), builder_(std::move(other.builder_)), payload_(other.payload_), w_(other.w_), hash_(other.hash_), active_(other.active_) {{ other.active_ = false; }}\n", .{cpp_qname});
-            try self.print("        BuilderLoan& operator=(BuilderLoan&& other) noexcept(std::is_nothrow_move_assignable<{s}Builder>::value) {{ if (this != &other) {{ reset(); writer_ = other.writer_; builder_ = std::move(other.builder_); payload_ = other.payload_; w_ = other.w_; hash_ = other.hash_; active_ = other.active_; other.active_ = false; }} return *this; }}\n", .{cpp_qname});
+            try self.print("        BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}Builder>::value) : writer_(other.writer_), writer_object_(other.writer_object_), builder_(std::move(other.builder_)), payload_(other.payload_), w_(other.w_), hash_(other.hash_), active_(other.active_) {{ other.active_ = false; }}\n", .{cpp_qname});
+            try self.print("        BuilderLoan& operator=(BuilderLoan&& other) noexcept(std::is_nothrow_move_assignable<{s}Builder>::value) {{ if (this != &other) {{ reset(); writer_ = other.writer_; builder_ = std::move(other.builder_); writer_object_ = other.writer_object_; payload_ = other.payload_; w_ = other.w_; hash_ = other.hash_; active_ = other.active_; other.active_ = false; }} return *this; }}\n", .{cpp_qname});
             try self.write("        ~BuilderLoan() { reset(); }\n");
             try self.write("        /* The builder: fill its reservations while active(). */\n");
             try self.print("        {s}Builder& builder() {{ return builder_; }}\n", .{cpp_qname});
@@ -606,6 +606,7 @@ const Generator = struct {
             try self.write("    private:\n");
             try self.print("        friend class {s}DataWriter;\n", .{class_name});
             try self.write("        DDS_DataWriter writer_{};\n");
+            try self.write("        std::weak_ptr<::DDS::DataWriter> writer_object_;\n");
             try self.print("        {s}Builder builder_{{}};\n", .{cpp_qname});
             try self.write("        DDS_OctetSeq payload_{};\n");
             try self.write("        ZidlCdrWriter w_{};\n");
@@ -3043,6 +3044,19 @@ const CdrGenerator = struct {
     /// `loan_builder`, `publish_builder` and `cancel_builder`
     /// (zzdds's docs/design/loaned-builders.md): count the builder, loan
     /// exactly that, write it into the loan, and publish or return the loan.
+    fn emitBuilderLoanOwnerCheck(self: *CdrGenerator) !void {
+        try self.writeI("if (!loan.active_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.writeI("if (!_writer) {\n");
+        self.indent_depth += 1;
+        try self.writeI("if (!writer_object_ || loan.writer_object_.lock() != writer_object_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        // The outstanding loan pins its original handle even after retirement.
+        try self.writeI("loan.reset();\n");
+        try self.writeI("return DDS_RETCODE_ALREADY_DELETED;\n");
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+        try self.writeI("if (loan.writer_ != _writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+    }
+
     fn emitBuilderWrappers(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8) !void {
         const class_name = s.name;
         // The key hash from the builder's key members, streamed as
@@ -3085,6 +3099,7 @@ const CdrGenerator = struct {
         try self.writeI("if (_rc) return _rc;\n");
         // From here _loan's destructor returns the loan on any failure.
         try self.writeI("_loan.writer_ = _writer;\n");
+        try self.writeI("_loan.writer_object_ = writer_object_;\n");
         try self.writeI("_loan.active_ = true;\n");
         try self.writeI("zidl_cdr_writer_init_fixed(&_loan.w_, _loan.payload_._buffer, _loan.payload_._maximum, xcdr_version_);\n");
         try self.printI("_rc = {s}_builder_payload(&_loan.w_, &_loan.builder_);\n", .{class_name});
@@ -3102,8 +3117,7 @@ const CdrGenerator = struct {
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {{\n", .{class_name});
         try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-        try self.writeI("if (!loan.active_ || loan.writer_ != _writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.emitBuilderLoanOwnerCheck();
         try self.writeI("loan.active_ = false;\n");
         try self.printI("int _rc = {s}_commit_builder(&loan.w_, &loan.builder_);\n", .{c_name});
         try self.writeI("if (_rc) {\n");
@@ -3118,8 +3132,7 @@ const CdrGenerator = struct {
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::cancel_builder(BuilderLoan& loan) {{\n", .{class_name});
         try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-        try self.writeI("if (!loan.active_ || loan.writer_ != _writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.emitBuilderLoanOwnerCheck();
         try self.writeI("loan.active_ = false;\n");
         try self.writeI("return DDS_DataWriter_return_loan_raw(_writer, &loan.payload_);\n");
         try self.write("}\n\n");

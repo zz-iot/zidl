@@ -359,6 +359,34 @@ static void builder_loans() {
     assert(loans.published == 5 && loans.timestamp.sec == DDS_TIME_INVALID_SEC);
 }
 
+static void retired_builder_loans() {
+    DDS_DataWriter_s handle, other_handle;
+    auto other_entity = std::make_shared<DDS::DataWriterImpl>(&other_handle);
+    FrameDataWriter other(other_entity, ZIDL_XCDR2);
+    FrameBuilder builder{};
+    for (bool publish : {true, false}) {
+        // Each iteration gets a distinct C++ wrapper around the native handle.
+        auto entity = std::make_shared<DDS::DataWriterImpl>(&handle);
+        FrameDataWriter owner(entity, ZIDL_XCDR2);
+        FrameDataWriter::BuilderLoan loan;
+        assert(owner.loan_builder(builder, loan) == DDS_RETCODE_OK);
+        FrameDataWriter::BuilderLoan moved(std::move(loan));
+        DDS::DataWriterImpl::_zidlRetire(entity.get());
+        DDS::DataWriterImpl::_zidlRetire(other_entity.get());
+        const int returned = stub_write_loans().returned;
+        const int published = stub_write_loans().published;
+        assert(other.publish_builder(moved) == DDS_RETCODE_PRECONDITION_NOT_MET);
+        assert(other.cancel_builder(moved) == DDS_RETCODE_PRECONDITION_NOT_MET);
+        assert(moved.active() && stub_write_loans().outstanding == 1);
+        assert((publish ? owner.publish_builder(moved) : owner.cancel_builder(moved)) == DDS_RETCODE_ALREADY_DELETED);
+        assert(!moved.active() && stub_write_loans().outstanding == 0);
+        moved.reset();
+        assert(stub_write_loans().returned == returned + 1);
+        assert(stub_write_loans().returned_writer == &handle);
+        assert(stub_write_loans().published == published);
+    }
+}
+
 static void typed_entity_objects() {
     DDS_DomainParticipant_s participant_handle;
     auto participant = std::make_shared<DDS::DomainParticipantImpl>(&participant_handle);
@@ -659,4 +687,5 @@ int main() {
     assert(guard2 && guard2 != guard);
     assert(!read->_zidl_is_retired());
     typed_entity_objects();
+    retired_builder_loans();
 }
