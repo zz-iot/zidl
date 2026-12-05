@@ -146,16 +146,20 @@ const Generators = struct {
     root: []const u8,
     step: *std.Build.Step,
 
+    fn kcovCommand(self: Generators, dir: []const u8) [5][]const u8 {
+        return .{
+            "kcov",
+            self.b.fmt("--include-path={s}/src,{s}/packages", .{ self.root, self.root }),
+            self.b.fmt("--strip-path={s}", .{self.root}),
+            "--exclude-line=unreachable,@panic",
+            dir,
+        };
+    }
+
     fn run(self: Generators) *std.Build.Step.Run {
         const b = self.b;
         const r = if (self.kcov_dir) |dir| blk: {
-            const k = b.addSystemCommand(&.{
-                "kcov",
-                b.fmt("--include-path={s}/src,{s}/packages", .{ self.root, self.root }),
-                b.fmt("--strip-path={s}", .{self.root}),
-                "--exclude-line=unreachable,@panic",
-                dir,
-            });
+            const k = b.addSystemCommand(&self.kcovCommand(dir));
             k.addArtifactArg(self.exe);
             k.has_side_effects = true;
             break :blk k;
@@ -267,6 +271,21 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests + Zig integration tests");
     if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+        const import_tests = b.step("test-transitive-imports", "Test recursive IDL imports and generated headers");
+        test_step.dependOn(import_tests);
+        const run_import_tests = b.addSystemCommand(&.{ python, "-B" });
+        run_import_tests.addFileArg(b.path("test/integration/transitive_imports.py"));
+        run_import_tests.addArtifactArg(exe);
+        run_import_tests.addDirectoryArg(b.path("packages/zidl-cdr/include"));
+        run_import_tests.addArg(b.findProgram(.{ .names = &.{ "cc", "clang", "gcc" } }) orelse "");
+        run_import_tests.addArg(b.findProgram(.{ .names = &.{ "c++", "clang++", "g++" } }) orelse "");
+        if (gens.kcov_dir) |dir| {
+            run_import_tests.addArgs(&gens.kcovCommand(dir));
+            run_import_tests.has_side_effects = true;
+        }
+        gens.step.dependOn(&run_import_tests.step);
+        import_tests.dependOn(&run_import_tests.step);
+
         const py_runtime_tests = b.step("test-python-runtime", "Test standalone Python CDR runtime");
         test_step.dependOn(py_runtime_tests);
         const run_py_tests = b.addSystemCommand(&.{ python, "-B" });

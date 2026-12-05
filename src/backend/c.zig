@@ -254,10 +254,16 @@ const Generator = struct {
         if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructC(spec.items)) {
             try self.write("#include \"zzdds_c.h\"\n");
         }
-        for (spec.imports) |import_name| {
-            const stem = try interface.includeStemForImport(self.alloc, import_name);
-            defer self.alloc.free(stem);
-            try self.print("#include \"{s}.h\"\n", .{stem});
+        if (spec.import_files.len != 0) {
+            for (spec.import_files) |stem| {
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
+        } else {
+            for (spec.imports) |import_name| {
+                const stem = try interface.includeStemForImport(self.alloc, import_name);
+                defer self.alloc.free(stem);
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
         }
         try self.write("\n");
         // Always emit extern "C" when generating interfaces: the DDS C API is
@@ -6199,6 +6205,21 @@ pub fn generateSplitFiles(
 const testing = std.testing;
 const parser_mod = @import("../parser.zig");
 const semantic_mod = @import("../semantic/root.zig");
+
+test "c_backend: infer a header stem for a module-only import" {
+    const alloc = testing.allocator;
+    var spec: ir.Spec = .{
+        .arena = std.heap.ArenaAllocator.init(alloc),
+        .items = &.{},
+        .imports = &.{"SharedTypes"},
+    };
+    defer spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try generateHeader(alloc, &spec, .{ .input_stem = "consumer" }, &out);
+    try testing.expect(std.mem.indexOf(u8, out.items, "#include \"sharedtypes.h\"") != null);
+}
 
 /// Parse `source`, analyse, build IR, generate C header into a returned buffer.
 /// Caller must call `.deinit(testing.allocator)` on the returned ArrayList.

@@ -484,6 +484,127 @@ pub fn main(init: std.process.Init) !void {
 
 // ── Per-file pipeline ─────────────────────────────────────────────────────────
 
+const ImportLoader = struct {
+    alloc: std.mem.Allocator,
+    opts: *const Opts,
+    stderr: *Io.Writer,
+    // A null entry is still on the active import stack.
+    loaded: std.StringHashMapUnmanaged(?*const zidl.semantic.Scope) = .empty,
+    stack: std.ArrayListUnmanaged([]const u8) = .empty,
+    units: std.ArrayListUnmanaged(zidl.ir.ImportedUnit) = .empty,
+
+    fn canonicalPath(self: *ImportLoader, path: []const u8) ![]const u8 {
+        const io = Io.Threaded.global_single_threaded.io();
+        return try Io.Dir.cwd().realPathFileAlloc(io, path, self.alloc);
+    }
+
+    fn preload(self: *ImportLoader, path: []const u8, ast_spec: *const zidl.ast.Specification, analyzer: *zidl.semantic.Analyzer) anyerror!void {
+        for (ast_spec.definitions) |*adef| {
+            const imp = switch (adef.kind) {
+                .import_dcl => |*i| i,
+                else => continue,
+            };
+            const import_path = switch (imp.scope) {
+                .string_literal => |s| s,
+                .scoped_name => continue, // error emitted by analyzer below
+            };
+
+            try analyzer.preloadScope(try self.load(path, import_path));
+        }
+    }
+
+    fn load(self: *ImportLoader, path: []const u8, import_path: []const u8) anyerror!*const zidl.semantic.Scope {
+        const ialloc = self.alloc;
+        const opts = self.opts;
+        const stderr = self.stderr;
+        // Resolve the import path: alongside the input file first, then -I dirs.
+        const resolved_path = blk: {
+            const dir = std.fs.path.dirname(path) orelse ".";
+            const by_dir = try std.fs.path.join(ialloc, &.{ dir, import_path });
+            if (fileExists(by_dir)) break :blk by_dir;
+            for (opts.include_paths.items) |inc| {
+                const by_inc = try std.fs.path.join(ialloc, &.{ inc, import_path });
+                if (fileExists(by_inc)) break :blk by_inc;
+            }
+            try stderr.print("error: '{s}': imported file '{s}' not found\n", .{ path, import_path });
+            try stderr.flush();
+            return error.ImportNotFound;
+        };
+
+        const canonical = try self.canonicalPath(resolved_path);
+        const entry = try self.loaded.getOrPut(ialloc, canonical);
+        if (entry.found_existing) {
+            if (entry.value_ptr.*) |scope| return scope;
+            try stderr.print("error: import cycle: ", .{});
+            for (self.stack.items) |item| try stderr.print("{s} -> ", .{item});
+            try stderr.print("{s}\n", .{resolved_path});
+            try stderr.flush();
+            return error.ImportCycle;
+        }
+        entry.value_ptr.* = null;
+        try self.stack.append(ialloc, resolved_path);
+        defer _ = self.stack.pop();
+
+        // Preprocess the imported file.
+        var sub_pp_diags = zidl.preprocessor.Diagnostics.init(ialloc);
+        var sub_pp = zidl.preprocessor.Preprocessor.initWithOptions(
+            ialloc,
+            zidl.preprocessor.FileLoader.fileSystem(),
+            .{ .diagnostics = &sub_pp_diags, .build_timestamp_seconds = opts.preprocess_timestamp_seconds },
+        );
+        for (opts.defines.items) |def_str| {
+            const eq_pos = std.mem.indexOf(u8, def_str, "=");
+            const def_name = if (eq_pos) |e| def_str[0..e] else def_str;
+            const def_val = if (eq_pos) |e| def_str[e + 1 ..] else "1";
+            try sub_pp.predefine(def_name, def_val);
+        }
+        for (opts.include_paths.items) |inc| try sub_pp.addIncludePath(inc);
+        const sub_pp_result = try sub_pp.process(resolved_path);
+        if (sub_pp.errors.items.len > 0) {
+            for (sub_pp.errors.items) |e| try stderr.print("{s}\n", .{e});
+            try stderr.flush();
+            return error.PreprocessorError;
+        }
+
+        // Parse + analyze the imported file in the import arena.
+        var sub_parser = zidl.parser.Parser.init(sub_pp_result.source, ialloc);
+        const sub_ast = sub_parser.parseSpecification() catch |err| {
+            for (sub_parser.diags.items) |d| {
+                try stderr.print("{s}:{d}:{d}: error: {s}\n", .{
+                    resolved_path, d.span.start.line, d.span.start.column, d.message,
+                });
+            }
+            try stderr.flush();
+            return err;
+        };
+        const sub_az = try ialloc.create(zidl.semantic.Analyzer);
+        sub_az.* = try zidl.semantic.Analyzer.init(ialloc);
+        try self.preload(resolved_path, &sub_ast, sub_az);
+        try sub_az.analyze(&sub_ast);
+        if (sub_az.diagnostics.items.len > 0) {
+            for (sub_az.diagnostics.items) |diag| {
+                try stderr.print("{s}\n", .{diag.message});
+            }
+            for (sub_az.diagnostics.items) |diag| {
+                if (diag.severity == .err) {
+                    try stderr.flush();
+                    return error.SemanticError;
+                }
+            }
+            try stderr.flush();
+        }
+        const ast_copy = try ialloc.create(zidl.ast.Specification);
+        ast_copy.* = sub_ast;
+        try self.units.append(ialloc, .{
+            .ast_spec = ast_copy,
+            .scope = sub_az.global_scope,
+            .stem = std.fs.path.stem(import_path),
+        });
+        self.loaded.getPtr(canonical).?.* = sub_az.global_scope;
+        return sub_az.global_scope;
+    }
+};
+
 fn processFile(
     alloc: std.mem.Allocator,
     path: []const u8,
@@ -554,145 +675,20 @@ fn processFile(
         return err;
     };
 
-    // ── Phase 2b: Resolve import declarations ────────────────────────────────
-    //
-    // Scan the AST for `import "file.idl";` declarations.  For each, run the
-    // full sub-pipeline (preprocess → parse → analyze) and preload the resulting
-    // scope into the main analyzer so that cross-module type references (e.g.
-    // `DDS::ReturnCode_t`) resolve correctly during semantic analysis.
-    //
-    // All sub-pipeline data lives in `import_arena`, kept alive until after
-    // `ir.build()` because scope pointers in preloaded symbols borrow from the
-    // sub-analyzers' arenas.  The deferred `import_arena.deinit()` runs at the
-    // end of this function, after all IR work is complete.
+    // Keep dependency ASTs and scopes alive through IR construction.
     var import_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer import_arena.deinit();
     const ialloc = import_arena.allocator();
+    var imports: ImportLoader = .{ .alloc = ialloc, .opts = opts, .stderr = stderr };
 
-    var imported_analyzers: std.ArrayListUnmanaged(*zidl.semantic.Analyzer) = .empty;
-    // Parallel to imported_analyzers: each import's own parsed AST, kept alive
-    // (not freed immediately after analysis, unlike before) so ir.build() can
-    // fill in imported types' real members, not just empty skeletons — see
-    // zidl.ir.ImportedUnit / buildWithImportedUnits.
-    var imported_ast_specs: std.ArrayListUnmanaged(*const zidl.ast.Specification) = .empty;
-    var import_module_names: std.ArrayListUnmanaged([]const u8) = .empty;
-    // Parallel to import_module_names: the file stem that actually declared
-    // each module (see ir.Spec.import_stems) — the Java backend needs this
-    // to qualify a cross-file type reference under the *declaring* file's
-    // stem class, not the current file's.
-    var import_module_stems: std.ArrayListUnmanaged([]const u8) = .empty;
-    var seen_import_modules = std.StringHashMapUnmanaged(void).empty;
-
-    for (ast_spec.definitions) |*adef| {
-        const imp = switch (adef.kind) {
-            .import_dcl => |*i| i,
-            else => continue,
-        };
-        const import_path = switch (imp.scope) {
-            .string_literal => |s| s,
-            .scoped_name => continue, // error emitted by analyzer below
-        };
-
-        // Resolve the import path: alongside the input file first, then -I dirs.
-        const resolved_path = blk: {
-            const dir = std.fs.path.dirname(path) orelse ".";
-            const by_dir = try std.fs.path.join(ialloc, &.{ dir, import_path });
-            if (fileExists(by_dir)) break :blk by_dir;
-            for (opts.include_paths.items) |inc| {
-                const by_inc = try std.fs.path.join(ialloc, &.{ inc, import_path });
-                if (fileExists(by_inc)) break :blk by_inc;
-            }
-            try stderr.print("error: '{s}': imported file '{s}' not found\n", .{ path, import_path });
-            try stderr.flush();
-            return error.ImportNotFound;
-        };
-
-        // Preprocess the imported file.
-        var sub_pp_diags = zidl.preprocessor.Diagnostics.init(ialloc);
-        var sub_pp = zidl.preprocessor.Preprocessor.initWithOptions(
-            ialloc,
-            zidl.preprocessor.FileLoader.fileSystem(),
-            .{ .diagnostics = &sub_pp_diags },
-        );
-        for (opts.defines.items) |def_str| {
-            const eq_pos = std.mem.indexOf(u8, def_str, "=");
-            const def_name = if (eq_pos) |e| def_str[0..e] else def_str;
-            const def_val = if (eq_pos) |e| def_str[e + 1 ..] else "1";
-            try sub_pp.predefine(def_name, def_val);
-        }
-        for (opts.include_paths.items) |inc| try sub_pp.addIncludePath(inc);
-        const sub_pp_result = try sub_pp.process(resolved_path);
-        if (sub_pp.errors.items.len > 0) {
-            for (sub_pp.errors.items) |e| try stderr.print("{s}\n", .{e});
-            try stderr.flush();
-            return error.PreprocessorError;
-        }
-
-        // Parse + analyze the imported file in the import arena.
-        var sub_ast_arena = std.heap.ArenaAllocator.init(ialloc);
-        var sub_parser = zidl.parser.Parser.init(sub_pp_result.source, sub_ast_arena.allocator());
-        const sub_ast = sub_parser.parseSpecification() catch |err| {
-            for (sub_parser.diags.items) |d| {
-                try stderr.print("{s}:{d}:{d}: error: {s}\n", .{
-                    resolved_path, d.span.start.line, d.span.start.column, d.message,
-                });
-            }
-            try stderr.flush();
-            return err;
-        };
-        const sub_az = try ialloc.create(zidl.semantic.Analyzer);
-        sub_az.* = try zidl.semantic.Analyzer.init(ialloc);
-        try sub_az.analyze(&sub_ast);
-        if (sub_az.diagnostics.items.len > 0) {
-            for (sub_az.diagnostics.items) |diag| {
-                try stderr.print("{s}\n", .{diag.message});
-            }
-            for (sub_az.diagnostics.items) |diag| {
-                if (diag.severity == .err) {
-                    try stderr.flush();
-                    return error.SemanticError;
-                }
-            }
-            try stderr.flush();
-        }
-        // Note: sub_ast_arena is intentionally NOT deinit'd here (unlike before) —
-        // ir.buildWithImportedUnits() needs the imported file's own AST alive to
-        // fill in its types' real members (operations, etc.), not just empty
-        // Pass-1 skeletons. It's backed by ialloc (import_arena), which the
-        // caller keeps alive until after ir.build() returns, so this only
-        // delays freeing rather than leaking past this function's lifetime.
-        const sub_ast_copy = try ialloc.create(zidl.ast.Specification);
-        sub_ast_copy.* = sub_ast;
-        try imported_ast_specs.append(ialloc, sub_ast_copy);
-        try imported_analyzers.append(ialloc, sub_az);
-
-        // Collect unique top-level module names from the imported scope,
-        // alongside the file stem that actually declared them (the same
-        // stem convention as `opts.input_stem` below: the literal import
-        // path as written, e.g. `"dcps.idl"` → `"dcps"` — not the resolved
-        // absolute path, so it matches what `zidl -o ... dcps.idl` would
-        // itself produce as that file's own `input_stem` when compiled
-        // standalone).
-        const this_import_stem = std.fs.path.stem(import_path);
-        var sym_it = sub_az.global_scope.symbols.iterator();
-        while (sym_it.next()) |entry| {
-            const sym = entry.value_ptr.*;
-            if (sym.tag != .module) continue;
-            const gop = try seen_import_modules.getOrPut(ialloc, sym.name);
-            if (!gop.found_existing) {
-                try import_module_names.append(ialloc, try ialloc.dupe(u8, sym.name));
-                try import_module_stems.append(ialloc, try ialloc.dupe(u8, this_import_stem));
-            }
-        }
-    }
-
-    // ── Phase 3: Semantic analysis ───────────────────────────────────────────
     var analyzer = try zidl.semantic.Analyzer.init(alloc);
     defer analyzer.deinit();
-
-    // Preload imported scopes before analyzing the main file.
-    for (imported_analyzers.items) |sub_az| {
-        try analyzer.preloadScope(sub_az.global_scope);
+    for (ast_spec.definitions) |def| {
+        if (def.kind != .import_dcl or def.kind.import_dcl.scope != .string_literal) continue;
+        try imports.loaded.put(ialloc, try imports.canonicalPath(path), null);
+        try imports.stack.append(ialloc, path);
+        try imports.preload(path, &ast_spec, &analyzer);
+        break;
     }
 
     try analyzer.analyze(&ast_spec);
@@ -712,9 +708,17 @@ fn processFile(
     // ── Phase 4: Build IR ────────────────────────────────────────────────────
     // import_arena (and sub-analyzers) remain alive here — scope pointers
     // inside preloaded symbols borrow from them until ir.build() returns.
-    var imported_units: std.ArrayListUnmanaged(zidl.ir.ImportedUnit) = .empty;
-    for (imported_ast_specs.items, imported_analyzers.items) |iu_ast, iu_az| {
-        try imported_units.append(ialloc, .{ .ast_spec = iu_ast, .scope = iu_az.global_scope });
+    var import_module_names: std.ArrayListUnmanaged([]const u8) = .empty;
+    var import_module_stems: std.ArrayListUnmanaged([]const u8) = .empty;
+    var seen_modules: std.StringHashMapUnmanaged(void) = .empty;
+    for (imports.units.items) |unit| {
+        for (unit.ast_spec.definitions) |def| {
+            if (def.kind != .module) continue;
+            const name = def.kind.module.name;
+            if ((try seen_modules.getOrPut(ialloc, name)).found_existing) continue;
+            try import_module_names.append(ialloc, name);
+            try import_module_stems.append(ialloc, unit.stem);
+        }
     }
     // The Java and C++ backends implement an interface's inherited
     // operations, including those of a base declared in an imported file, so
@@ -727,7 +731,7 @@ fn processFile(
         &ast_spec,
         analyzer.global_scope,
         import_module_names.items,
-        imported_units.items,
+        imports.units.items,
         import_module_stems.items,
         fill_entity_bases,
     );

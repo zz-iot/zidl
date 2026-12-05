@@ -76,12 +76,10 @@ Features*.
   `component_dcl`, `home_dcl`, `event_dcl`, `porttype_dcl`, `connector_dcl`, template
   modules, `annotation_dcl`, `type_id_dcl`, `type_prefix_dcl` are parsed then discarded with
   a per-construct stderr warning; no output. `ir/builder.zig:428`, `ir/types.zig:424`.
-- **Import limitations** — transitive imports are unsupported pipeline-wide (`processFile`
-  only scans the primary file's own top-level `import_dcl`s; `fillFromImportedAst` only
-  fills directly imported units). Scoped-name imports (`import ::Foo;`) are rejected with a
-  "use `import "file.idl";`" diagnostic. Cross-module *entity*-interface flattening is limited
-  to the Java and C++ backends (see `decisions.md`). `ir/builder.zig:119`,
-  `semantic/analyzer.zig:1034`.
+- **Import limitations** — quoted file imports are recursive and report cycles.
+  Scoped-name imports (`import ::Foo;`) are rejected with a diagnostic to use a
+  quoted file import. Cross-module *entity*-interface flattening remains backend-specific
+  (see `decisions.md`).
 - **Semantic validation gaps** — no type-checking of const assignments
   (`const long x = "hello"` is not caught); union-discriminant *type* validation accepts
   typedef-of-typedef conservatively (full typedef-chain walk deferred).
