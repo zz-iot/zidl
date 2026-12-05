@@ -306,7 +306,8 @@ const Generator = struct {
         if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructCpp(spec.items)) {
             try self.write("#include \"zzdds_c.h\"\n");
             try self.write("#include \"dcps.hpp\"\n");
-            try self.write("#include <unordered_map>\n");
+            if (!self.opts.generate_interfaces) try self.write("#include <memory>\n");
+            try self.write("#include <type_traits>\n#include <unordered_map>\n#include <utility>\n");
         }
         for (spec.imports) |import_name| {
             const stem = try interface.includeStemForImport(self.alloc, import_name);
@@ -563,11 +564,13 @@ const Generator = struct {
         try self.write("public:\n");
         // A1: default type_name uses the IDL-scoped name (e.g. "ovidds::Frame")
         try self.print("    static int register_type(DDS_DomainParticipant participant, const char *type_name = \"{s}\");\n", .{s.qualified_name});
+        try self.print("    static int register_type(const std::shared_ptr<::DDS::DomainParticipant>& participant, const char *type_name = \"{s}\");\n", .{s.qualified_name});
         try self.write("};\n\n");
 
         try self.print("class {s}DataWriter {{\n", .{class_name});
         try self.write("public:\n");
         try self.print("    {s}DataWriter(DDS_DataWriter writer, int xcdr_version = ZIDL_XCDR1) : writer_(writer), xcdr_version_(xcdr_version) {{}}\n", .{class_name});
+        try self.print("    explicit {s}DataWriter(std::shared_ptr<::DDS::DataWriter> writer, int xcdr_version = ZIDL_XCDR1) : writer_object_(std::move(writer)), xcdr_version_(xcdr_version) {{}}\n", .{class_name});
         try self.print("    DDS_InstanceHandle_t register_instance(const {s}& key);\n", .{cpp_qname});
         try self.print("    DDS_InstanceHandle_t register_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp);\n", .{cpp_qname});
         try self.print("    int write(const {s}& value);\n", .{cpp_qname});
@@ -591,8 +594,8 @@ const Generator = struct {
             try self.write("        BuilderLoan() = default;\n");
             try self.write("        BuilderLoan(const BuilderLoan&) = delete;\n");
             try self.write("        BuilderLoan& operator=(const BuilderLoan&) = delete;\n");
-            try self.print("        BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}Builder>::value) : writer_(other.writer_), builder_(std::move(other.builder_)), payload_(other.payload_), w_(other.w_), hash_(other.hash_), active_(other.active_) {{ other.active_ = false; }}\n", .{cpp_qname});
-            try self.print("        BuilderLoan& operator=(BuilderLoan&& other) noexcept(std::is_nothrow_move_assignable<{s}Builder>::value) {{ if (this != &other) {{ reset(); writer_ = other.writer_; builder_ = std::move(other.builder_); payload_ = other.payload_; w_ = other.w_; hash_ = other.hash_; active_ = other.active_; other.active_ = false; }} return *this; }}\n", .{cpp_qname});
+            try self.print("        BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}Builder>::value) : writer_(other.writer_), writer_object_(other.writer_object_), builder_(std::move(other.builder_)), payload_(other.payload_), w_(other.w_), hash_(other.hash_), active_(other.active_) {{ other.active_ = false; }}\n", .{cpp_qname});
+            try self.print("        BuilderLoan& operator=(BuilderLoan&& other) noexcept(std::is_nothrow_move_assignable<{s}Builder>::value) {{ if (this != &other) {{ reset(); writer_ = other.writer_; builder_ = std::move(other.builder_); writer_object_ = other.writer_object_; payload_ = other.payload_; w_ = other.w_; hash_ = other.hash_; active_ = other.active_; other.active_ = false; }} return *this; }}\n", .{cpp_qname});
             try self.write("        ~BuilderLoan() { reset(); }\n");
             try self.write("        /* The builder: fill its reservations while active(). */\n");
             try self.print("        {s}Builder& builder() {{ return builder_; }}\n", .{cpp_qname});
@@ -603,6 +606,7 @@ const Generator = struct {
             try self.write("    private:\n");
             try self.print("        friend class {s}DataWriter;\n", .{class_name});
             try self.write("        DDS_DataWriter writer_{};\n");
+            try self.write("        std::weak_ptr<::DDS::DataWriter> writer_object_;\n");
             try self.print("        {s}Builder builder_{{}};\n", .{cpp_qname});
             try self.write("        DDS_OctetSeq payload_{};\n");
             try self.write("        ZidlCdrWriter w_{};\n");
@@ -623,7 +627,9 @@ const Generator = struct {
             try self.write("    DDS_ReturnCode_t cancel_builder(BuilderLoan& loan);\n");
         }
         try self.write("private:\n");
-        try self.write("    DDS_DataWriter writer_;\n");
+        try self.write("    DDS_DataWriter writerHandle() const noexcept { return writer_object_ ? writer_object_->_zidl_handle_DDS_DataWriter() : writer_; }\n");
+        try self.write("    DDS_DataWriter writer_ = nullptr;\n");
+        try self.write("    std::shared_ptr<::DDS::DataWriter> writer_object_;\n");
         try self.write("    int xcdr_version_;\n");
         try self.write("    std::unordered_map<DDS_InstanceHandle_t, std::array<uint8_t, 16>> instance_handles_;\n");
         try self.write("};\n\n");
@@ -641,22 +647,25 @@ const Generator = struct {
         // the open loan between take_loaned() and reset(), matching the raw
         // ops' own caller-owned-storage convention instead of a separate ad
         // hoc type.
-        try self.print("        Loan({s}DataReader *reader, DDS_OctetSeqSeq loan_payloads, DDS_SampleInfoSeq loan_infos, Sample sample) : reader_(reader), loan_payloads_(loan_payloads), loan_infos_(loan_infos), sample_(sample), active_(true) {{}}\n", .{class_name});
+        try self.print("        Loan({s}DataReader *reader, DDS_OctetSeqSeq loan_payloads, DDS_SampleInfoSeq loan_infos, Sample sample) : Loan(reader ? reader->readerHandle() : nullptr, sample, loan_payloads, loan_infos) {{}}\n", .{class_name});
         try self.write("        Loan(const Loan&) = delete;\n");
         try self.write("        Loan& operator=(const Loan&) = delete;\n");
-        try self.write("        Loan(Loan&& other) noexcept : reader_(other.reader_), loan_payloads_(other.loan_payloads_), loan_infos_(other.loan_infos_), sample_(other.sample_), active_(other.active_) { other.active_ = false; }\n");
-        try self.write("        Loan& operator=(Loan&& other) noexcept { if (this != &other) { reset(); reader_ = other.reader_; loan_payloads_ = other.loan_payloads_; loan_infos_ = other.loan_infos_; sample_ = other.sample_; active_ = other.active_; other.active_ = false; } return *this; }\n");
+        try self.write("        Loan(Loan&& other) noexcept(std::is_nothrow_move_constructible<Sample>::value) : reader_(other.reader_), loan_payloads_(other.loan_payloads_), loan_infos_(other.loan_infos_), sample_(std::move(other.sample_)), active_(other.active_) { other.active_ = false; }\n");
+        try self.write("        Loan& operator=(Loan&& other) noexcept(std::is_nothrow_move_assignable<Sample>::value) { if (this != &other) { reset(); sample_ = std::move(other.sample_); reader_ = other.reader_; loan_payloads_ = other.loan_payloads_; loan_infos_ = other.loan_infos_; active_ = other.active_; other.active_ = false; } return *this; }\n");
         try self.write("        ~Loan() { reset(); }\n");
         try self.write("        const Sample& sample() const { return sample_; }\n");
         try self.write("        void reset();\n");
         try self.write("    private:\n");
-        try self.print("        {s}DataReader *reader_ = nullptr;\n", .{class_name});
+        try self.print("        friend class {s}DataReader;\n", .{class_name});
+        try self.write("        Loan(DDS_DataReader reader, const Sample& sample, DDS_OctetSeqSeq payloads, DDS_SampleInfoSeq infos) : reader_(reader), loan_payloads_(payloads), loan_infos_(infos), sample_(sample), active_(true) {}\n");
+        try self.write("        DDS_DataReader reader_ = nullptr;\n");
         try self.write("        DDS_OctetSeqSeq loan_payloads_{};\n");
         try self.write("        DDS_SampleInfoSeq loan_infos_{};\n");
         try self.write("        Sample sample_{};\n");
         try self.write("        bool active_ = false;\n");
         try self.write("    };\n");
         try self.print("    explicit {s}DataReader(DDS_DataReader reader) : reader_(reader) {{}}\n", .{class_name});
+        try self.print("    explicit {s}DataReader(std::shared_ptr<::DDS::DataReader> reader) : reader_object_(std::move(reader)) {{}}\n", .{class_name});
         try self.write("    DDS_ReturnCode_t take(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
         try self.write("    DDS_ReturnCode_t read(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
         try self.write("    DDS_ReturnCode_t take_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
@@ -694,7 +703,7 @@ const Generator = struct {
             try self.write("        void reset() noexcept;\n");
             try self.write("    private:\n");
             try self.print("        friend class {s}DataReader;\n", .{class_name});
-            try self.print("        {s}DataReader *reader_ = nullptr;\n", .{class_name});
+            try self.write("        DDS_DataReader reader_ = nullptr;\n");
             try self.write("        DDS_OctetSeqSeq loan_payloads_{};\n");
             try self.write("        DDS_SampleInfoSeq loan_infos_{};\n");
             try self.print("        std::optional<{s}View> view_{{}};\n", .{cpp_qname});
@@ -708,7 +717,9 @@ const Generator = struct {
             try self.write("    DDS_ReturnCode_t take_view(ViewLoan& out);\n");
         }
         try self.write("private:\n");
-        try self.write("    DDS_DataReader reader_;\n");
+        try self.write("    DDS_DataReader readerHandle() const noexcept { return reader_object_ ? reader_object_->_zidl_handle_DDS_DataReader() : reader_; }\n");
+        try self.write("    DDS_DataReader reader_ = nullptr;\n");
+        try self.write("    std::shared_ptr<::DDS::DataReader> reader_object_;\n");
         try self.write("};\n\n");
 
         // A2: close namespace opened above
@@ -3033,6 +3044,19 @@ const CdrGenerator = struct {
     /// `loan_builder`, `publish_builder` and `cancel_builder`
     /// (zzdds's docs/design/loaned-builders.md): count the builder, loan
     /// exactly that, write it into the loan, and publish or return the loan.
+    fn emitBuilderLoanOwnerCheck(self: *CdrGenerator) !void {
+        try self.writeI("if (!loan.active_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.writeI("if (!_writer) {\n");
+        self.indent_depth += 1;
+        try self.writeI("if (!writer_object_ || loan.writer_object_.lock() != writer_object_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        // The outstanding loan pins its original handle even after retirement.
+        try self.writeI("loan.reset();\n");
+        try self.writeI("return DDS_RETCODE_ALREADY_DELETED;\n");
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+        try self.writeI("if (loan.writer_ != _writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+    }
+
     fn emitBuilderWrappers(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8) !void {
         const class_name = s.name;
         // The key hash from the builder's key members, streamed as
@@ -3059,6 +3083,8 @@ const CdrGenerator = struct {
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::loan_builder({s}Builder builder, BuilderLoan& out) {{\n", .{ class_name, cpp_qname });
         try self.writeI("out.reset();\n");
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("BuilderLoan _loan;\n");
         try self.writeI("_loan.builder_ = std::move(builder);\n");
         try self.printI("int _rc = {s}_builder_key_hash(_loan.builder_, _loan.hash_.data());\n", .{class_name});
@@ -3069,10 +3095,11 @@ const CdrGenerator = struct {
         // invalid key, is the caller's to fix.
         try self.writeI("if (_rc) return _rc == ZIDL_CDR_INVALID ? (DDS_ReturnCode_t)DDS_RETCODE_BAD_PARAMETER : (DDS_ReturnCode_t)_rc;\n");
         try self.writeI("if ((uint64_t)_cw.len > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n");
-        try self.writeI("_rc = DDS_DataWriter_loan_raw(writer_, (uint32_t)_cw.len, &_loan.payload_);\n");
+        try self.writeI("_rc = DDS_DataWriter_loan_raw(_writer, (uint32_t)_cw.len, &_loan.payload_);\n");
         try self.writeI("if (_rc) return _rc;\n");
         // From here _loan's destructor returns the loan on any failure.
-        try self.writeI("_loan.writer_ = writer_;\n");
+        try self.writeI("_loan.writer_ = _writer;\n");
+        try self.writeI("_loan.writer_object_ = writer_object_;\n");
         try self.writeI("_loan.active_ = true;\n");
         try self.writeI("zidl_cdr_writer_init_fixed(&_loan.w_, _loan.payload_._buffer, _loan.payload_._maximum, xcdr_version_);\n");
         try self.printI("_rc = {s}_builder_payload(&_loan.w_, &_loan.builder_);\n", .{class_name});
@@ -3089,23 +3116,25 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {{\n", .{class_name});
-        try self.writeI("if (!loan.active_ || loan.writer_ != writer_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.emitBuilderLoanOwnerCheck();
         try self.writeI("loan.active_ = false;\n");
         try self.printI("int _rc = {s}_commit_builder(&loan.w_, &loan.builder_);\n", .{c_name});
         try self.writeI("if (_rc) {\n");
         self.indent_depth += 1;
-        try self.writeI("DDS_DataWriter_return_loan_raw(writer_, &loan.payload_);\n");
+        try self.writeI("DDS_DataWriter_return_loan_raw(_writer, &loan.payload_);\n");
         try self.writeI("return _rc;\n");
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, loan.hash_.data(), false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);\n");
+        try self.writeI("return DDS_DataWriter_publish_loan_raw(_writer, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);\n");
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataWriter::cancel_builder(BuilderLoan& loan) {{\n", .{class_name});
-        try self.writeI("if (!loan.active_ || loan.writer_ != writer_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.emitBuilderLoanOwnerCheck();
         try self.writeI("loan.active_ = false;\n");
-        try self.writeI("return DDS_DataWriter_return_loan_raw(writer_, &loan.payload_);\n");
+        try self.writeI("return DDS_DataWriter_return_loan_raw(_writer, &loan.payload_);\n");
         try self.write("}\n\n");
 
         try self.print("void {s}DataWriter::BuilderLoan::reset() noexcept {{\n", .{class_name});
@@ -3184,6 +3213,13 @@ const CdrGenerator = struct {
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
+        try self.print("int {s}TypeSupport::register_type(const std::shared_ptr<::DDS::DomainParticipant>& participant, const char *type_name) {{\n", .{class_name});
+        try self.writeI("if (!participant) return DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.writeI("const auto handle = participant->_zidl_handle_DDS_DomainParticipant();\n");
+        try self.writeI("if (!handle) return DDS_RETCODE_ALREADY_DELETED;\n");
+        try self.writeI("return register_type(handle, type_name);\n");
+        try self.write("}\n\n");
+
         // Every write is counted, then serialized straight into a write loan
         // of exactly that size, which the writer's history keeps as the
         // sample's payload: no other buffer, and no copy. The timestamp is
@@ -3225,6 +3261,8 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("DDS_InstanceHandle_t {s}DataWriter::register_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return DDS_HANDLE_NIL;\n");
         try self.writeI("uint8_t _hash[16];\n");
         try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
         // The key-only CDR is the instance's key for get_key_value; if it
@@ -3233,10 +3271,10 @@ const CdrGenerator = struct {
         try self.writeI("size_t _len = 0;\n");
         try self.writeI("DDS_InstanceHandle_t _ih;\n");
         try self.printI("if ({s}_key_cdr(key, xcdr_version_, &_buf, &_len) == 0) {{\n", .{class_name});
-        try self.writeI("    _ih = zzdds_register_instance_raw(writer_, _hash, _buf, _len);\n");
+        try self.writeI("    _ih = zzdds_register_instance_raw(_writer, _hash, _buf, _len);\n");
         try self.writeI("    zidl_cdr_free(_buf, _len);\n");
         try self.writeI("} else {\n");
-        try self.writeI("    _ih = zzdds_register_instance_raw(writer_, _hash, nullptr, 0);\n");
+        try self.writeI("    _ih = zzdds_register_instance_raw(_writer, _hash, nullptr, 0);\n");
         try self.writeI("}\n");
         try self.writeI("if (_ih != DDS_HANDLE_NIL) {\n");
         try self.writeI("    std::array<uint8_t, 16> _arr;\n");
@@ -3266,32 +3304,48 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("int {s}DataWriter::write(const {s}& value) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind(writer_, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::write_w_timestamp(const {s}& value, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind_w_timestamp(writer_, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::dispose(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind(writer_, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::dispose_w_timestamp(const {s}& key, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind_w_timestamp(writer_, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::unregister_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind(writer_, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::unregister_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind_w_timestamp(writer_, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
         try self.write("}\n\n");
         // DDS 1.4 §2.2.2.4.2.9: fills only the key fields of key_holder.
         // See c.zig's emitGetKeyValueBody.
         try self.print("DDS_ReturnCode_t {s}DataWriter::get_key_value({s}& key_holder, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_writer", "writer_");
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_writer", "_writer");
         try self.write("}\n\n");
         try self.print("DDS_InstanceHandle_t {s}DataWriter::lookup_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return DDS_HANDLE_NIL;\n");
         try self.writeI("uint8_t _hash[16];\n");
         try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
-        try self.writeI("DDS_InstanceHandle_t _ih = zzdds_lookup_instance_writer(writer_, _hash);\n");
+        try self.writeI("DDS_InstanceHandle_t _ih = zzdds_lookup_instance_writer(_writer, _hash);\n");
         try self.writeI("if (_ih != DDS_HANDLE_NIL) {\n");
         try self.writeI("    std::array<uint8_t, 16> _arr;\n");
         try self.writeI("    std::memcpy(_arr.data(), _hash, 16);\n");
@@ -3301,19 +3355,25 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("int {s}DataWriter::write_w_handle(const {s}& value, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("auto it = instance_handles_.find(handle);\n");
         try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_hash(writer_, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, it->second.data(), handle);\n", .{class_name});
+        try self.printI("return {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, it->second.data(), handle);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::dispose_w_handle(const {s}& key, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("auto it = instance_handles_.find(handle);\n");
         try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_hash(writer_, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
+        try self.printI("return {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataWriter::unregister_instance_w_handle(const {s}& key, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _writer = writerHandle();\n");
+        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("auto it = instance_handles_.find(handle);\n");
         try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("int _rc = {s}_write_kind_w_hash(writer_, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
+        try self.printI("int _rc = {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
         try self.writeI("if (!_rc) instance_handles_.erase(it);\n");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
@@ -3348,14 +3408,16 @@ const CdrGenerator = struct {
         try self.write("};\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataReader::take(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("(void)buf; (void)buf_size;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(reader_, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
         try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
         try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{reader_, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
+        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
         try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
         try self.writeI("out.info = _c_infos._buffer[0];\n");
         try self.writeI("ZidlCdrReader _r;\n");
@@ -3364,19 +3426,21 @@ const CdrGenerator = struct {
         try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
         try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
         try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("reader_", "&_c_payloads", "&_c_hashes", "&_c_infos");
+        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataReader::read(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("(void)buf; (void)buf_size;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_raw(reader_, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
         try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
         try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{reader_, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
+        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
         try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
         try self.writeI("out.info = _c_infos._buffer[0];\n");
         try self.writeI("ZidlCdrReader _r;\n");
@@ -3385,19 +3449,21 @@ const CdrGenerator = struct {
         try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
         try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
         try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("reader_", "&_c_payloads", "&_c_hashes", "&_c_infos");
+        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataReader::take_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("(void)buf; (void)buf_size;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_next_instance_raw(reader_, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_next_instance_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
         try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
         try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{reader_, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
+        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
         try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
         try self.writeI("out.info = _c_infos._buffer[0];\n");
         try self.writeI("ZidlCdrReader _r;\n");
@@ -3406,19 +3472,21 @@ const CdrGenerator = struct {
         try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
         try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
         try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("reader_", "&_c_payloads", "&_c_hashes", "&_c_infos");
+        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
         try self.print("DDS_ReturnCode_t {s}DataReader::read_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("(void)buf; (void)buf_size;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_next_instance_raw(reader_, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_next_instance_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
         try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
         try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{reader_, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
+        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
         try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
         try self.writeI("out.info = _c_infos._buffer[0];\n");
         try self.writeI("ZidlCdrReader _r;\n");
@@ -3427,19 +3495,23 @@ const CdrGenerator = struct {
         try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
         try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
         try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("reader_", "&_c_payloads", "&_c_hashes", "&_c_infos");
+        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
 
         // §2.2.2.5.3.29, as the DataWriter's.
         try self.print("DDS_ReturnCode_t {s}DataReader::get_key_value({s}& key_holder, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_reader", "reader_");
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
+        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_reader", "_reader");
         try self.write("}\n\n");
 
         try self.print("DDS_InstanceHandle_t {s}DataReader::lookup_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return DDS_HANDLE_NIL;\n");
         try self.writeI("uint8_t _hash[16];\n");
         try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
-        try self.writeI("return zzdds_lookup_instance_reader(reader_, _hash);\n");
+        try self.writeI("return zzdds_lookup_instance_reader(_reader, _hash);\n");
         try self.write("}\n\n");
 
         // Decodes a loan-mode take_raw/read_raw-family batch result
@@ -3503,6 +3575,7 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
 
         try self.print("static int {s}_reader_n_impl(DDS_DataReader reader, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is, bool destructive) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("if (!reader) return -1;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
@@ -3517,14 +3590,15 @@ const CdrGenerator = struct {
 
         try self.print("int {s}DataReader::take_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_n_impl(reader_, values, infos, max, ss, vs, is, true);\n", .{class_name});
+        try self.print("{s}_reader_n_impl(readerHandle(), values, infos, max, ss, vs, is, true);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataReader::read_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_n_impl(reader_, values, infos, max, ss, vs, is, false);\n", .{class_name});
+        try self.print("{s}_reader_n_impl(readerHandle(), values, infos, max, ss, vs, is, false);\n", .{class_name});
         try self.write("}\n\n");
 
         try self.print("static int {s}_reader_n_instance_impl(DDS_DataReader reader, DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is, bool destructive) {{\n", .{ class_name, cpp_qname });
+        try self.writeI("if (!reader) return -1;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
@@ -3539,24 +3613,25 @@ const CdrGenerator = struct {
 
         try self.print("int {s}DataReader::take_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_n_instance_impl(reader_, instance_handle, values, infos, max, ss, vs, is, true);\n", .{class_name});
+        try self.print("{s}_reader_n_instance_impl(readerHandle(), instance_handle, values, infos, max, ss, vs, is, true);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataReader::read_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_n_instance_impl(reader_, instance_handle, values, infos, max, ss, vs, is, false);\n", .{class_name});
+        try self.print("{s}_reader_n_instance_impl(readerHandle(), instance_handle, values, infos, max, ss, vs, is, false);\n", .{class_name});
         try self.write("}\n\n");
 
         try self.print("static int {s}_reader_w_condition_impl(DDS_DataReader reader, std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max, bool destructive) {{\n", .{ class_name, cpp_qname });
         // Reuse the entity bridge's complete ReadCondition/QueryCondition
         // adaptation. Never rewrap the condition or bypass its identity cache.
-        try self.writeI("if (!reader) return -1;\n");
+        try self.writeI("auto _entity = ::DDS::DataReaderImpl::_getOrCreate(reader);\n");
+        try self.writeI("if (!_entity) return -1;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
         try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
         self.indent_depth += 1;
-        try self.writeI("::DDS::DataReaderImpl::_getOrCreate(reader)->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
-        try self.writeI("::DDS::DataReaderImpl::_getOrCreate(reader)->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
+        try self.writeI("_entity->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
+        try self.writeI("_entity->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
         self.indent_depth -= 1;
         try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
         try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
@@ -3564,24 +3639,25 @@ const CdrGenerator = struct {
 
         try self.print("int {s}DataReader::take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_w_condition_impl(reader_, condition, values, infos, max, true);\n", .{class_name});
+        try self.print("{s}_reader_w_condition_impl(readerHandle(), condition, values, infos, max, true);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataReader::read_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_w_condition_impl(reader_, condition, values, infos, max, false);\n", .{class_name});
+        try self.print("{s}_reader_w_condition_impl(readerHandle(), condition, values, infos, max, false);\n", .{class_name});
         try self.write("}\n\n");
 
         try self.print("static int {s}_reader_next_instance_w_condition_impl(DDS_DataReader reader, std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max, bool destructive) {{\n", .{ class_name, cpp_qname });
         // Reuse the entity bridge's complete ReadCondition/QueryCondition
         // adaptation. Never rewrap the condition or bypass its identity cache.
-        try self.writeI("if (!reader) return -1;\n");
+        try self.writeI("auto _entity = ::DDS::DataReaderImpl::_getOrCreate(reader);\n");
+        try self.writeI("if (!_entity) return -1;\n");
         try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
         try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
         self.indent_depth += 1;
-        try self.writeI("::DDS::DataReaderImpl::_getOrCreate(reader)->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
-        try self.writeI("::DDS::DataReaderImpl::_getOrCreate(reader)->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
+        try self.writeI("_entity->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
+        try self.writeI("_entity->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
         self.indent_depth -= 1;
         try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
         try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
@@ -3589,11 +3665,11 @@ const CdrGenerator = struct {
 
         try self.print("int {s}DataReader::take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_next_instance_w_condition_impl(reader_, condition, prev, values, infos, max, true);\n", .{class_name});
+        try self.print("{s}_reader_next_instance_w_condition_impl(readerHandle(), condition, prev, values, infos, max, true);\n", .{class_name});
         try self.write("}\n\n");
         try self.print("int {s}DataReader::read_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
         try self.writeI("return ");
-        try self.print("{s}_reader_next_instance_w_condition_impl(reader_, condition, prev, values, infos, max, false);\n", .{class_name});
+        try self.print("{s}_reader_next_instance_w_condition_impl(readerHandle(), condition, prev, values, infos, max, false);\n", .{class_name});
         try self.write("}\n\n");
 
         // take_loaned/return_loan's signature deliberately changed -- see the
@@ -3601,11 +3677,13 @@ const CdrGenerator = struct {
         // zero-initialized (Loan's member declarations), matching every other
         // caller-owned inout sequence's convention in this API.
         try self.print("DDS_ReturnCode_t {s}DataReader::take_loaned(Loan& out) {{\n", .{class_name});
+        try self.writeI("const auto _reader = readerHandle();\n");
+        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
         try self.writeI("DDS_OctetSeqSeq _loan_payloads = { 0, 0, NULL, false };\n");
         try self.writeI("DDS_SampleInfoSeq _loan_infos = {0};\n");
         try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
         try self.writeI("Sample _sample{};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(reader_, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
         // key_hashes is always a plain copy, independent of _loan_payloads'
         // loan lifetime (see take_raw's own doc comment) -- released right
         // away here rather than held for the Loan's lifetime. return_loan_raw
@@ -3613,21 +3691,24 @@ const CdrGenerator = struct {
         // recover this reader's own allocator); passing zeroed payloads/infos
         // locals limits this call to releasing only _c_hashes, leaving
         // _loan_payloads/_loan_infos untouched.
-        try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(reader_, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
+        try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(_reader, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
         try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
         try self.writeI("if (_loan_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
         try self.writeI("_sample.info = _loan_infos._buffer[0];\n");
         try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-        try self.print("{s}_LoanGuard _guard{{reader_, &_loan_payloads, &_c_no_hashes, &_loan_infos}};\n", .{class_name});
+        try self.print("{s}_LoanGuard _guard{{_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos}};\n", .{class_name});
         try self.writeI("ZidlCdrReader _r;\n");
         // Without valid data, only a key hash may come, with no serialized key
         // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
         try self.writeI("const bool _decode = _sample.info.valid_data || _loan_payloads._buffer[0]._length != 0;\n");
         try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _loan_payloads._buffer[0]._buffer, _loan_payloads._buffer[0]._length) : 0;\n");
         try self.printI("if (!_rc && _decode) _rc = _sample.info.valid_data ? {s}_deserialize(&_r, &_sample.value) : {s}_deserialize_key(&_r, &_sample.value);\n", .{ c_name, c_name });
+        try self.writeI("if (_rc) { _guard.reader = nullptr; uint8_t _flag = 1; DDS_OctetSeq _failed = { 1, 1, &_flag, false }; DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed); return _rc; }\n");
+        // The native loan pins this handle. The guard owns it until the
+        // sample has been copied successfully into the returned loan.
+        try self.writeI("Loan _loan(_reader, _sample, _loan_payloads, _loan_infos);\n");
         try self.writeI("_guard.reader = nullptr;\n");
-        try self.writeI("if (_rc) { uint8_t _flag = 1; DDS_OctetSeq _failed = { 1, 1, &_flag, false }; DDS_DataReader_return_loan_raw_failed(reader_, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed); return _rc; }\n");
-        try self.writeI("out = Loan(this, _loan_payloads, _loan_infos, _sample);\n");
+        try self.writeI("out = std::move(_loan);\n");
         try self.writeI("return DDS_RETCODE_OK;\n");
         try self.write("}\n\n");
 
@@ -3637,7 +3718,7 @@ const CdrGenerator = struct {
         // See take_loaned's matching comment -- key_hashes was already
         // released there, so this always passes an empty one.
         try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-        try self.writeI("DDS_DataReader_return_loan_raw(reader_->reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
+        try self.writeI("DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
         try self.writeI("active_ = false;\n");
         self.indent_depth -= 1;
         try self.writeI("}\n");
@@ -3646,16 +3727,18 @@ const CdrGenerator = struct {
         if (viewsEnabledCpp(self.opts)) {
             try self.print("DDS_ReturnCode_t {s}DataReader::take_view(ViewLoan& out) {{\n", .{class_name});
             try self.writeI("out.reset();\n");
+            try self.writeI("const auto _reader = readerHandle();\n");
+            try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
             try self.writeI("DDS_OctetSeqSeq _loan_payloads = { 0, 0, NULL, false };\n");
             try self.writeI("DDS_SampleInfoSeq _loan_infos = {0};\n");
             try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-            try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(reader_, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
+            try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
             // As take_loaned: the key hashes are a copy, released at once.
-            try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(reader_, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
+            try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(_reader, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
             try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
             try self.writeI("if (_loan_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
             try self.writeI("ViewLoan _loan;\n");
-            try self.writeI("_loan.reader_ = this;\n");
+            try self.writeI("_loan.reader_ = _reader;\n");
             try self.writeI("_loan.loan_payloads_ = _loan_payloads;\n");
             try self.writeI("_loan.loan_infos_ = _loan_infos;\n");
             try self.writeI("_loan.info_ = _loan_infos._buffer[0];\n");
@@ -3677,7 +3760,7 @@ const CdrGenerator = struct {
             try self.writeI("uint8_t _flag = 1;\n");
             try self.writeI("DDS_OctetSeq _failed = { 1, 1, &_flag, false };\n");
             try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-            try self.writeI("DDS_DataReader_return_loan_raw_failed(reader_, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);\n");
+            try self.writeI("DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);\n");
             try self.writeI("return _rc;\n");
             self.indent_depth -= 1;
             try self.writeI("}\n");
@@ -3692,7 +3775,7 @@ const CdrGenerator = struct {
             try self.writeI("if (active_ && reader_) {\n");
             self.indent_depth += 1;
             try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-            try self.writeI("DDS_DataReader_return_loan_raw(reader_->reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
+            try self.writeI("DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
             try self.writeI("active_ = false;\n");
             self.indent_depth -= 1;
             try self.writeI("}\n");
@@ -9132,8 +9215,8 @@ test "cpp_backend: get_key_value returns DDS return codes and reads a large samp
     const s = out.items;
     try testing.expect(has(s, "DDS_ReturnCode_t TopicDataWriter::get_key_value(::Topic& key_holder, DDS_InstanceHandle_t handle) {"));
     try testing.expect(has(s, "DDS_ReturnCode_t TopicDataReader::get_key_value(::Topic& key_holder, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_writer(writer_, handle, _buf, _cap, &_len, &_key_only);"));
-    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_reader(reader_, handle, _buf, _cap, &_len, &_key_only);"));
+    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_writer(_writer, handle, _buf, _cap, &_len, &_key_only);"));
+    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_reader(_reader, handle, _buf, _cap, &_len, &_key_only);"));
     try testing.expect(has(s, "while (_rc == DDS_RETCODE_PRECONDITION_NOT_MET) {"));
     try testing.expect(has(s, "if (_len <= _cap) { _rc = DDS_RETCODE_ERROR; break; }"));
     try testing.expect(has(s, "if (_buf != _stack) zidl_cdr_free(_buf, _cap);"));
@@ -9143,7 +9226,7 @@ test "cpp_backend: get_key_value returns DDS return codes and reads a large samp
     try testing.expect(has(s, "Topic_deserialize_selected(&_r, Topic_KEY_FIELD_MASK, &_tmp)"));
     try testing.expect(has(s, "Topic_assign_key_member(key_holder.id, _tmp.id);"));
     try testing.expect(has(s, "(_key_only ? Topic_deserialize_key(&_r, &_tmp) : Topic_deserialize_selected(&_r, Topic_KEY_FIELD_MASK, &_tmp))"));
-    try testing.expect(has(s, "_ih = zzdds_register_instance_raw(writer_, _hash, _buf, _len);"));
+    try testing.expect(has(s, "_ih = zzdds_register_instance_raw(_writer, _hash, _buf, _len);"));
     // Every write counts, then writes: the projection straight into
     // zzdds's buffer, the loan paths checking the two passes agree.
     try testing.expect(has(s, "zidl_cdr_writer_init_fixed(&_w, out, _len, _version);"));
@@ -9181,7 +9264,7 @@ test "cpp_backend: zzdds wrapper declarations for keyed topic" {
     try testing.expect(has(s, "class TopicTypeSupport {"));
     try testing.expect(has(s, "static int register_type(DDS_DomainParticipant participant, const char *type_name = \"Topic\");"));
     try testing.expect(has(s, "class TopicDataWriter {"));
-    try testing.expect(has(s, "DDS_DataWriter writer_;"));
+    try testing.expect(has(s, "DDS_DataWriter writer_ = nullptr;"));
     try testing.expect(has(s, "class Loan {"));
     try testing.expect(has(s, "DDS_OctetSeqSeq loan_payloads_{};"));
     try testing.expect(has(s, "DDS_SampleInfoSeq loan_infos_{};"));
@@ -10368,11 +10451,11 @@ test "cpp_backend cdr: zzdds wrapper implementations for keyed topic" {
     try testing.expect(has(s, "#include \"zzdds_c.h\""));
     try testing.expect(has(s, "int TopicTypeSupport::register_type(DDS_DomainParticipant participant, const char *type_name) {"));
     try testing.expect(has(s, "static int Topic_write_kind(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const ::Topic& value, bool key_only, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "return Topic_write_kind(writer_, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);"));
+    try testing.expect(has(s, "return Topic_write_kind(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);"));
     try testing.expect(has(s, "DDS_ReturnCode_t TopicDataReader::take_loaned(Loan& out) {"));
-    try testing.expect(has(s, "out = Loan(this, _loan_payloads, _loan_infos, _sample);"));
+    try testing.expect(has(s, "Loan _loan(_reader, _sample, _loan_payloads, _loan_infos);"));
     try testing.expect(has(s, "void TopicDataReader::Loan::reset() {"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw(reader_->reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);"));
+    try testing.expect(has(s, "DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);"));
 }
 
 test "cpp_backend cdr: _reader_decode_batch returns what decodes and names what does not" {
@@ -10406,8 +10489,8 @@ test "cpp_backend cdr: typed reads and takes loan their samples and name one tha
     const s = out.items;
     try testing.expect(!has(s, "DDS_OctetSeqSeq _c_payloads = { 1, 0, NULL, false };"));
     try testing.expectEqual(@as(usize, 8), std.mem.count(u8, s, "DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };"));
-    try testing.expectEqual(@as(usize, 4), std.mem.count(u8, s, "DDS_DataReader_return_loan_raw_failed(reader_, &_c_payloads, &_c_hashes, &_c_infos, &_failed);"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw_failed(reader_, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
+    try testing.expectEqual(@as(usize, 4), std.mem.count(u8, s, "DDS_DataReader_return_loan_raw_failed(_reader, &_c_payloads, &_c_hashes, &_c_infos, &_failed);"));
+    try testing.expect(has(s, "DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
 }
 
 // ── _w_condition family / batch take_instance / register_instance_w_timestamp ──
@@ -10467,9 +10550,9 @@ test "cpp_backend cdr: take_w_condition/read_w_condition delegate C++ conditions
     const s = out.items;
     try testing.expect(has(s, "#include \"dcps_impl.hpp\""));
     try testing.expect(!has(s, "condition->native_handle()"));
-    try testing.expect(has(s, "if (!reader) return -1;"));
-    try testing.expect(has(s, "::DDS::DataReaderImpl::_getOrCreate(reader)->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
-    try testing.expect(has(s, "::DDS::DataReaderImpl::_getOrCreate(reader)->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
+    try testing.expect(has(s, "if (!_entity) return -1;"));
+    try testing.expect(has(s, "_entity->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
+    try testing.expect(has(s, "_entity->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
     try testing.expect(has(s, "int TopicDataReader::take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, ::Topic *values, DDS_SampleInfo *infos, int max) {"));
 }
 
@@ -10481,8 +10564,8 @@ test "cpp_backend cdr: next-instance condition operations delegate to the matchi
     );
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "::DDS::DataReaderImpl::_getOrCreate(reader)->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
-    try testing.expect(has(s, "::DDS::DataReaderImpl::_getOrCreate(reader)->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
+    try testing.expect(has(s, "_entity->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
+    try testing.expect(has(s, "_entity->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
     try testing.expect(has(s, "int TopicDataReader::take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, ::Topic *values, DDS_SampleInfo *infos, int max) {"));
 }
 
@@ -10531,7 +10614,7 @@ test "cpp_backend cdr: A1+A2 — namespaced struct uses IDL-scoped type name and
     try testing.expect(has(s, "int FrameTypeSupport::register_type(DDS_DomainParticipant participant, const char *type_name) {"));
     try testing.expect(has(s, "\"ovidds::Frame\""));
     try testing.expect(has(s, "static int Frame_write_kind("));
-    try testing.expect(has(s, "return Frame_write_kind(writer_,"));
+    try testing.expect(has(s, "return Frame_write_kind(_writer,"));
     try testing.expect(has(s, "void FrameDataReader::Loan::reset() {"));
     try testing.expect(!has(s, "int ovidds_FrameTypeSupport::"));
     try testing.expect(!has(s, "\"ovidds_Frame\""));
@@ -12669,7 +12752,7 @@ test "cpp_backend: take_view and ViewLoan in the zzdds wrappers" {
     try testing.expect(has(src.items, "DDS_ReturnCode_t FrameDataReader::take_view(ViewLoan& out) {"));
     try testing.expect(has(src.items, "try { _loan.view_.emplace(); } catch (const std::bad_alloc&) { return DDS_RETCODE_OUT_OF_RESOURCES; }"));
     try testing.expect(has(src.items, "if (!_rc) _rc = Frame_deserialize_view(&_r, &*_loan.view_);"));
-    try testing.expect(has(src.items, "DDS_DataReader_return_loan_raw_failed(reader_, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
+    try testing.expect(has(src.items, "DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
     try testing.expect(has(src.items, "void FrameDataReader::ViewLoan::reset() noexcept {\n    view_.reset();"));
 }
 
@@ -12745,12 +12828,12 @@ test "cpp_backend: BuilderLoan, loan_builder, publish_builder and cancel_builder
     const loan = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::loan_builder(::FrameBuilder builder, BuilderLoan& out) {");
     try testing.expect(has(loan, "_loan.builder_ = std::move(builder);"));
     try testing.expect(has(loan, "if (_rc) return _rc == ZIDL_CDR_INVALID ? (DDS_ReturnCode_t)DDS_RETCODE_BAD_PARAMETER : (DDS_ReturnCode_t)_rc;"));
-    try testing.expect(has(loan, "_rc = DDS_DataWriter_loan_raw(writer_, (uint32_t)_cw.len, &_loan.payload_);"));
+    try testing.expect(has(loan, "_rc = DDS_DataWriter_loan_raw(_writer, (uint32_t)_cw.len, &_loan.payload_);"));
     try testing.expect(has(loan, "if (!_rc && _loan.w_.len != _cw.len) _rc = ZIDL_CDR_INVALID;"));
     try testing.expect(has(loan, "out = std::move(_loan);"));
     const publish = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {");
     try testing.expect(has(publish, "int _rc = Frame_commit_builder(&loan.w_, &loan.builder_);"));
-    try testing.expect(has(publish, "return DDS_DataWriter_publish_loan_raw(writer_, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);"));
+    try testing.expect(has(publish, "return DDS_DataWriter_publish_loan_raw(_writer, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);"));
     try testing.expect(has(generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder(BuilderLoan& loan) {"), "return publish_builder_w_timestamp(loan, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });"));
     try testing.expect(has(s, "void FrameDataWriter::BuilderLoan::reset() noexcept {\n    if (active_) {\n        DDS_DataWriter_return_loan_raw(writer_, &payload_);"));
     var plain = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_zzdds_wrappers = true });

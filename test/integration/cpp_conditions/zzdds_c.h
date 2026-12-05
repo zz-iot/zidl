@@ -10,8 +10,6 @@
 
 typedef int32_t DDS_ReturnCode_t;
 typedef int32_t DDS_InstanceHandle_t;
-typedef void *DDS_DataWriter;
-typedef void *DDS_DomainParticipant;
 struct DDS_Time_t { int32_t sec; uint32_t nanosec; };
 #define DDS_TIME_INVALID_SEC ((int32_t)-1)
 #define DDS_TIME_INVALID_NSEC ((uint32_t)4294967295)
@@ -52,6 +50,7 @@ struct StubWriteLoans {
     int outstanding = 0;
     int published = 0;
     int returned = 0;
+    DDS_DataWriter returned_writer = nullptr;
     DDS_ReturnCode_t publish_result = DDS_RETCODE_OK;
     std::vector<uint8_t> bytes;
     uint8_t hash[16] = {};
@@ -76,9 +75,10 @@ inline void stub_end_write_loan(DDS_OctetSeq *loan) {
     loan->_buffer = nullptr;
     stub_write_loans().outstanding--;
 }
-inline DDS_ReturnCode_t DDS_DataWriter_return_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan) {
+inline DDS_ReturnCode_t DDS_DataWriter_return_loan_raw(DDS_DataWriter writer, DDS_OctetSeq *loan) {
     stub_end_write_loan(loan);
     stub_write_loans().returned++;
+    stub_write_loans().returned_writer = writer;
     return DDS_RETCODE_OK;
 }
 inline DDS_ReturnCode_t DDS_DataWriter_publish_loan_raw(DDS_DataWriter, DDS_OctetSeq *loan, const DDS_OctetSeq *hash, DDS_InstanceHandle_t, DDS_WriteKind kind, const DDS_Time_t *timestamp) {
@@ -108,7 +108,14 @@ inline stub_project_fn &stub_projection() {
     static stub_project_fn fn = nullptr;
     return fn;
 }
-template <class... Args> inline int zzdds_register_type_support(Args...) { return 0; }
+inline DDS_DomainParticipant &stub_registered_participant() {
+    static DDS_DomainParticipant participant = nullptr;
+    return participant;
+}
+template <class... Args> inline int zzdds_register_type_support(DDS_DomainParticipant participant, Args...) {
+    stub_registered_participant() = participant;
+    return 0;
+}
 template <class P> inline DDS_ReturnCode_t zzdds_set_key_projection(P, const char *, stub_project_fn fn, void *, void (*)(void *)) {
     stub_projection() = fn;
     return DDS_RETCODE_OK;

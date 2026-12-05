@@ -32,6 +32,8 @@ struct DDS_QueryCondition_s { DDS_ReadCondition base; };
 struct DDS_GuardCondition_s { DDS_Condition root; };
 struct DDS_StatusCondition_s { DDS_Condition root; };
 struct DDS_DataReader_s {};
+struct DDS_DataWriter_s {};
+struct DDS_DomainParticipant_s {};
 
 static DDS_ReadCondition expected_condition;
 static int calls;
@@ -230,7 +232,8 @@ static void key_value_keeps_the_holders_resource() {
     value.code[0] = 3;
     value.code[1] = 4;
     value.note = "the writer's note";
-    KeyedNoteDataWriter writer(DDS_DataWriter{}, ZIDL_XCDR2);
+    DDS_DataWriter_s writer_handle;
+    KeyedNoteDataWriter writer(&writer_handle, ZIDL_XCDR2);
     assert(writer.register_instance(value) == 1);
 
     std::pmr::monotonic_buffer_resource pool;
@@ -261,7 +264,8 @@ static void key_value_keeps_the_holders_resource() {
     assert(stub_projection()(nullptr, w.buf, w.len, key, sizeof key, &key_len) == DDS_RETCODE_OK);
     assert(key_len == needed);
     stub_key().bytes.assign(key, key + key_len);
-    KeyedNoteDataReader reader(DDS_DataReader{});
+    DDS_DataReader_s reader_handle;
+    KeyedNoteDataReader reader(&reader_handle);
     assert(reader.get_key_value(holder, 1) == DDS_RETCODE_OK);
     assert(holder.name == value.name);
     assert(holder.name.get_allocator().resource() == &pool);
@@ -276,7 +280,7 @@ static void key_value_keeps_the_holders_resource() {
 // the generated writer, and its loan is always ended.
 static void builder_loans() {
     StubWriteLoans &loans = stub_write_loans();
-    int writer_handle = 0;
+    DDS_DataWriter_s writer_handle;
     FrameDataWriter writer(&writer_handle, ZIDL_XCDR2);
     const float points[3] = { 0.5f, -1.0f, 2.25f };
     const double extra[2] = { 1e300, -0.125 };
@@ -353,6 +357,98 @@ static void builder_loans() {
     assert(loans.bytes.size() == w.len && std::memcmp(loans.bytes.data() + 4, expected + 4, w.len - 4) == 0);
     assert(writer.write(v) == DDS_RETCODE_OK);
     assert(loans.published == 5 && loans.timestamp.sec == DDS_TIME_INVALID_SEC);
+}
+
+static void retired_builder_loans() {
+    DDS_DataWriter_s handle, other_handle;
+    auto other_entity = std::make_shared<DDS::DataWriterImpl>(&other_handle);
+    FrameDataWriter other(other_entity, ZIDL_XCDR2);
+    FrameBuilder builder{};
+    for (bool publish : {true, false}) {
+        // Each iteration gets a distinct C++ wrapper around the native handle.
+        auto entity = std::make_shared<DDS::DataWriterImpl>(&handle);
+        FrameDataWriter owner(entity, ZIDL_XCDR2);
+        FrameDataWriter::BuilderLoan loan;
+        assert(owner.loan_builder(builder, loan) == DDS_RETCODE_OK);
+        FrameDataWriter::BuilderLoan moved(std::move(loan));
+        DDS::DataWriterImpl::_zidlRetire(entity.get());
+        DDS::DataWriterImpl::_zidlRetire(other_entity.get());
+        const int returned = stub_write_loans().returned;
+        const int published = stub_write_loans().published;
+        assert(other.publish_builder(moved) == DDS_RETCODE_PRECONDITION_NOT_MET);
+        assert(other.cancel_builder(moved) == DDS_RETCODE_PRECONDITION_NOT_MET);
+        assert(moved.active() && stub_write_loans().outstanding == 1);
+        assert((publish ? owner.publish_builder(moved) : owner.cancel_builder(moved)) == DDS_RETCODE_ALREADY_DELETED);
+        assert(!moved.active() && stub_write_loans().outstanding == 0);
+        moved.reset();
+        assert(stub_write_loans().returned == returned + 1);
+        assert(stub_write_loans().returned_writer == &handle);
+        assert(stub_write_loans().published == published);
+    }
+}
+
+static void typed_entity_objects() {
+    DDS_DomainParticipant_s participant_handle;
+    auto participant = std::make_shared<DDS::DomainParticipantImpl>(&participant_handle);
+    assert(TopicTypeSupport::register_type(participant) == DDS_RETCODE_OK);
+    assert(stub_registered_participant() == &participant_handle);
+    assert(TopicTypeSupport::register_type(std::shared_ptr<DDS::DomainParticipant>{}) == DDS_RETCODE_BAD_PARAMETER);
+    DDS::DomainParticipantImpl::_zidlRetire(participant.get());
+    assert(TopicTypeSupport::register_type(participant) == DDS::RETCODE_ALREADY_DELETED);
+
+    DDS_DataWriter_s writer_handle;
+    auto entity = std::make_shared<DDS::DataWriterImpl>(&writer_handle);
+    std::weak_ptr<DDS::DataWriter> writer_ref = entity;
+    auto* writer_object = entity.get();
+    Topic value{};
+    {
+        TopicDataWriter writer(std::move(entity));
+        assert(!entity && !writer_ref.expired());
+        assert(writer.write(value) == DDS_RETCODE_OK);
+        const int published = stub_write_loans().published;
+        DDS::DataWriterImpl::_zidlRetire(writer_object);
+        assert(writer.write(value) == DDS::RETCODE_ALREADY_DELETED);
+        assert(stub_write_loans().published == published);
+    }
+    assert(writer_ref.expired());
+    TopicDataWriter nil_writer(std::shared_ptr<DDS::DataWriter>{});
+    assert(nil_writer.write(value) == DDS_RETCODE_BAD_PARAMETER);
+
+    DDS_DataReader_s reader_handle;
+    auto reader = DDS::DataReaderImpl::_getOrCreate(&reader_handle);
+    std::weak_ptr<DDS::DataReader> reader_ref = reader;
+    TopicDataReader::Loan loan;
+    TopicDataReader::ViewLoan view;
+    typed_result = DDS_RETCODE_OK;
+    expected_condition = nullptr;
+    expected_handle = DDS_HANDLE_NIL;
+    expected_op = 11;
+    expected_max = 1;
+    const int before = loans;
+    {
+        TopicDataReader typed(std::move(reader));
+        assert(!reader && !reader_ref.expired());
+        assert(typed.take_loaned(loan) == DDS_RETCODE_OK && loan.sample().value.id == 123);
+        assert(typed.take_view(view) == DDS_RETCODE_OK && view.view().id == 123);
+    }
+    assert(reader_ref.expired());
+    assert(loans == before + 2); // Only the key-hash storage has been returned.
+    TopicDataReader::Loan moved(std::move(loan));
+    moved.reset();
+    view.reset();
+    assert(loans == before + 4);
+    moved.reset();
+    view.reset();
+    assert(loans == before + 4);
+
+    auto retired_reader = DDS::DataReaderImpl::_getOrCreate(&reader_handle);
+    TopicDataReader typed(retired_reader);
+    retire(&reader_handle);
+    assert(typed.take_loaned(loan) == DDS::RETCODE_ALREADY_DELETED);
+    assert(typed.take_view(view) == DDS::RETCODE_ALREADY_DELETED);
+    retired_handles.erase(&reader_handle);
+    TopicDataReader nil_reader(std::shared_ptr<DDS::DataReader>{});
+    assert(nil_reader.take_loaned(loan) == DDS_RETCODE_BAD_PARAMETER);
 }
 
 int main() {
@@ -590,4 +686,6 @@ int main() {
     auto guard2 = DDS::GuardConditionImpl::_getOrCreate(&guard_handle);
     assert(guard2 && guard2 != guard);
     assert(!read->_zidl_is_retired());
+    typed_entity_objects();
+    retired_builder_loans();
 }
