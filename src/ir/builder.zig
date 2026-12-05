@@ -55,6 +55,7 @@ pub fn build(
 pub const ImportedUnit = struct {
     ast_spec: *const ast.Specification,
     scope: *const Scope,
+    stem: []const u8 = "",
 };
 
 /// Like `build`, but additionally fills in the real IR content (not just
@@ -166,11 +167,19 @@ fn buildImpl(
         try import_stems_owned.append(alloc, try alloc.dupe(u8, stem));
     }
 
+    var import_files: std.ArrayListUnmanaged([]const u8) = .empty;
+    var seen_files: std.StringHashMapUnmanaged(void) = .empty;
+    for (imported_units) |unit| {
+        if (unit.stem.len == 0 or (try seen_files.getOrPut(alloc, unit.stem)).found_existing) continue;
+        try import_files.append(alloc, try alloc.dupe(u8, unit.stem));
+    }
+
     return .{
         .arena = spec_arena,
         .items = try top_items.toOwnedSlice(alloc),
         .warnings = try b.warnings.toOwnedSlice(alloc),
         .imports = try import_names.toOwnedSlice(alloc),
+        .import_files = try import_files.toOwnedSlice(alloc),
         .import_stems = try import_stems_owned.toOwnedSlice(alloc),
         .imported_interfaces = try imported_ifaces.toOwnedSlice(alloc),
     };

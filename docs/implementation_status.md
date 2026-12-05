@@ -309,7 +309,7 @@ integration tests run as part of `zig build test`.
 | Union discriminant type validation | Not implemented |
 | TypeObject for typedef/alias | Deferred |
 | value_dcl / component_dcl / home_dcl / template modules | Parsed, silently dropped + warning diagnostic |
-| Transitive imports | Unsupported pipeline-wide; scoped-name imports (`import ::Foo;`) rejected |
+| Transitive imports | Quoted imports resolve recursively with cycle diagnostics; scoped-name imports (`import ::Foo;`) rejected |
 | `@verbatim` and validation/codegen annotations (`@range`/`@min`/`@max`/`@unit`/…) | Parsed into the IR, no backend acts on them |
 | C-ABI entity identity across views | Phase 1 (`Condition` family, via `@shared_c_abi_box`) shipped in v0.3.5; `Entity`/`TopicDescription`/`DomainParticipantFactory` families and embedded-substruct impls open — see [`design/binding-c-abi-identity.md`](design/binding-c-abi-identity.md) |
 | Java `--generate-interfaces` residual stubs | A few parameter/return shapes (by-value `value_struct` return, anonymous inline `sequence<T>` param, `sequence<enum>` param, non-`get_listener` `.callback` return) throw `UnsupportedOperationException`; none occur in dcps.idl/zzdds.idl. QoS/status struct params + listener JNI upcalls are implemented |

@@ -1,0 +1,99 @@
+"""Exercise recursive IDL imports through the zidl CLI."""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def main(zidl, cdr_include, cc="", cxx=""):
+    zidl = str(Path(zidl).resolve())
+    cdr_include = str(Path(cdr_include).resolve())
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+
+        def write(name, source):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+            return name
+
+        def generate(name, backend="cpp", out="gen"):
+            return subprocess.run(
+                [zidl, "-b", backend, "-I", "shared", "-o", out, name],
+                cwd=root, capture_output=True, text=True,
+            )
+
+        def succeeds(result):
+            assert result.returncode == 0, result.stderr
+
+        def fails(result, message):
+            assert result.returncode != 0, result.stdout
+            assert message in result.stderr, result.stderr
+            assert not list((root / "fail").glob("*"))
+
+        leaf = write("shared/foundation.idl", """
+            module Types { module Nested { struct Leaf { long value; }; }; };
+        """)
+        left = write("branch/left.idl", """
+            import "foundation.idl";
+            module Types { module Nested { struct Left { Leaf entry; }; }; };
+        """)
+        right = write("branch/right.idl", """
+            import "../shared/./foundation.idl";
+            module Types { module Nested { struct Right { Leaf entry; }; }; };
+        """)
+        top = write("root.idl", """
+            import "branch/left.idl";
+            import "branch/right.idl";
+            module Types { module Nested {
+                struct Root { Left lhs; Right rhs; Leaf entry; };
+            }; };
+        """)
+
+        for backend, extension, compiler, standard in (
+            ("c", "h", cc, "c11"),
+            ("cpp", "hpp", cxx, "c++20"),
+        ):
+            for name in (leaf, left, right, top):
+                succeeds(generate(name, backend, backend))
+            header = root / backend / f"root.{extension}"
+            contents = header.read_text(encoding="utf-8")
+            assert contents.count(f'#include "foundation.{extension}"') == 1
+            assert f'#include "left.{extension}"' in contents
+            assert f'#include "right.{extension}"' in contents
+            if compiler:
+                language = "c" if backend == "c" else "c++"
+                type_name = "Types_Nested_Root" if backend == "c" else "Types::Nested::Root"
+                subprocess.run(
+                    [compiler, "-x", language, f"-std={standard}", "-fsyntax-only",
+                     "-I", backend, "-I", cdr_include, "-"],
+                    cwd=root, input=f'#include "root.{extension}"\n'
+                    f"int read_value({type_name} *v) {{ return v->lhs.entry.value; }}\n",
+                    text=True, check=True,
+                )
+
+        # The right branch must resolve references using its own imports.
+        write(right, """
+            import "../shared/foundation.idl";
+            module Types { module Nested { struct Right { Left lhs; }; }; };
+        """)
+        fails(generate(top, out="fail"), "'Left' is not declared")
+
+        write(right, 'import "missing.idl";')
+        fails(generate(top, out="fail"), "right.idl': imported file 'missing.idl' not found")
+
+        write(right, 'import ".././root.idl";')
+        cycle = generate(top, out="fail")
+        fails(cycle, "import cycle:")
+        chain = next(line for line in cycle.stderr.splitlines() if "import cycle:" in line)
+        assert [Path(path).name for path in chain.removeprefix("error: import cycle: ").split(" -> ")] == [
+            "root.idl", "right.idl", "root.idl",
+        ], cycle.stderr
+
+        self_import = write("self.idl", 'import "./self.idl";')
+        fails(generate(self_import, out="fail"), "import cycle: self.idl -> ")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

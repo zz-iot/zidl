@@ -248,10 +248,16 @@ const CGen = struct {
         try self.write("#include <string.h>\n");
         try self.write("#ifdef _WIN32\n#include <windows.h>\n#else\n#include <pthread.h>\n#endif\n\n");
         try self.print("#include \"{s}.h\"\n", .{self.opts.input_stem});
-        for (self.spec.imports) |imp| {
-            const stem = try interface.includeStemForImport(self.alloc, imp);
-            defer self.alloc.free(stem);
-            try self.print("#include \"{s}.h\"\n", .{stem});
+        if (self.spec.import_files.len != 0) {
+            for (self.spec.import_files) |stem| {
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
+        } else {
+            for (self.spec.imports) |imp| {
+                const stem = try interface.includeStemForImport(self.alloc, imp);
+                defer self.alloc.free(stem);
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
         }
         if (self.opts.python_c_api_cdr_allocator) {
             try self.write("#include \"zidl_allocator.h\"\n");

@@ -144,6 +144,7 @@ pub const Analyzer = struct {
         if (scope.symbols.get(lower)) |existing| {
             // Module re-opening: second `module M {}` in the same scope.
             if (tag == .module and existing.tag == .module) {
+                scope.symbols.getPtr(lower).?.is_imported = false;
                 return existing.scope; // caller reuses the existing scope
             }
 
@@ -1047,23 +1048,35 @@ pub const Analyzer = struct {
         }
     }
 
-    /// Copy all symbols from `external_scope` into this analyzer's global scope,
-    /// marking each with `is_imported = true`.
-    ///
-    /// Must be called before `analyze()`.  The external analyzer that owns
-    /// `external_scope` must remain alive until after IR building is complete,
-    /// because the `scope` pointers inside the copied symbols borrow from its
-    /// arena.
+    /// Preload a dependency before analysis. Reopened modules are merged into
+    /// analyzer-owned scopes. The dependency must outlive IR construction.
     pub fn preloadScope(self: *Analyzer, external_scope: *const Scope) !void {
+        try self.mergeImportedScope(self.global_scope, external_scope);
+    }
+
+    fn mergeImportedScope(self: *Analyzer, dest: *Scope, source: *const Scope) anyerror!void {
         const alloc = self.arena.allocator();
-        var it = external_scope.symbols.iterator();
+        var it = source.symbols.iterator();
         while (it.next()) |entry| {
             var sym = entry.value_ptr.*;
-            sym.is_imported = true;
             const lower = try self.toLower(sym.name);
-            // Skip if already present (e.g. duplicate imports).
-            if (!self.global_scope.symbols.contains(lower)) {
-                try self.global_scope.symbols.put(alloc, lower, sym);
+            const existing = dest.symbols.get(lower);
+            if (sym.tag == .module) {
+                const dest_module = if (existing) |prior| blk: {
+                    if (prior.tag != .module) continue;
+                    break :blk prior.scope.?;
+                } else blk: {
+                    const child = try alloc.create(Scope);
+                    child.* = Scope.init(.module, sym.name, dest);
+                    sym.scope = child;
+                    sym.is_imported = true;
+                    try dest.symbols.put(alloc, lower, sym);
+                    break :blk child;
+                };
+                try self.mergeImportedScope(dest_module, entry.value_ptr.scope.?);
+            } else if (existing == null or isForwardOf(existing.?.tag, sym.tag)) {
+                sym.is_imported = true;
+                try dest.symbols.put(alloc, lower, sym);
             }
         }
     }

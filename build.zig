@@ -267,6 +267,16 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests + Zig integration tests");
     if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+        const import_tests = b.step("test-transitive-imports", "Test recursive IDL imports and generated headers");
+        test_step.dependOn(import_tests);
+        const run_import_tests = b.addSystemCommand(&.{ python, "-B" });
+        run_import_tests.addFileArg(b.path("test/integration/transitive_imports.py"));
+        run_import_tests.addArtifactArg(exe);
+        run_import_tests.addDirectoryArg(b.path("packages/zidl-cdr/include"));
+        run_import_tests.addArg(b.findProgram(.{ .names = &.{ "cc", "clang", "gcc" } }) orelse "");
+        run_import_tests.addArg(b.findProgram(.{ .names = &.{ "c++", "clang++", "g++" } }) orelse "");
+        import_tests.dependOn(&run_import_tests.step);
+
         const py_runtime_tests = b.step("test-python-runtime", "Test standalone Python CDR runtime");
         test_step.dependOn(py_runtime_tests);
         const run_py_tests = b.addSystemCommand(&.{ python, "-B" });

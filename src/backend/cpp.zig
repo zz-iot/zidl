@@ -309,10 +309,16 @@ const Generator = struct {
             if (!self.opts.generate_interfaces) try self.write("#include <memory>\n");
             try self.write("#include <type_traits>\n#include <unordered_map>\n#include <utility>\n");
         }
-        for (spec.imports) |import_name| {
-            const stem = try interface.includeStemForImport(self.alloc, import_name);
-            defer self.alloc.free(stem);
-            try self.print("#include \"{s}.hpp\"\n", .{stem});
+        if (spec.import_files.len != 0) {
+            for (spec.import_files) |stem| {
+                try self.print("#include \"{s}.hpp\"\n", .{stem});
+            }
+        } else {
+            for (spec.imports) |import_name| {
+                const stem = try interface.includeStemForImport(self.alloc, import_name);
+                defer self.alloc.free(stem);
+                try self.print("#include \"{s}.hpp\"\n", .{stem});
+            }
         }
         // When emitting abstract DDS interfaces, pre-scan the spec to find which
         // interfaces appear as bases (so we can skip native_handle() on them —
@@ -5260,12 +5266,18 @@ const ConcreteImplGenerator = struct {
             "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include \"zzdds_c.h\"\n#include <atomic>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
             .{ self.opts.input_stem, self.opts.input_stem },
         );
-        for (spec.imports) |import_name| {
-            const stem = try interface.includeStemForImport(self.alloc, import_name);
-            defer self.alloc.free(stem);
-            try self.hdrPrint("#include \"{s}_impl.hpp\"\n", .{stem});
+        if (spec.import_files.len != 0) {
+            for (spec.import_files) |stem| {
+                try self.hdrPrint("#include \"{s}_impl.hpp\"\n", .{stem});
+            }
+        } else {
+            for (spec.imports) |import_name| {
+                const stem = try interface.includeStemForImport(self.alloc, import_name);
+                defer self.alloc.free(stem);
+                try self.hdrPrint("#include \"{s}_impl.hpp\"\n", .{stem});
+            }
         }
-        if (spec.imports.len != 0) try self.hdrWrite("\n");
+        if (spec.imports.len != 0 or spec.import_files.len != 0) try self.hdrWrite("\n");
 
         try interface.collectEntityBaseNames(self.alloc, spec.items, &self.entity_base_ifaces);
         try interface.collectEntityBaseNamesFromList(self.alloc, spec.imported_interfaces, &self.entity_base_ifaces);

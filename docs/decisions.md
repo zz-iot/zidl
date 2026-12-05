@@ -87,11 +87,13 @@ extension such as `zzdds::DataReader : DDS::DataReader` is then concrete without
 hand-written subclass). The other backends keep the reset: for them the fill would only grow
 providers' hand-written Zig vtable literals and member lists that nothing asks for.
 
-**Transitive imports are unsupported pipeline-wide.** `main.zig`'s `processFile` only scans
-the primary file's own top-level `import_dcl`s; `fillFromImportedAst` only fills directly
-imported units. A file that has its own imports fails semantic analysis the moment it is
-used as anyone's import. This is a pre-existing whole-pipeline property, not a local backend
-gap.
+**Quoted IDL imports are resolved recursively.** Each declaration is resolved relative
+to the importing file before searching the `-I` directories. The compiler tracks canonical
+paths to load shared dependencies once and diagnose cycles. Imported ASTs reach the IR
+builder in dependency order. C and C++ headers refer to the generated file stems, including
+when multiple files reopen the same IDL module. Java, Python, and Zig still use a
+single generated namespace per imported module, so separately generated files that
+reopen a module are supported together by the C and C++ generators.
 
 **PL_CDR (RTPS ParameterList) codegen is Zig-backend-only, by design.** `--zig-pl-cdr` is
 ignored by every other backend, and that is correct: RTPS wire-level SPDP/SEDP encode/decode

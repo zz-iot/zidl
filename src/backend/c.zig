@@ -254,10 +254,16 @@ const Generator = struct {
         if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructC(spec.items)) {
             try self.write("#include \"zzdds_c.h\"\n");
         }
-        for (spec.imports) |import_name| {
-            const stem = try interface.includeStemForImport(self.alloc, import_name);
-            defer self.alloc.free(stem);
-            try self.print("#include \"{s}.h\"\n", .{stem});
+        if (spec.import_files.len != 0) {
+            for (spec.import_files) |stem| {
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
+        } else {
+            for (spec.imports) |import_name| {
+                const stem = try interface.includeStemForImport(self.alloc, import_name);
+                defer self.alloc.free(stem);
+                try self.print("#include \"{s}.h\"\n", .{stem});
+            }
         }
         try self.write("\n");
         // Always emit extern "C" when generating interfaces: the DDS C API is
