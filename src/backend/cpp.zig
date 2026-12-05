@@ -8995,6 +8995,21 @@ fn cppBulkSequenceBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
     return if (base == .boolean) null else base;
 }
 
+test "cpp_backend: infer a header stem for a module-only import" {
+    const alloc = testing.allocator;
+    var spec: ir.Spec = .{
+        .arena = std.heap.ArenaAllocator.init(alloc),
+        .items = &.{},
+        .imports = &.{"SharedTypes"},
+    };
+    defer spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try generateHeader(alloc, &spec, .{ .input_stem = "consumer" }, &out);
+    try testing.expect(std.mem.indexOf(u8, out.items, "#include \"sharedtypes.hpp\"") != null);
+}
+
 fn testGen(source: []const u8, stem: []const u8) !std.ArrayList(u8) {
     return testGenOpts(source, stem, .{});
 }

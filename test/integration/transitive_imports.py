@@ -6,9 +6,12 @@ import tempfile
 from pathlib import Path
 
 
-def main(zidl, cdr_include, cc="", cxx=""):
+def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
     zidl = str(Path(zidl).resolve())
     cdr_include = str(Path(cdr_include).resolve())
+    if coverage_command:
+        *options, report_dir = coverage_command
+        coverage_command = (*options, str(Path(report_dir).resolve()))
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
 
@@ -18,9 +21,9 @@ def main(zidl, cdr_include, cc="", cxx=""):
             path.write_text(source, encoding="utf-8")
             return name
 
-        def generate(name, backend="cpp", out="gen"):
+        def generate(name, backend="cpp", out="gen", flags=()):
             return subprocess.run(
-                [zidl, "-b", backend, "-I", "shared", "-o", out, name],
+                [*coverage_command, zidl, "-b", backend, "-I", "shared", "-o", out, *flags, name],
                 cwd=root, capture_output=True, text=True,
             )
 
@@ -72,6 +75,34 @@ def main(zidl, cdr_include, cc="", cxx=""):
                     f"int read_value({type_name} *v) {{ return v->lhs.entry.value; }}\n",
                     text=True, check=True,
                 )
+
+        # Exercise the native includes emitted for concrete C++ and Python bindings.
+        api = write("api.idl", """
+            import "branch/left.idl";
+            module Api { interface Service { long result(); }; };
+        """)
+        succeeds(generate(api, "cpp", "impl", ("--generate-interfaces", "--cpp-generate-impl")))
+        succeeds(generate(api, "python", "python", ("--generate-interfaces",)))
+        assert '#include "foundation_impl.hpp"' in (root / "impl" / "api_impl.hpp").read_text()
+        assert any(
+            '#include "foundation.h"' in native.read_text()
+            for native in (root / "python").glob("*.c")
+        )
+
+        write(right, """
+            #if !ENABLE_RIGHT || RIGHT_MEMBER != 3
+            #error missing command-line definitions
+            #endif
+            import "../shared/foundation.idl";
+            module Types { module Nested {
+                struct Right { Leaf entry; long values[RIGHT_MEMBER]; };
+            }; };
+        """)
+        succeeds(generate(top, flags=("-DENABLE_RIGHT", "-DRIGHT_MEMBER=3")))
+        fails(generate(top, out="fail"), "missing command-line definitions")
+
+        write(right, "module ;")
+        fails(generate(top, out="fail"), "right.idl:1:8: error: expected identifier")
 
         # The right branch must resolve references using its own imports.
         write(right, """

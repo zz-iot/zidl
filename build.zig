@@ -146,16 +146,20 @@ const Generators = struct {
     root: []const u8,
     step: *std.Build.Step,
 
+    fn kcovCommand(self: Generators, dir: []const u8) [5][]const u8 {
+        return .{
+            "kcov",
+            self.b.fmt("--include-path={s}/src,{s}/packages", .{ self.root, self.root }),
+            self.b.fmt("--strip-path={s}", .{self.root}),
+            "--exclude-line=unreachable,@panic",
+            dir,
+        };
+    }
+
     fn run(self: Generators) *std.Build.Step.Run {
         const b = self.b;
         const r = if (self.kcov_dir) |dir| blk: {
-            const k = b.addSystemCommand(&.{
-                "kcov",
-                b.fmt("--include-path={s}/src,{s}/packages", .{ self.root, self.root }),
-                b.fmt("--strip-path={s}", .{self.root}),
-                "--exclude-line=unreachable,@panic",
-                dir,
-            });
+            const k = b.addSystemCommand(&self.kcovCommand(dir));
             k.addArtifactArg(self.exe);
             k.has_side_effects = true;
             break :blk k;
@@ -275,6 +279,11 @@ pub fn build(b: *std.Build) void {
         run_import_tests.addDirectoryArg(b.path("packages/zidl-cdr/include"));
         run_import_tests.addArg(b.findProgram(.{ .names = &.{ "cc", "clang", "gcc" } }) orelse "");
         run_import_tests.addArg(b.findProgram(.{ .names = &.{ "c++", "clang++", "g++" } }) orelse "");
+        if (gens.kcov_dir) |dir| {
+            run_import_tests.addArgs(&gens.kcovCommand(dir));
+            run_import_tests.has_side_effects = true;
+        }
+        gens.step.dependOn(&run_import_tests.step);
         import_tests.dependOn(&run_import_tests.step);
 
         const py_runtime_tests = b.step("test-python-runtime", "Test standalone Python CDR runtime");
