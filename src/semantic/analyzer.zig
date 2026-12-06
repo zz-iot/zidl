@@ -29,6 +29,7 @@ const const_eval = @import("const_eval.zig");
 
 const Scope = scope_mod.Scope;
 const ScopeKind = scope_mod.ScopeKind;
+const DiscriminantKind = scope_mod.DiscriminantKind;
 const Symbol = scope_mod.Symbol;
 const SymbolTag = scope_mod.SymbolTag;
 const ConstValue = scope_mod.ConstValue;
@@ -455,16 +456,16 @@ pub const Analyzer = struct {
         const d = &td.declarator;
         // Resolve at the declaration so aliases retain their meaning when
         // imported or used in a scope with a different name binding.
-        const valid_discriminant: ?bool = switch (d.type_spec) {
+        const discriminant: ?DiscriminantKind = switch (d.type_spec) {
             .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym|
-                isValidDiscriminantSymbol(sym)
+                discriminantKindForSymbol(sym)
             else
                 null,
             else => blk: {
                 try self.resolveTypeSpec(&d.type_spec);
                 break :blk switch (d.type_spec) {
-                    .base => |bt| isValidDiscriminantBase(bt),
-                    else => false,
+                    .base => |bt| discriminantKindForBase(bt),
+                    else => .invalid,
                 };
             },
         };
@@ -475,8 +476,8 @@ pub const Analyzer = struct {
             const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
             if (!already_declared) {
-                parent.symbols.getPtr(lower).?.typedef_discriminant_valid =
-                    if (decl.* == .array) false else valid_discriminant;
+                parent.symbols.getPtr(lower).?.typedef_discriminant =
+                    if (decl.* == .array) .invalid else discriminant;
             }
         }
     }
@@ -512,7 +513,7 @@ pub const Analyzer = struct {
             .def => |*def| {
                 const parent = self.currentScope();
                 const union_scope = try self.openScope(parent, .union_, .union_def, def.name, def.span);
-                try self.resolveSwitchTypeSpec(&def.switch_type, def.span);
+                const discriminant = try self.resolveSwitchTypeSpec(&def.switch_type, def.span);
                 try self.pushScope(union_scope);
                 defer self.popScope();
                 var labels: std.AutoHashMapUnmanaged(UnionLabelKey, void) = .empty;
@@ -522,7 +523,7 @@ pub const Analyzer = struct {
                     for (case.labels) |label| {
                         const key: UnionLabelKey = switch (label) {
                             .default => .{ .kind = .default, .value = 0 },
-                            .value => |expr| (try self.unionLabelKey(expr)) orelse continue,
+                            .value => |expr| (try self.unionLabelKey(expr, discriminant)) orelse continue,
                         };
                         if ((try labels.getOrPut(alloc, key)).found_existing) {
                             const span = switch (label) {
@@ -553,7 +554,7 @@ pub const Analyzer = struct {
         value: u64,
     };
 
-    fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr) !?UnionLabelKey {
+    fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr, discriminant: ?DiscriminantKind) !?UnionLabelKey {
         if (expr.* == .scoped_name) {
             const sym = (try self.resolveScopedName(&expr.scoped_name)) orelse return null;
             if (sym.tag == .enumerator) {
@@ -569,7 +570,17 @@ pub const Analyzer = struct {
             return null;
         };
         return switch (value) {
-            .integer => |v| .{ .kind = .integer, .value = @bitCast(v) },
+            // The evaluator returns integers for operations on boolean and
+            // character operands. Compare those results in the switch's domain.
+            .integer => |v| .{
+                .kind = switch (discriminant orelse .invalid) {
+                    .boolean => .boolean,
+                    .character => .character,
+                    .wide_character => .wide_character,
+                    else => .integer,
+                },
+                .value = @bitCast(v),
+            },
             .boolean => |v| .{ .kind = .boolean, .value = @intFromBool(v) },
             .character => |v| .{ .kind = .character, .value = v },
             .wide_character => |v| .{ .kind = .wide_character, .value = v },
@@ -577,10 +588,11 @@ pub const Analyzer = struct {
         };
     }
 
-    fn resolveSwitchTypeSpec(self: *Analyzer, st: *const ast.SwitchTypeSpec, span: ast.Span) !void {
+    fn resolveSwitchTypeSpec(self: *Analyzer, st: *const ast.SwitchTypeSpec, span: ast.Span) !?DiscriminantKind {
         switch (st.*) {
             .base => |bt| {
-                if (!isValidDiscriminantBase(bt)) {
+                const kind = discriminantKindForBase(bt);
+                if (kind == .invalid) {
                     try self.addDiag(
                         .invalid_discriminant_type,
                         span,
@@ -588,10 +600,12 @@ pub const Analyzer = struct {
                         .{@tagName(bt)},
                     );
                 }
+                return kind;
             },
             .scoped_name => |*sn| {
                 if (try self.resolveScopedName(sn)) |sym| {
-                    if (!(isValidDiscriminantSymbol(sym) orelse true)) {
+                    const kind = discriminantKindForSymbol(sym);
+                    if (kind == .invalid) {
                         try self.addDiag(
                             .invalid_discriminant_type,
                             sn.span,
@@ -599,7 +613,9 @@ pub const Analyzer = struct {
                             .{sn.parts[sn.parts.len - 1]},
                         );
                     }
+                    return kind;
                 }
+                return null;
             },
         }
     }
@@ -1221,18 +1237,16 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
 }
 
 /// Null means an earlier resolution error or a dependent template type.
-fn isValidDiscriminantSymbol(sym: Symbol) ?bool {
+fn discriminantKindForSymbol(sym: Symbol) ?DiscriminantKind {
     return switch (sym.tag) {
-        .enum_dcl => true,
-        .typedef_dcl => sym.typedef_discriminant_valid,
-        else => false,
+        .enum_dcl => .enumerator,
+        .typedef_dcl => sym.typedef_discriminant,
+        else => .invalid,
     };
 }
 
-/// Returns true when `bt` is a valid union discriminant base type (§7.4.8).
-/// Valid: all integer types, char, boolean, wchar (BB), octet (BB).
-/// Invalid: float, double, long_double, any, object, value_base.
-fn isValidDiscriminantBase(bt: ast.BaseTypeSpec) bool {
+/// Classify a union discriminant base type (§7.4.8).
+fn discriminantKindForBase(bt: ast.BaseTypeSpec) DiscriminantKind {
     return switch (bt) {
         .short,
         .long,
@@ -1248,12 +1262,12 @@ fn isValidDiscriminantBase(bt: ast.BaseTypeSpec) bool {
         .uint16,
         .uint32,
         .uint64,
-        .char,
-        .wchar,
-        .boolean,
         .octet,
-        => true,
-        else => false,
+        => .integer,
+        .char => .character,
+        .wchar => .wide_character,
+        .boolean => .boolean,
+        else => .invalid,
     };
 }
 
@@ -1805,5 +1819,23 @@ test "analyzer: duplicate union labels compare values and enumerator identity" {
     );
     defer a.deinit();
     try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.duplicate_union_label, d.kind);
+}
+
+test "analyzer: duplicate union labels normalize integer constant expressions to the switch kind" {
+    var a = try parseAndAnalyze(
+        \\typedef boolean Flag;
+        \\typedef Flag SwitchFlag;
+        \\const boolean Again = TRUE & TRUE;
+        \\const char Letter = 'a' | 0;
+        \\const wchar WideLetter = 97;
+        \\union U switch(SwitchFlag) { case TRUE: long first; case Again: long second; case FALSE: long third; };
+        \\union V switch(char) { case 'a': long first; case Letter: long second; };
+        \\union W switch(wchar) { case L'a': long first; case WideLetter: long second; };
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 3), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.duplicate_union_label, d.kind);
 }

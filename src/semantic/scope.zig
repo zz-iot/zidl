@@ -90,6 +90,8 @@ pub const ConstValue = union(enum) {
     wide_string: []const u32,
 };
 
+pub const DiscriminantKind = enum { integer, boolean, character, wide_character, enumerator, invalid };
+
 /// One entry in a scope's symbol table.
 pub const Symbol = struct {
     tag: SymbolTag,
@@ -102,9 +104,9 @@ pub const Symbol = struct {
     scope: ?*Scope,
     /// Evaluated constant value.  Set only for `.const_dcl` symbols.
     const_value: ?ConstValue,
-    /// Discriminant eligibility resolved in the typedef's declaring scope.
+    /// Discriminant kind resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
-    typedef_discriminant_valid: ?bool = null,
+    typedef_discriminant: ?DiscriminantKind = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an
     /// imported file rather than declared in the current source file.  Used by
     /// the IR builder to avoid re-emitting imported types.
