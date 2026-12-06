@@ -1989,6 +1989,9 @@ test "analyzer: default requires an otherwise unhandled discriminant value" {
         \\union PartialEnum switch(Colour) { case red: long warm; default: long otherwise; };
         \\union WithoutDefault switch(boolean) { case TRUE: long yes; case FALSE: long no; };
         \\union DefaultOnly switch(boolean) { default: long value; };
+        \\union PartialShort switch(short) { case 0: long first; default: long other; };
+        \\union PartialLong switch(long) { case 0: long first; default: long other; };
+        \\union PartialWide switch(long long) { case 0: long first; default: long other; };
     ,
         testing.allocator,
     );

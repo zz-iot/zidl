@@ -3,7 +3,7 @@ module PyFeat {
     const string TAG = "zidl";
     const string UTF8_TAG = "café-Ω";
 
-    enum Status { OK, WARN, ERR };
+    enum Status { OK, WARN, ERR, UNKNOWN };
     enum TriState { TRI_A, TRI_B, TRI_C };
     @bit_bound(8) enum SmallEnum { A, B };
     @bit_bound(16) bitmask Perm { READ, WRITE, EXEC };

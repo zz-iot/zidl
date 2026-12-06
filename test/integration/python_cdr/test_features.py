@@ -138,7 +138,7 @@ def main() -> int:
     # Default arm setter picks an unclaimed discriminant (never an explicitly claimed label).
     eu_def = PyFeat.EnumUnion()
     eu_def.fallback = 9.25
-    assert eu_def.discriminator not in (PyFeat.Status.OK, PyFeat.Status.WARN, PyFeat.Status.ERR)
+    assert eu_def.discriminator == PyFeat.Status.UNKNOWN
     assert eu_def.fallback == 9.25
     assert PyFeat.EnumUnion.from_cdr(eu_def.to_cdr()) == eu_def
 
