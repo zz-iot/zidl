@@ -266,6 +266,271 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const test_step = b.step("test", "Run unit tests + Zig integration tests");
+    if (b.findProgram(.{ .names = &.{"cargo"} })) |cargo| {
+        const rust_runtime_tests = b.step("test-rust-runtime", "Test standalone pure-Rust CDR runtime");
+        test_step.dependOn(rust_runtime_tests);
+        const rust_test_inputs = [_][]const u8{
+            "packages/zidl-cdr-rust/Cargo.toml",
+            "packages/zidl-cdr-rust/README.md",
+            "packages/zidl-cdr-rust/src/lib.rs",
+            "packages/zidl-cdr-rust/src/error.rs",
+            "packages/zidl-cdr-rust/src/constants.rs",
+            "packages/zidl-cdr-rust/src/md5.rs",
+            "packages/zidl-cdr-rust/src/fixed.rs",
+            "packages/zidl-cdr-rust/src/writer.rs",
+            "packages/zidl-cdr-rust/src/reader.rs",
+            "packages/zidl-cdr-rust/src/key_hash.rs",
+            "packages/zidl-cdr-rust/tests/wire_vectors.rs",
+        };
+
+        const run_rust_std = b.addSystemCommand(&.{ cargo, "test", "--offline", "--manifest-path" });
+        run_rust_std.addFileArg(b.path("packages/zidl-cdr-rust/Cargo.toml"));
+        run_rust_std.addArgs(&.{ "--target-dir", "build-tmp/rust-cdr-target" });
+        for (rust_test_inputs) |path| run_rust_std.addFileInput(b.path(path));
+        rust_runtime_tests.dependOn(&run_rust_std.step);
+
+        const run_rust_nostd = b.addSystemCommand(&.{ cargo, "test", "--offline", "--no-default-features", "--manifest-path" });
+        run_rust_nostd.addFileArg(b.path("packages/zidl-cdr-rust/Cargo.toml"));
+        run_rust_nostd.addArgs(&.{ "--target-dir", "build-tmp/rust-cdr-target" });
+        for (rust_test_inputs) |path| run_rust_nostd.addFileInput(b.path(path));
+        run_rust_nostd.step.dependOn(&run_rust_std.step);
+        rust_runtime_tests.dependOn(&run_rust_nostd.step);
+    }
+    if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+        const rust_exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
+        const rust_cdr_tests = b.step("test-rust-cdr", "Test zidl -b rust generated CDR, known-answer vectors, and split files");
+        test_step.dependOn(rust_cdr_tests);
+
+        // Compile pure-Rust zidl_cdr once as an rlib for generated-code integration tests.
+        const build_zidl_cdr_rlib = b.addSystemCommand(&.{
+            rustc,
+            "--edition=2021",
+            "--crate-type=rlib",
+            "--crate-name=zidl_cdr",
+            "--cfg",
+            "feature=\"std\"",
+        });
+        build_zidl_cdr_rlib.addFileArg(b.path("packages/zidl-cdr-rust/src/lib.rs"));
+        build_zidl_cdr_rlib.addArg("-o");
+        const zidl_cdr_rlib = build_zidl_cdr_rlib.addOutputFileArg("libzidl_cdr.rlib");
+        const rust_rt_srcs = [_][]const u8{
+            "packages/zidl-cdr-rust/src/error.rs",
+            "packages/zidl-cdr-rust/src/constants.rs",
+            "packages/zidl-cdr-rust/src/md5.rs",
+            "packages/zidl-cdr-rust/src/fixed.rs",
+            "packages/zidl-cdr-rust/src/writer.rs",
+            "packages/zidl-cdr-rust/src/reader.rs",
+            "packages/zidl-cdr-rust/src/key_hash.rs",
+        };
+        for (rust_rt_srcs) |p| build_zidl_cdr_rlib.addFileInput(b.path(p));
+
+        // 1. xcdr_known_answer vectors (XCDR1 & XCDR2 exact wire parity)
+        {
+            const gen_ka = gens.run();
+            gen_ka.addArgs(&.{ "-b", "rust", "-o" });
+            const gen_ka_dir = gen_ka.addOutputDirectoryArg("rust-xcdr-ka");
+            gen_ka.addFileArg(b.path("test/integration/xcdr_known_answer/ka.idl"));
+
+            const build_ka_lib = b.addSystemCommand(&.{
+                rustc,
+                "--edition=2021",
+                "--crate-type=rlib",
+                "--crate-name=ka",
+            });
+            build_ka_lib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            build_ka_lib.addFileArg(gen_ka_dir.path(b, "ka.rs"));
+            build_ka_lib.addArg("-o");
+            const ka_rlib = build_ka_lib.addOutputFileArg("libka.rlib");
+
+            const build_ka_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            build_ka_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            build_ka_bin.addPrefixedFileArg("--extern=ka=", ka_rlib);
+            build_ka_bin.addFileArg(b.path("test/integration/xcdr_known_answer/test_rust.rs"));
+            build_ka_bin.addArg("-o");
+            const ka_bin = build_ka_bin.addOutputFileArg(b.fmt("test_rust_ka{s}", .{rust_exe_suffix}));
+
+            const run_ka = std.Build.Step.Run.create(b, "run test_rust_ka");
+            run_ka.addFileArg(ka_bin);
+            run_ka.addFileArg(b.path("test/integration/xcdr_known_answer/vectors.txt"));
+            rust_cdr_tests.dependOn(&run_ka.step);
+        }
+
+        // 2. Full feature suite, --no-typesupport (zero zidl_cdr dep), and --split-files
+        {
+            const gen_feat = gens.run();
+            gen_feat.addArgs(&.{ "-b", "rust", "-o" });
+            const gen_feat_dir = gen_feat.addOutputDirectoryArg("rust-features");
+            gen_feat.addFileArg(b.path("test/integration/python_cdr/features.idl"));
+
+            const build_feat_lib = b.addSystemCommand(&.{
+                rustc,
+                "--edition=2021",
+                "--crate-type=rlib",
+                "--crate-name=features",
+            });
+            build_feat_lib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            build_feat_lib.addFileArg(gen_feat_dir.path(b, "features.rs"));
+            build_feat_lib.addArg("-o");
+            const feat_rlib = build_feat_lib.addOutputFileArg("libfeatures.rlib");
+
+            const build_feat_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            build_feat_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            build_feat_bin.addPrefixedFileArg("--extern=features=", feat_rlib);
+            build_feat_bin.addFileArg(b.path("test/integration/rust_cdr/test_features.rs"));
+            build_feat_bin.addArg("-o");
+            const feat_bin = build_feat_bin.addOutputFileArg(b.fmt("test_rust_features{s}", .{rust_exe_suffix}));
+
+            const run_feat = std.Build.Step.Run.create(b, "run test_rust_features");
+            run_feat.addFileArg(feat_bin);
+            rust_cdr_tests.dependOn(&run_feat.step);
+
+            // --no-typesupport compiles with zero zidl_cdr dependency
+            const gen_decl = gens.run();
+            gen_decl.addArgs(&.{ "-b", "rust", "--no-typesupport", "-o" });
+            const gen_decl_dir = gen_decl.addOutputDirectoryArg("rust-features-decl");
+            gen_decl.addFileArg(b.path("test/integration/python_cdr/features.idl"));
+
+            const build_decl_lib = b.addSystemCommand(&.{
+                rustc,
+                "--edition=2021",
+                "--crate-type=rlib",
+                "--crate-name=features_decl",
+            });
+            build_decl_lib.addFileArg(gen_decl_dir.path(b, "features.rs"));
+            build_decl_lib.addArg("-o");
+            _ = build_decl_lib.addOutputFileArg("libfeatures_decl.rlib");
+            rust_cdr_tests.dependOn(&build_decl_lib.step);
+
+            // --split-files compiles cleanly via generated mod.rs
+            const gen_split = gens.run();
+            gen_split.addArgs(&.{ "-b", "rust", "--split-files", "-o" });
+            const gen_split_dir = gen_split.addOutputDirectoryArg("rust-features-split");
+            gen_split.addFileArg(b.path("test/integration/python_cdr/features.idl"));
+
+            const build_split_lib = b.addSystemCommand(&.{
+                rustc,
+                "--edition=2021",
+                "--crate-type=rlib",
+                "--crate-name=features_split",
+            });
+            build_split_lib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            build_split_lib.addFileArg(gen_split_dir.path(b, "mod.rs"));
+            build_split_lib.addArg("-o");
+            _ = build_split_lib.addOutputFileArg("libfeatures_split.rlib");
+            rust_cdr_tests.dependOn(&build_split_lib.step);
+        }
+
+        // 3. --generate-interfaces compiled C-ABI entity, rich marshaling, and C-vs-Rust layout probes
+        // Guarded on non-Windows hosts because Zig's default Windows target uses the MinGW ABI
+        // while rustc on Windows defaults to MSVC, so static C archives are not ABI-compatible across the two.
+        const rust_iface_tests = b.step("test-rust-interfaces", "Test zidl -b rust --generate-interfaces against native C");
+        if (target.result.os.tag != .windows) {
+            test_step.dependOn(rust_iface_tests);
+            {
+                // Entity + handle retirement + foreign-thread callback + panic containment
+                const gen_ent_c = gens.run();
+                gen_ent_c.addArgs(&.{ "-b", "c", "--no-typesupport", "--generate-interfaces", "-o" });
+                const gen_ent_c_dir = gen_ent_c.addOutputDirectoryArg("rust-entity-c");
+                gen_ent_c.addFileArg(b.path("test/integration/java/entity.idl"));
+
+                const gen_ent_rs = gens.run();
+                gen_ent_rs.addArgs(&.{
+                    "-b",
+                    "rust",
+                    "--no-typesupport",
+                    "--generate-interfaces",
+                    "--handle-retire-hook",
+                    "entity_retire",
+                    "--handle-retire-query",
+                    "entity_is_retired",
+                    "--listener-failure-report",
+                    "entity_listener_failed",
+                    "-o",
+                });
+                const gen_ent_rs_dir = gen_ent_rs.addOutputDirectoryArg("rust-entity-rs");
+                gen_ent_rs.addFileArg(b.path("test/integration/java/entity.idl"));
+
+                const ent_native_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+                ent_native_mod.addCSourceFile(.{ .file = b.path("test/integration/rust/entity_native.c"), .flags = &.{ "-std=c11", "-fno-sanitize=undefined" } });
+                ent_native_mod.addIncludePath(gen_ent_c_dir);
+                const ent_native_lib = b.addLibrary(.{ .name = "rust_entity_native", .linkage = .static, .root_module = ent_native_mod });
+
+                const build_ent_rlib = b.addSystemCommand(&.{
+                    rustc,
+                    "--edition=2021",
+                    "--crate-type=rlib",
+                    "--crate-name=entity",
+                });
+                build_ent_rlib.addFileArg(gen_ent_rs_dir.path(b, "entity.rs"));
+                build_ent_rlib.addArg("-o");
+                const ent_rlib = build_ent_rlib.addOutputFileArg("libentity.rlib");
+
+                const build_ent_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+                build_ent_bin.addPrefixedFileArg("--extern=entity=", ent_rlib);
+                build_ent_bin.addArg("-C");
+                build_ent_bin.addPrefixedFileArg("link-arg=", ent_native_lib.getEmittedBin());
+                build_ent_bin.addFileArg(b.path("test/integration/rust/test_entity.rs"));
+                build_ent_bin.addArg("-o");
+                const ent_bin = build_ent_bin.addOutputFileArg("test_rust_entity");
+
+                const run_ent = std.Build.Step.Run.create(b, "run test_rust_entity");
+                run_ent.addFileArg(ent_bin);
+                rust_iface_tests.dependOn(&run_ent.step);
+            }
+            {
+                // Rich @standalone + struct/seq/wstring/array/optional/callback + C-vs-Rust layout probe
+                const gen_rich_c = gens.run();
+                gen_rich_c.addArgs(&.{ "-b", "c", "--no-typesupport", "--generate-interfaces", "-o" });
+                const gen_rich_c_dir = gen_rich_c.addOutputDirectoryArg("rust-rich-c");
+                gen_rich_c.addFileArg(b.path("test/integration/python/rich.idl"));
+
+                const gen_rich_rs = gens.run();
+                gen_rich_rs.addArgs(&.{
+                    "-b",
+                    "rust",
+                    "--no-typesupport",
+                    "--generate-interfaces",
+                    "-o",
+                });
+                const gen_rich_rs_dir = gen_rich_rs.addOutputDirectoryArg("rust-rich-rs");
+                gen_rich_rs.addFileArg(b.path("test/integration/python/rich.idl"));
+
+                const rich_native_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+                rich_native_mod.addCSourceFiles(.{
+                    .files = &.{
+                        "test/integration/python/rich_native.c",
+                        "test/integration/rust/rich_layout_probe.c",
+                    },
+                    .flags = &.{ "-std=c11", "-fno-sanitize=undefined" },
+                });
+                rich_native_mod.addIncludePath(gen_rich_c_dir);
+                rich_native_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+                const rich_native_lib = b.addLibrary(.{ .name = "rust_rich_native", .linkage = .static, .root_module = rich_native_mod });
+
+                const build_rich_rlib = b.addSystemCommand(&.{
+                    rustc,
+                    "--edition=2021",
+                    "--crate-type=rlib",
+                    "--crate-name=rich",
+                });
+                build_rich_rlib.addFileArg(gen_rich_rs_dir.path(b, "rich.rs"));
+                build_rich_rlib.addArg("-o");
+                const rich_rlib = build_rich_rlib.addOutputFileArg("librich.rlib");
+
+                const build_rich_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+                build_rich_bin.addPrefixedFileArg("--extern=rich=", rich_rlib);
+                build_rich_bin.addArg("-C");
+                build_rich_bin.addPrefixedFileArg("link-arg=", rich_native_lib.getEmittedBin());
+                build_rich_bin.addFileArg(b.path("test/integration/rust/test_rich.rs"));
+                build_rich_bin.addArg("-o");
+                const rich_bin = build_rich_bin.addOutputFileArg("test_rust_rich");
+
+                const run_rich = std.Build.Step.Run.create(b, "run test_rust_rich");
+                run_rich.addFileArg(rich_bin);
+                rust_iface_tests.dependOn(&run_rich.step);
+            }
+        }
+    }
     if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
         const py_runtime_tests = b.step("test-python-runtime", "Test standalone Python CDR runtime");
         test_step.dependOn(py_runtime_tests);

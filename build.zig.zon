@@ -41,6 +41,7 @@
         "packages/zidl-cdr",
         "packages/zidl-cdr-java",
         "packages/zidl-cdr-python",
+        "packages/zidl-cdr-rust",
         "packages/zidl-xtypes",
         "packages/zidl-typesupport",
         "test/integration/typesupport_library",

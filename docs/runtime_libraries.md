@@ -17,6 +17,7 @@ the original extraction boundary.
 | `packages/zidl-xtypes/` | Zig XTypes constants |
 | `packages/zidl-cdr-java/` | Standalone Java codec helpers and JAR build |
 | `packages/zidl-cdr-python/` | Standalone pure-Python CDR/XCDR runtime (`zidl_cdr`) and wheel build |
+| `packages/zidl-cdr-rust/` | Standalone pure-Rust CDR/XCDR runtime (`zidl-cdr` crate, in progress) |
 
 Generated C/C++ code uses the stable C ABI backed by the canonical native codec.
 The independent C reference is test-only; building the production archive from
@@ -28,8 +29,11 @@ old imports. Java retains generated schema traversal and now shares alignment
 and other codec helpers through `zidl-cdr-java`; see its
 [package guide](../packages/zidl-cdr-java/README.md). Python similarly generates
 schema traversal over the pure-Python `zidl-cdr-python` runtime (`zidl_cdr`); see its
-[package guide](../packages/zidl-cdr-python/README.md). Rust and C# runtime
-descriptions in older documents are proposals, not implemented backend guarantees.
+[package guide](../packages/zidl-cdr-python/README.md). Rust follows the same
+pattern with the pure-Rust `zidl-cdr` crate (`packages/zidl-cdr-rust/`; see its
+[package guide](../packages/zidl-cdr-rust/README.md) and [`design/rust-cdr-plan.md`](design/rust-cdr-plan.md)). C# runtime
+descriptions in older documents remain proposals, not implemented backend
+guarantees.
 
 ---
 

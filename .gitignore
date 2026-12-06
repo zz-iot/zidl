@@ -30,3 +30,7 @@ build-tmp/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Rust build artifacts
+packages/zidl-cdr-rust/target/
+packages/zidl-cdr-rust/Cargo.lock

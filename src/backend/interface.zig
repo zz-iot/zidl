@@ -79,6 +79,14 @@ pub const Options = struct {
     /// Python: map imported IDL module names to the Python package they were
     /// compiled into (`"<Module>=<package>"`, repeatable).
     python_import_packages: []const []const u8 = &.{},
+    /// Rust: outer module wrapper path (optional, e.g. `"dcps"`).
+    rust_module: []const u8 = "",
+    /// Rust: map imported IDL module names to the Rust module path they were
+    /// compiled into (`"<Module>=<rust::path>"`, repeatable).
+    rust_import_modules: []const []const u8 = &.{},
+    /// Rust: allocate temporary C values built by generated FFI glue through
+    /// `zidl_cdr_alloc` instead of `malloc` (matching `--zig-generate-c-api-cdr-allocator`).
+    rust_c_api_cdr_allocator: bool = false,
     /// Emit Zig fat-pointer vtable structs for IDL `interface` declarations.
     /// Without this flag, interfaces are emitted as comment placeholders.
     generate_interfaces: bool = false,

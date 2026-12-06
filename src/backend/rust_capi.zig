@@ -1,0 +1,2579 @@
+//! Pure-Rust C-ABI FFI and safe interface wrapper generator for
+//! `zidl -b rust --generate-interfaces`.
+//!
+//! Emits:
+//! - Safe Rust `@callback` listener traits (with `Send + Sync + 'static` and
+//!   default no-op methods)
+//! - Safe Rust entity handle wrappers + `<Iface>Handle` inheritance traits,
+//!   `@shared_c_abi_box` identity, `--handle-retire-hook` / `--handle-retire-query`
+//!   lock-safe handle retirement, `@standalone` constructors/destructors/finalizers,
+//!   and `@static` operations
+//! - Internal `__zidl_ffi` module containing `#[repr(C)]` struct/sequence/callback
+//!   mirrors matching `c.zig`'s exact C layout, recursive Rust<->C marshalers,
+//!   panic-safe (`catch_unwind`) listener trampolines with `--listener-failure-report`,
+//!   and `extern "C"` declarations linking directly to the C-ABI provider library.
+
+const std = @import("std");
+const ast = @import("../ast.zig");
+const ir = @import("../ir/root.zig");
+const interface = @import("interface.zig");
+const cdr_skip = @import("cdr_skip.zig");
+const rust = @import("rust.zig");
+
+pub fn isEntityRef(tr: ir.TypeRef) bool {
+    return switch (cdr_skip.resolveAlias(tr)) {
+        .named => |td| td == .interface and !ir.isCallbackInterface(td.interface),
+        else => false,
+    };
+}
+
+pub fn isCallbackRef(tr: ir.TypeRef) bool {
+    return switch (cdr_skip.resolveAlias(tr)) {
+        .named => |td| td == .interface and ir.isCallbackInterface(td.interface),
+        else => false,
+    };
+}
+
+fn isCPrimitive(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .base => true,
+        .string, .wstring => true,
+        .named => |td| switch (td) {
+            .typedef => |t| if (t.dimensions.len > 0) false else isCPrimitive(t.type_ref),
+            .enum_, .bitmask, .bitset => true,
+            .interface => |iface| !ir.isCallbackInterface(iface),
+            else => false,
+        },
+        else => false,
+    };
+}
+
+fn collectCallbackOps(
+    alloc: std.mem.Allocator,
+    iface: *const ir.Interface,
+    ops: *std.ArrayListUnmanaged(ir.Operation),
+) anyerror!void {
+    for (iface.bases) |base| {
+        if (base == .interface) try collectCallbackOps(alloc, base.interface, ops);
+    }
+    try ops.appendSlice(alloc, iface.operations);
+}
+
+const OwnedOp = struct {
+    owner: *const ir.Interface,
+    op: ir.Operation,
+};
+
+const OwnedAttr = struct {
+    owner: *const ir.Interface,
+    attr: ir.Attribute,
+};
+
+fn collectAllEntityOps(
+    alloc: std.mem.Allocator,
+    iface: *const ir.Interface,
+    ops: *std.ArrayListUnmanaged(OwnedOp),
+    seen: *std.StringHashMapUnmanaged(void),
+) anyerror!void {
+    for (iface.operations) |op| {
+        const gop = try seen.getOrPut(alloc, op.name);
+        if (!gop.found_existing) try ops.append(alloc, .{ .owner = iface, .op = op });
+    }
+    for (iface.bases) |base| {
+        if (base == .interface) try collectAllEntityOps(alloc, base.interface, ops, seen);
+    }
+}
+
+fn collectAllEntityAttrs(
+    alloc: std.mem.Allocator,
+    iface: *const ir.Interface,
+    attrs: *std.ArrayListUnmanaged(OwnedAttr),
+    seen: *std.StringHashMapUnmanaged(void),
+) anyerror!void {
+    for (iface.attributes) |attr| {
+        const gop = try seen.getOrPut(alloc, attr.name);
+        if (!gop.found_existing) try attrs.append(alloc, .{ .owner = iface, .attr = attr });
+    }
+    for (iface.bases) |base| {
+        if (base == .interface) try collectAllEntityAttrs(alloc, base.interface, attrs, seen);
+    }
+}
+
+/// Ancestor step along the base-interface chain for C-ABI `_as_<Base>` upcasting.
+const UpcastStep = struct {
+    from: *const ir.Interface,
+    to: *const ir.Interface,
+};
+
+const UpcastPath = struct {
+    target: *const ir.Interface,
+    steps: []UpcastStep,
+};
+
+fn collectUpcastPaths(
+    alloc: std.mem.Allocator,
+    iface: *const ir.Interface,
+    prefix: []const UpcastStep,
+    out: *std.ArrayListUnmanaged(UpcastPath),
+    seen: *std.StringHashMapUnmanaged(void),
+) anyerror!void {
+    for (iface.bases) |b| {
+        if (b != .interface) continue;
+        const base = b.interface;
+        const gop = try seen.getOrPut(alloc, base.qualified_name);
+        if (gop.found_existing) continue;
+
+        var steps = try alloc.alloc(UpcastStep, prefix.len + 1);
+        @memcpy(steps[0..prefix.len], prefix);
+        steps[prefix.len] = .{ .from = iface, .to = base };
+        try out.append(alloc, .{ .target = base, .steps = steps });
+        try collectUpcastPaths(alloc, base, steps, out, seen);
+    }
+}
+
+fn cName(alloc: std.mem.Allocator, opts: interface.Options, qname: []const u8) ![]u8 {
+    return interface.prefixedCNameFromQualified(alloc, qname, opts.type_prefix);
+}
+
+fn bitBoundBytes(bound: ?u16) u8 {
+    const b = bound orelse 32;
+    if (b <= 8) return 1;
+    if (b <= 16) return 2;
+    if (b <= 32) return 4;
+    return 8;
+}
+
+fn bitmaskCType(bound: ?u16) []const u8 {
+    return switch (bitBoundBytes(bound)) {
+        1 => "u8",
+        2 => "u16",
+        4 => "u32",
+        else => "u64",
+    };
+}
+
+fn rustBaseCType(b: ast.BaseTypeSpec) []const u8 {
+    return switch (b) {
+        .boolean => "bool",
+        .octet, .uint8 => "u8",
+        .int8 => "i8",
+        .char => "::core::ffi::c_char",
+        .short, .int16 => "i16",
+        .unsigned_short, .uint16, .wchar => "u16",
+        .long, .int32 => "i32",
+        .unsigned_long, .uint32 => "u32",
+        .long_long, .int64 => "i64",
+        .unsigned_long_long, .uint64 => "u64",
+        .float => "f32",
+        .double, .long_double => "f64",
+        .any, .object, .value_base => "*mut ::core::ffi::c_void",
+    };
+}
+
+fn paramRustName(alloc: std.mem.Allocator, name: []const u8, idx: usize) ![]u8 {
+    if (name.len == 0) return std.fmt.allocPrint(alloc, "_p{d}", .{idx});
+    return rust.escapeIdentPub(alloc, name);
+}
+
+// ── Public helpers called by rust.zig inside IDL module bodies ────────────────
+
+pub fn emitCallbackTrait(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    opts: interface.Options,
+    mod_depth: usize,
+    indent: usize,
+    iface: *const ir.Interface,
+) !void {
+    var w = Writer{ .alloc = alloc, .out = out, .opts = opts, .mod_depth = mod_depth, .depth = indent };
+    const name = try rust.prefixedNamePub(alloc, opts.type_prefix, iface.name);
+    defer alloc.free(name);
+
+    var ops = std.ArrayListUnmanaged(ir.Operation).empty;
+    defer ops.deinit(alloc);
+    try collectCallbackOps(alloc, iface, &ops);
+
+    try w.write("\n");
+    try w.printI("pub trait {s}: ::core::marker::Send + ::core::marker::Sync + 'static {{\n", .{name});
+    w.depth += 1;
+    for (ops.items) |op| {
+        const op_name = try rust.escapeIdentPub(alloc, op.name);
+        defer alloc.free(op_name);
+        try w.ind();
+        try w.print("fn {s}(&self", .{op_name});
+        for (op.params, 0..) |p, idx| {
+            const pname = try paramRustName(alloc, p.name, idx);
+            defer alloc.free(pname);
+            const pty = try w.callbackParamRustType(p.type_ref);
+            defer alloc.free(pty);
+            try w.print(", _{s}: {s}", .{ pname, pty });
+        }
+        try w.write(") {}\n");
+    }
+    w.depth -= 1;
+    try w.writeI("}\n");
+}
+
+pub fn emitEntityStruct(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    opts: interface.Options,
+    mod_depth: usize,
+    indent: usize,
+    iface: *const ir.Interface,
+) !void {
+    var w = Writer{ .alloc = alloc, .out = out, .opts = opts, .mod_depth = mod_depth, .depth = indent };
+    const name = try rust.prefixedNamePub(alloc, opts.type_prefix, iface.name);
+    defer alloc.free(name);
+    const cn = try cName(alloc, opts, iface.qualified_name);
+    defer alloc.free(cn);
+    const ffi = try w.ffiPrefix();
+    defer alloc.free(ffi);
+
+    // Handle trait for ergonomic subtype passing (`&gear` accepted where `&impl PartHandle` expected)
+    try w.write("\n");
+    try w.printI("pub trait {s}Handle {{\n", .{name});
+    w.depth += 1;
+    try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void;\n", .{cn});
+    w.depth -= 1;
+    try w.writeI("}\n\n");
+
+    // Wrapper struct
+    try w.writeI("#[derive(Clone, Debug)]\n");
+    try w.printI("pub struct {s} {{\n", .{name});
+    w.depth += 1;
+    try w.printI("handle: {s}::EntityHandle,\n", .{ffi});
+    w.depth -= 1;
+    try w.writeI("}\n\n");
+
+    // PartialEq / Eq by live native pointer identity
+    try w.printI("impl ::core::cmp::PartialEq for {s} {{\n", .{name});
+    w.depth += 1;
+    try w.writeI("fn eq(&self, other: &Self) -> bool {\n");
+    w.depth += 1;
+    try w.writeI("!self.is_retired() && !other.is_retired() && self.raw_handle() == other.raw_handle()\n");
+    w.depth -= 1;
+    try w.writeI("}\n");
+    w.depth -= 1;
+    try w.writeI("}\n");
+    try w.printI("impl ::core::cmp::Eq for {s} {{}}\n\n", .{name});
+
+    // Own handle trait impl
+    try w.printI("impl {s}Handle for {s} {{\n", .{ name, name });
+    w.depth += 1;
+    try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{ self.raw_handle() }}\n", .{cn});
+    w.depth -= 1;
+    try w.writeI("}\n");
+
+    // Upcast paths to all ancestor bases
+    var upcasts = std.ArrayListUnmanaged(UpcastPath).empty;
+    defer {
+        for (upcasts.items) |u| alloc.free(u.steps);
+        upcasts.deinit(alloc);
+    }
+    var seen_bases = std.StringHashMapUnmanaged(void).empty;
+    defer seen_bases.deinit(alloc);
+    try collectUpcastPaths(alloc, iface, &.{}, &upcasts, &seen_bases);
+
+    for (upcasts.items) |up| {
+        const base_rust = try w.qualifiedRustPath(up.target.qualified_name);
+        defer alloc.free(base_rust);
+        const base_cn = try cName(alloc, opts, up.target.qualified_name);
+        defer alloc.free(base_cn);
+
+        try w.printI("impl {s}Handle for {s} {{\n", .{ base_rust, name });
+        w.depth += 1;
+        try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{\n", .{base_cn});
+        w.depth += 1;
+        try w.writeI("let mut _h = self.raw_handle();\n");
+        try w.writeI("if _h.is_null() { return ::core::ptr::null_mut(); }\n");
+        for (up.steps) |step| {
+            const from_cn = try cName(alloc, opts, step.from.qualified_name);
+            defer alloc.free(from_cn);
+            const to_cn = try cName(alloc, opts, step.to.qualified_name);
+            defer alloc.free(to_cn);
+            try w.printI("_h = unsafe {{ {s}::{s}_as_{s}(_h) }};\n", .{ ffi, from_cn, to_cn });
+            try w.writeI("if _h.is_null() { return ::core::ptr::null_mut(); }\n");
+        }
+        try w.writeI("_h\n");
+        w.depth -= 1;
+        try w.writeI("}\n");
+        w.depth -= 1;
+        try w.writeI("}\n");
+    }
+
+    // Main impl block
+    try w.write("\n");
+    try w.printI("impl {s} {{\n", .{name});
+    w.depth += 1;
+
+    try w.printI("pub fn nil() -> Self {{ Self {{ handle: {s}::EntityHandle::nil() }} }}\n", .{ffi});
+    try w.writeI("pub fn is_nil(&self) -> bool { self.raw_handle().is_null() }\n");
+    try w.writeI("pub fn is_retired(&self) -> bool { self.handle.is_retired() }\n");
+    try w.writeI("pub fn raw_handle(&self) -> *mut ::core::ffi::c_void { self.handle.raw() }\n");
+    try w.writeI("pub fn retire(&self) { self.handle.retire(); }\n");
+    try w.printI("pub fn from_raw_handle(raw: *mut ::core::ffi::c_void) -> ::core::option::Option<Self> {{\n", .{});
+    w.depth += 1;
+    try w.printI("{s}::box_handle(raw).map(|handle| Self {{ handle }})\n", .{ffi});
+    w.depth -= 1;
+    try w.writeI("}\n");
+
+    // Explicit upcast methods for each ancestor base
+    for (upcasts.items) |up| {
+        const base_rust = try w.qualifiedRustPath(up.target.qualified_name);
+        defer alloc.free(base_rust);
+        const base_cn = try cName(alloc, opts, up.target.qualified_name);
+        defer alloc.free(base_cn);
+        const base_leaf = try rust.escapeIdentPub(alloc, up.target.name);
+        defer alloc.free(base_leaf);
+        try w.printI("pub fn as_{s}(&self) -> ::core::option::Option<{s}> {{\n", .{ up.target.name, base_rust });
+        w.depth += 1;
+        try w.printI("let _raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ base_rust, base_cn });
+        try w.printI("{s}::from_raw_handle(_raw)\n", .{base_rust});
+        w.depth -= 1;
+        try w.writeI("}\n");
+    }
+
+    // @constructor operations
+    for (iface.constructors) |*op| {
+        try w.emitEntityMethod(iface, iface, op, true, true);
+    }
+    // @static operations
+    for (iface.statics) |*op| {
+        try w.emitEntityMethod(iface, iface, op, true, false);
+    }
+
+    // Own + inherited instance operations
+    var all_ops = std.ArrayListUnmanaged(OwnedOp).empty;
+    defer all_ops.deinit(alloc);
+    var seen_ops = std.StringHashMapUnmanaged(void).empty;
+    defer seen_ops.deinit(alloc);
+    try collectAllEntityOps(alloc, iface, &all_ops, &seen_ops);
+    for (all_ops.items) |*entry| {
+        try w.emitEntityMethod(iface, entry.owner, &entry.op, false, false);
+    }
+
+    // Own + inherited attributes
+    var all_attrs = std.ArrayListUnmanaged(OwnedAttr).empty;
+    defer all_attrs.deinit(alloc);
+    var seen_attrs = std.StringHashMapUnmanaged(void).empty;
+    defer seen_attrs.deinit(alloc);
+    try collectAllEntityAttrs(alloc, iface, &all_attrs, &seen_attrs);
+    for (all_attrs.items) |entry| {
+        try w.emitEntityAttr(iface, entry.owner, entry.attr);
+    }
+
+    w.depth -= 1;
+    try w.writeI("}\n");
+}
+
+// ── File-level __zidl_ffi module emitter ──────────────────────────────────────
+
+pub fn emitFfiModule(
+    alloc: std.mem.Allocator,
+    spec: *const ir.Spec,
+    opts: interface.Options,
+    out: *std.ArrayList(u8),
+) !void {
+    try opts.validateHandleRetirement();
+    var gen = FfiGen{
+        .alloc = alloc,
+        .spec = spec,
+        .opts = opts,
+        .out = out,
+    };
+    defer gen.deinit();
+    try gen.emit();
+}
+
+const FfiGen = struct {
+    alloc: std.mem.Allocator,
+    spec: *const ir.Spec,
+    opts: interface.Options,
+    out: *std.ArrayList(u8),
+    structs: std.ArrayListUnmanaged(*const ir.Struct) = .empty,
+    interfaces: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
+    callbacks: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
+    seen_structs: std.StringHashMapUnmanaged(void) = .empty,
+    seen_callbacks: std.StringHashMapUnmanaged(void) = .empty,
+    seen_externs: std.StringHashMapUnmanaged(void) = .empty,
+    loop_id: usize = 0,
+
+    fn deinit(self: *FfiGen) void {
+        self.structs.deinit(self.alloc);
+        self.interfaces.deinit(self.alloc);
+        self.callbacks.deinit(self.alloc);
+        self.seen_structs.deinit(self.alloc);
+        self.seen_callbacks.deinit(self.alloc);
+        var it = self.seen_externs.keyIterator();
+        while (it.next()) |k| self.alloc.free(k.*);
+        self.seen_externs.deinit(self.alloc);
+    }
+
+    fn nextId(self: *FfiGen) usize {
+        const id = self.loop_id;
+        self.loop_id += 1;
+        return id;
+    }
+
+    fn write(self: *FfiGen, s: []const u8) !void {
+        try self.out.appendSlice(self.alloc, s);
+    }
+
+    fn print(self: *FfiGen, comptime fmt: []const u8, args: anytype) !void {
+        const s = try std.fmt.allocPrint(self.alloc, fmt, args);
+        defer self.alloc.free(s);
+        try self.out.appendSlice(self.alloc, s);
+    }
+
+    fn collectAll(self: *FfiGen, items: []const ir.ModuleItem, imported: bool) anyerror!void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.collectAll(m.items, imported or m.is_imported),
+            .type_decl => |td| switch (td) {
+                .struct_ => |s| try self.addStruct(s),
+                .interface => |iface| {
+                    if (ir.isCallbackInterface(iface)) {
+                        try self.addCallback(iface);
+                    } else if (!imported) {
+                        try self.interfaces.append(self.alloc, iface);
+                        try self.collectInterfaceDeps(iface);
+                    }
+                },
+                else => {},
+            },
+            .const_ => {},
+        };
+    }
+
+    fn collectInterfaceDeps(self: *FfiGen, iface: *const ir.Interface) anyerror!void {
+        for (iface.constructors) |op| try self.collectOpDeps(op);
+        for (iface.statics) |op| try self.collectOpDeps(op);
+        for (iface.operations) |op| try self.collectOpDeps(op);
+        for (iface.attributes) |attr| try self.collectTypeRefDeps(attr.type_ref);
+        for (iface.bases) |b| {
+            if (b == .interface) try self.collectInterfaceDeps(b.interface);
+        }
+    }
+
+    fn collectOpDeps(self: *FfiGen, op: ir.Operation) anyerror!void {
+        if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
+        for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
+    }
+
+    fn addCallback(self: *FfiGen, cb: *const ir.Interface) anyerror!void {
+        const gop = try self.seen_callbacks.getOrPut(self.alloc, cb.qualified_name);
+        if (gop.found_existing) return;
+        for (cb.bases) |b| {
+            if (b == .interface) try self.addCallback(b.interface);
+        }
+        for (cb.operations) |op| try self.collectOpDeps(op);
+        try self.callbacks.append(self.alloc, cb);
+    }
+
+    fn addStruct(self: *FfiGen, s: *const ir.Struct) anyerror!void {
+        const gop = try self.seen_structs.getOrPut(self.alloc, s.qualified_name);
+        if (gop.found_existing) return;
+        if (s.base) |b| {
+            if (b == .struct_) try self.addStruct(b.struct_);
+        }
+        for (s.members) |m| try self.collectTypeRefDeps(m.type_ref);
+        try self.structs.append(self.alloc, s);
+    }
+
+    fn collectTypeRefDeps(self: *FfiGen, tr: ir.TypeRef) anyerror!void {
+        switch (tr) {
+            .sequence => |seq| try self.collectTypeRefDeps(seq.element.*),
+            .map => |mp| {
+                try self.collectTypeRefDeps(mp.key.*);
+                try self.collectTypeRefDeps(mp.value.*);
+            },
+            .named => |td| switch (td) {
+                .struct_ => |s| try self.addStruct(s),
+                .typedef => |t| try self.collectTypeRefDeps(t.type_ref),
+                .interface => |iface| if (ir.isCallbackInterface(iface)) try self.addCallback(iface),
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn rustPathFromFfi(self: *const FfiGen, qname: []const u8) ![]u8 {
+        var w = Writer{
+            .alloc = self.alloc,
+            .out = self.out,
+            .opts = self.opts,
+            .mod_depth = 1, // __zidl_ffi is depth 1 beneath generated file root
+            .depth = 0,
+        };
+        return w.qualifiedRustPath(qname);
+    }
+
+    fn importedFfiPath(self: *const FfiGen, qname: []const u8) !?[]u8 {
+        const sep = std.mem.indexOf(u8, qname, "::") orelse return null;
+        const root_mod = qname[0..sep];
+        for (self.opts.rust_import_modules) |entry| {
+            const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+            if (std.mem.eql(u8, entry[0..eq], root_mod)) {
+                const ov = entry[eq + 1 ..];
+                if (ov.len > 0) {
+                    return try std.fmt.allocPrint(self.alloc, "{s}::__zidl_ffi", .{ov});
+                }
+            }
+        }
+        return null;
+    }
+
+    fn cTypeForTypeRef(self: *const FfiGen, tr: ir.TypeRef, dims: []const u64) anyerror![]u8 {
+        var inner = try self.cTypeNoDims(tr);
+        errdefer self.alloc.free(inner);
+        var idx = dims.len;
+        while (idx > 0) {
+            idx -= 1;
+            const wrapped = try std.fmt.allocPrint(self.alloc, "[{s}; {d}]", .{ inner, dims[idx] });
+            self.alloc.free(inner);
+            inner = wrapped;
+        }
+        return inner;
+    }
+
+    fn cTypeNoDims(self: *const FfiGen, tr: ir.TypeRef) anyerror![]u8 {
+        return switch (tr) {
+            .base => |b| self.alloc.dupe(u8, rustBaseCType(b)),
+            .string => |bound| if (bound) |n|
+                std.fmt.allocPrint(self.alloc, "[::core::ffi::c_char; {d}]", .{n + 1})
+            else
+                self.alloc.dupe(u8, "*mut ::core::ffi::c_char"),
+            .wstring => |bound| if (bound) |n|
+                std.fmt.allocPrint(self.alloc, "[u16; {d}]", .{n + 1})
+            else
+                self.alloc.dupe(u8, "*mut u16"),
+            .fixed_pt => self.alloc.dupe(u8, "f64"),
+            .sequence => |seq| blk: {
+                const elem = try self.cTypeForTypeRef(seq.element.*, &.{});
+                defer self.alloc.free(elem);
+                break :blk std.fmt.allocPrint(self.alloc, "CSeq<{s}>", .{elem});
+            },
+            .map => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+            .named => |td| switch (td) {
+                .typedef => |t| self.cTypeForTypeRef(t.type_ref, t.dimensions),
+                .enum_ => self.alloc.dupe(u8, "i32"),
+                .bitmask => |bm| self.alloc.dupe(u8, bitmaskCType(bm.annotations.bit_bound)),
+                .bitset => self.alloc.dupe(u8, "u64"),
+                .struct_ => |s| blk: {
+                    const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(cn);
+                    break :blk std.fmt.allocPrint(self.alloc, "C_{s}", .{cn});
+                },
+                .interface => |iface| if (ir.isCallbackInterface(iface)) blk: {
+                    const cn = try cName(self.alloc, self.opts, iface.qualified_name);
+                    defer self.alloc.free(cn);
+                    break :blk std.fmt.allocPrint(self.alloc, "C_{s}", .{cn});
+                } else self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+                else => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+            },
+        };
+    }
+
+    fn cParamType(self: *const FfiGen, p: ir.Parameter) ![]u8 {
+        const resolved = cdr_skip.resolveAlias(p.type_ref);
+        return switch (p.mode) {
+            .in_ => switch (resolved) {
+                .string => self.alloc.dupe(u8, "*const ::core::ffi::c_char"),
+                .wstring => self.alloc.dupe(u8, "*const u16"),
+                else => blk: {
+                    const base = try self.cTypeForTypeRef(p.type_ref, &.{});
+                    defer self.alloc.free(base);
+                    if (isCPrimitive(p.type_ref)) {
+                        break :blk self.alloc.dupe(u8, base);
+                    }
+                    break :blk std.fmt.allocPrint(self.alloc, "*const {s}", .{base});
+                },
+            },
+            .out, .inout => blk: {
+                const base = try self.cTypeForTypeRef(p.type_ref, &.{});
+                defer self.alloc.free(base);
+                break :blk std.fmt.allocPrint(self.alloc, "*mut {s}", .{base});
+            },
+        };
+    }
+
+    fn cReturnType(self: *const FfiGen, rt: ?ir.TypeRef) ![]u8 {
+        const tr = rt orelse return self.alloc.dupe(u8, "()");
+        const resolved = cdr_skip.resolveAlias(tr);
+        return switch (resolved) {
+            .string => self.alloc.dupe(u8, "*const ::core::ffi::c_char"),
+            .wstring => self.alloc.dupe(u8, "*const u16"),
+            else => self.cTypeForTypeRef(tr, &.{}),
+        };
+    }
+
+    fn emit(self: *FfiGen) !void {
+        try self.collectAll(self.spec.items, false);
+
+        try self.write(
+            \\
+            \\#[doc(hidden)]
+            \\pub mod __zidl_ffi {
+            \\    use ::core::ffi::{c_char, c_int, c_void};
+            \\    use ::core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            \\    use ::std::collections::HashMap;
+            \\    use ::std::sync::{Arc, Mutex, Once, OnceLock, Weak};
+            \\
+            \\    struct ListenerReg<T: ?Sized> {
+            \\        refcount: AtomicUsize,
+            \\        listener: Arc<T>,
+            \\    }
+            \\
+            \\    #[repr(C)]
+            \\    #[derive(Copy, Clone, Debug)]
+            \\    pub struct CSeq<T> {
+            \\        pub _maximum: u32,
+            \\        pub _length: u32,
+            \\        pub _buffer: *mut T,
+            \\        pub _release: bool,
+            \\    }
+            \\
+            \\    impl<T> CSeq<T> {
+            \\        pub const fn empty() -> Self {
+            \\            Self { _maximum: 0, _length: 0, _buffer: ::core::ptr::null_mut(), _release: false }
+            \\        }
+            \\    }
+            \\
+        );
+
+        // C allocator bridge (either zidl_cdr_alloc/free or libc malloc/free)
+        if (self.opts.rust_c_api_cdr_allocator) {
+            try self.write(
+                \\    extern "C" {
+                \\        fn zidl_cdr_alloc(size: usize) -> *mut c_void;
+                \\        fn zidl_cdr_free(ptr: *mut c_void, size: usize);
+                \\        fn zidl_cdr_free_str(s: *mut c_char);
+                \\        fn zidl_cdr_free_wstr(s: *mut u16);
+                \\    }
+                \\    pub unsafe fn c_alloc(size: usize) -> *mut c_void {
+                \\        if size == 0 { return ::core::ptr::null_mut(); }
+                \\        zidl_cdr_alloc(size)
+                \\    }
+                \\    pub unsafe fn c_free(ptr: *mut c_void, size: usize) {
+                \\        if !ptr.is_null() { zidl_cdr_free(ptr, size); }
+                \\    }
+                \\    pub unsafe fn c_free_str(s: *mut c_char) {
+                \\        if !s.is_null() { zidl_cdr_free_str(s); }
+                \\    }
+                \\    pub unsafe fn c_free_wstr(s: *mut u16) {
+                \\        if !s.is_null() { zidl_cdr_free_wstr(s); }
+                \\    }
+                \\
+            );
+        } else {
+            try self.write(
+                \\    extern "C" {
+                \\        fn malloc(size: usize) -> *mut c_void;
+                \\        fn free(ptr: *mut c_void);
+                \\    }
+                \\    pub unsafe fn c_alloc(size: usize) -> *mut c_void {
+                \\        if size == 0 { return ::core::ptr::null_mut(); }
+                \\        malloc(size)
+                \\    }
+                \\    pub unsafe fn c_free(ptr: *mut c_void, _size: usize) {
+                \\        if !ptr.is_null() { free(ptr); }
+                \\    }
+                \\    pub unsafe fn c_free_str(s: *mut c_char) {
+                \\        if !s.is_null() { free(s as *mut c_void); }
+                \\    }
+                \\    pub unsafe fn c_free_wstr(s: *mut u16) {
+                \\        if !s.is_null() { free(s as *mut c_void); }
+                \\    }
+                \\
+            );
+        }
+
+        // String & wstring marshaling helpers
+        try self.write(
+            \\    pub unsafe fn string_to_c(s: &str) -> *mut c_char {
+            \\        let bytes = s.as_bytes();
+            \\        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            \\        let ptr = c_alloc(len + 1) as *mut u8;
+            \\        if ptr.is_null() { return ::core::ptr::null_mut(); }
+            \\        if len > 0 { ::core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len); }
+            \\        *ptr.add(len) = 0;
+            \\        ptr as *mut c_char
+            \\    }
+            \\
+            \\    pub unsafe fn c_to_string(p: *const c_char) -> ::std::string::String {
+            \\        if p.is_null() { return ::std::string::String::new(); }
+            \\        ::std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+            \\    }
+            \\
+            \\    pub unsafe fn copy_bounded_str_to_c<const N: usize>(s: &str) -> [c_char; N] {
+            \\        let mut out = [0 as c_char; N];
+            \\        if N == 0 { return out; }
+            \\        let bytes = s.as_bytes();
+            \\        let max = N - 1;
+            \\        let n = bytes.len().min(max);
+            \\        for i in 0..n {
+            \\            if bytes[i] == 0 { break; }
+            \\            out[i] = bytes[i] as c_char;
+            \\        }
+            \\        out
+            \\    }
+            \\
+            \\    pub unsafe fn bounded_str_from_c<const N: usize>(buf: &[c_char; N]) -> ::std::string::String {
+            \\        let mut bytes = ::std::vec::Vec::new();
+            \\        for &c in buf {
+            \\            if c == 0 { break; }
+            \\            bytes.push(c as u8);
+            \\        }
+            \\        ::std::string::String::from_utf8_lossy(&bytes).into_owned()
+            \\    }
+            \\
+            \\    pub unsafe fn wstring_to_c(s: &str) -> *mut u16 {
+            \\        let units: ::std::vec::Vec<u16> = s.encode_utf16().take_while(|&u| u != 0).collect();
+            \\        let ptr = c_alloc((units.len() + 1) * 2) as *mut u16;
+            \\        if ptr.is_null() { return ::core::ptr::null_mut(); }
+            \\        if !units.is_empty() {
+            \\            ::core::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+            \\        }
+            \\        *ptr.add(units.len()) = 0;
+            \\        ptr
+            \\    }
+            \\
+            \\    pub unsafe fn c_to_wstring(p: *const u16) -> ::std::string::String {
+            \\        if p.is_null() { return ::std::string::String::new(); }
+            \\        let mut len = 0usize;
+            \\        while *p.add(len) != 0 { len += 1; }
+            \\        let slice = ::core::slice::from_raw_parts(p, len);
+            \\        ::std::string::String::from_utf16_lossy(slice)
+            \\    }
+            \\
+            \\    pub unsafe fn copy_bounded_wstr_to_c<const N: usize>(s: &str) -> [u16; N] {
+            \\        let mut out = [0u16; N];
+            \\        if N == 0 { return out; }
+            \\        for (i, u) in s.encode_utf16().take(N - 1).enumerate() {
+            \\            if u == 0 { break; }
+            \\            out[i] = u;
+            \\        }
+            \\        out
+            \\    }
+            \\
+            \\    pub unsafe fn bounded_wstr_from_c<const N: usize>(buf: &[u16; N]) -> ::std::string::String {
+            \\        let len = buf.iter().position(|&u| u == 0).unwrap_or(N);
+            \\        ::std::string::String::from_utf16_lossy(&buf[..len])
+            \\    }
+            \\
+        );
+
+        // Handle lifetime & retirement runtime
+        if (self.opts.handle_retire_hook.len > 0) {
+            try self.print(
+                \\    extern "C" {{
+                \\        fn {s}_observe(cb: extern "C" fn(*mut c_void, *mut c_void), ctx: *mut c_void) -> c_int;
+                \\    }}
+                \\
+            , .{self.opts.handle_retire_hook});
+        }
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\    extern "C" {{
+                \\        fn {s}(handle: *mut c_void) -> c_int;
+                \\    }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        if (self.opts.listener_failure_report.len > 0) {
+            try self.print(
+                \\    extern "C" {{
+                \\        fn {s}(reason: c_int) -> bool;
+                \\    }}
+                \\    pub fn report_listener_failure(reason: c_int) {{
+                \\        unsafe {{ let _ = {s}(reason); }}
+                \\    }}
+                \\
+            , .{ self.opts.listener_failure_report, self.opts.listener_failure_report });
+        } else {
+            try self.write(
+                \\    pub fn report_listener_failure(_reason: c_int) {}
+                \\
+            );
+        }
+
+        try self.write(
+            \\    #[derive(Debug)]
+            \\    struct HandleInner {
+            \\        raw: usize,
+            \\        retired: AtomicBool,
+            \\    }
+            \\
+            \\    #[derive(Clone, Debug)]
+            \\    pub struct EntityHandle {
+            \\        inner: Option<Arc<HandleInner>>,
+            \\    }
+            \\
+            \\    fn retire_table() -> &'static Mutex<HashMap<usize, ::std::vec::Vec<Weak<HandleInner>>>> {
+            \\        static TABLE: OnceLock<Mutex<HashMap<usize, ::std::vec::Vec<Weak<HandleInner>>>>> = OnceLock::new();
+            \\        TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+            \\    }
+            \\
+            \\    extern "C" fn on_handle_retired(_ctx: *mut c_void, handle: *mut c_void) {
+            \\        let key = handle as usize;
+            \\        if key == 0 { return; }
+            \\        if let Ok(mut map) = retire_table().lock() {
+            \\            if let Some(entries) = map.remove(&key) {
+            \\                for w in entries {
+            \\                    if let Some(arc) = w.upgrade() {
+            \\                        arc.retired.store(true, Ordering::Release);
+            \\                    }
+            \\                }
+            \\            }
+            \\        }
+            \\    }
+            \\
+            \\    fn ensure_retire_observer() {
+            \\        static INIT: Once = Once::new();
+            \\        INIT.call_once(|| {
+            \\
+        );
+        if (self.opts.handle_retire_hook.len > 0) {
+            try self.print(
+                \\            unsafe {{ let _ = {s}_observe(on_handle_retired, ::core::ptr::null_mut()); }}
+                \\
+            , .{self.opts.handle_retire_hook});
+        }
+        try self.write(
+            \\        });
+            \\    }
+            \\
+            \\    pub fn box_handle(raw: *mut c_void) -> Option<EntityHandle> {
+            \\        if raw.is_null() { return None; }
+            \\        ensure_retire_observer();
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\        if unsafe {{ {s}(raw) }} != 0 {{ return None; }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\        let key = raw as usize;
+            \\        let inner = Arc::new(HandleInner {
+            \\            raw: key,
+            \\            retired: AtomicBool::new(false),
+            \\        });
+            \\        if let Ok(mut map) = retire_table().lock() {
+            \\            let slot = map.entry(key).or_default();
+            \\            slot.retain(|w| w.strong_count() > 0);
+            \\            slot.push(Arc::downgrade(&inner));
+            \\        }
+            \\        Some(EntityHandle { inner: Some(inner) })
+            \\    }
+            \\
+            \\    impl EntityHandle {
+            \\        pub const fn nil() -> Self { Self { inner: None } }
+            \\        pub fn is_retired(&self) -> bool {
+            \\            match &self.inner {
+            \\                None => false,
+            \\                Some(arc) => {
+            \\                    if arc.retired.load(Ordering::Acquire) { return true; }
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\                    if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
+                \\                        arc.retired.store(true, Ordering::Release);
+                \\                        return true;
+                \\                    }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\                    false
+            \\                }
+            \\            }
+            \\        }
+            \\        pub fn raw(&self) -> *mut c_void {
+            \\            if self.is_retired() { return ::core::ptr::null_mut(); }
+            \\            match &self.inner {
+            \\                None => ::core::ptr::null_mut(),
+            \\                Some(arc) => arc.raw as *mut c_void,
+            \\            }
+            \\        }
+            \\        pub fn retire(&self) {
+            \\            if let Some(arc) = &self.inner {
+            \\                if !arc.retired.swap(true, Ordering::AcqRel) {
+            \\                    on_handle_retired(::core::ptr::null_mut(), arc.raw as *mut c_void);
+            \\                }
+            \\            }
+            \\        }
+            \\    }
+            \\
+        );
+
+        // Emit #[repr(C)] struct mirrors and marshalers (re-exporting imported ones from their defining __zidl_ffi)
+        for (self.structs.items) |s| {
+            if (try self.importedFfiPath(s.qualified_name)) |imp_ffi| {
+                defer self.alloc.free(imp_ffi);
+                const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                defer self.alloc.free(cn);
+                try self.print(
+                    "    pub use {s}::{{C_{s}, to_c_{s}, from_c_{s}, free_c_{s}}};\n",
+                    .{ imp_ffi, cn, cn, cn, cn },
+                );
+            } else {
+                try self.emitCStruct(s);
+                try self.emitCStructMarshalers(s);
+            }
+        }
+
+        // Emit #[repr(C)] callback listener structs and panic-safe trampolines
+        for (self.callbacks.items) |cb| {
+            if (try self.importedFfiPath(cb.qualified_name)) |imp_ffi| {
+                defer self.alloc.free(imp_ffi);
+                const cn = try cName(self.alloc, self.opts, cb.qualified_name);
+                defer self.alloc.free(cn);
+                try self.print(
+                    "    pub use {s}::{{C_{s}, build_c_{s}, drop_failed_{s}, recover_c_{s}}};\n",
+                    .{ imp_ffi, cn, cn, cn, cn },
+                );
+            } else {
+                try self.emitCCallback(cb);
+            }
+        }
+
+        // Emit extern "C" function declarations for all entity interfaces
+        try self.write("\n    extern \"C\" {\n");
+        for (self.interfaces.items) |iface| {
+            try self.emitInterfaceExterns(iface);
+        }
+        try self.write("    }\n");
+
+        try self.write("}\n");
+    }
+
+    fn emitCStruct(self: *FfiGen, s: *const ir.Struct) !void {
+        const cn = try cName(self.alloc, self.opts, s.qualified_name);
+        defer self.alloc.free(cn);
+        var has_optional = false;
+        for (s.members) |m| {
+            if (m.annotations.is_optional) {
+                has_optional = true;
+                break;
+            }
+        }
+        try self.write("\n    #[repr(C)]\n    #[derive(Copy, Clone)]\n");
+        try self.print("    pub struct C_{s} {{\n", .{cn});
+        if (s.base) |b| {
+            const bcn = try cName(self.alloc, self.opts, ir.typeDeclQualifiedName(b));
+            defer self.alloc.free(bcn);
+            try self.print("        pub _base: C_{s},\n", .{bcn});
+        }
+        if (has_optional) {
+            try self.write("        pub _present: u64,\n");
+        }
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            const cty = try self.cTypeForTypeRef(m.type_ref, m.dimensions);
+            defer self.alloc.free(cty);
+            try self.print("        pub {s}: {s},\n", .{ fname, cty });
+        }
+        try self.write("    }\n");
+    }
+
+    fn emitCStructMarshalers(self: *FfiGen, s: *const ir.Struct) !void {
+        const cn = try cName(self.alloc, self.opts, s.qualified_name);
+        defer self.alloc.free(cn);
+        const rty = try self.rustPathFromFfi(s.qualified_name);
+        defer self.alloc.free(rty);
+        const all_fields = try @import("canonical_key.zig").wireFields(self.alloc, s, false);
+        defer self.alloc.free(all_fields);
+
+        // to_c_<cn>
+        try self.print("\n    pub unsafe fn to_c_{s}(src: &{s}) -> C_{s} {{\n", .{ cn, rty, cn });
+        try self.print("        let mut dst: C_{s} = ::core::mem::zeroed();\n", .{cn});
+        if (s.base) |b| {
+            if (b == .struct_) {
+                try self.emitToCBase(b.struct_, "dst._base", "src");
+            }
+        }
+        var opt_bit: u32 = 0;
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            if (m.annotations.is_optional) {
+                try self.print("        if let Some(ref _opt) = src.{s} {{\n", .{fname});
+                try self.print("            dst._present |= 1u64 << {d};\n", .{opt_bit});
+                const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
+                defer self.alloc.free(dst_expr);
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, "(*_opt)", "            ");
+                try self.write("        }\n");
+                opt_bit += 1;
+            } else {
+                const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
+                defer self.alloc.free(dst_expr);
+                const src_expr = try std.fmt.allocPrint(self.alloc, "src.{s}", .{fname});
+                defer self.alloc.free(src_expr);
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "        ");
+            }
+        }
+        try self.write("        dst\n    }\n");
+
+        // from_c_<cn>
+        try self.print("\n    pub unsafe fn from_c_{s}(src: &C_{s}) -> {s} {{\n", .{ cn, cn, rty });
+        try self.print("        let mut dst = {s}::default();\n", .{rty});
+        try self.emitFromCStructFields(s, "src", "dst", "        ");
+        try self.write("        dst\n    }\n");
+
+        // free_c_<cn>
+        try self.print("\n    pub unsafe fn free_c_{s}(val: &mut C_{s}) {{\n", .{ cn, cn });
+        if (s.base) |b| {
+            if (b == .struct_) {
+                const bcn = try cName(self.alloc, self.opts, b.struct_.qualified_name);
+                defer self.alloc.free(bcn);
+                try self.print("        free_c_{s}(&mut val._base);\n", .{bcn});
+            }
+        }
+        var f_opt_bit: u32 = 0;
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            const expr = try std.fmt.allocPrint(self.alloc, "val.{s}", .{fname});
+            defer self.alloc.free(expr);
+            if (m.annotations.is_optional) {
+                try self.print("        if (val._present & (1u64 << {d})) != 0 {{\n", .{f_opt_bit});
+                try self.emitFreeCValue(m.type_ref, m.dimensions, expr, "            ");
+                try self.write("        }\n");
+                f_opt_bit += 1;
+            } else {
+                try self.emitFreeCValue(m.type_ref, m.dimensions, expr, "        ");
+            }
+        }
+        try self.write("    }\n");
+    }
+
+    fn emitToCBase(self: *FfiGen, base: *const ir.Struct, dst_base: []const u8, src_var: []const u8) anyerror!void {
+        if (base.base) |parent| {
+            if (parent == .struct_) {
+                const sub = try std.fmt.allocPrint(self.alloc, "{s}._base", .{dst_base});
+                defer self.alloc.free(sub);
+                try self.emitToCBase(parent.struct_, sub, src_var);
+            }
+        }
+        var opt_bit: u32 = 0;
+        for (base.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            const dst_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ dst_base, fname });
+            defer self.alloc.free(dst_expr);
+            const src_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ src_var, fname });
+            defer self.alloc.free(src_expr);
+            if (m.annotations.is_optional) {
+                try self.print("        if let Some(ref _opt) = {s} {{\n", .{src_expr});
+                try self.print("            {s}._present |= 1u64 << {d};\n", .{ dst_base, opt_bit });
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, "(*_opt)", "            ");
+                try self.write("        }\n");
+                opt_bit += 1;
+            } else {
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "        ");
+            }
+        }
+    }
+
+    fn emitFromCStructFields(self: *FfiGen, s: *const ir.Struct, src_expr: []const u8, dst_var: []const u8, pad: []const u8) anyerror!void {
+        if (s.base) |parent| {
+            if (parent == .struct_) {
+                const sub = try std.fmt.allocPrint(self.alloc, "{s}._base", .{src_expr});
+                defer self.alloc.free(sub);
+                try self.emitFromCStructFields(parent.struct_, sub, dst_var, pad);
+            }
+        }
+        var opt_bit: u32 = 0;
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            const s_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ src_expr, fname });
+            defer self.alloc.free(s_field);
+            const d_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ dst_var, fname });
+            defer self.alloc.free(d_field);
+            if (m.annotations.is_optional) {
+                try self.print("{s}if ({s}._present & (1u64 << {d})) != 0 {{\n", .{ pad, src_expr, opt_bit });
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                try self.emitAssignFromC(m.type_ref, m.dimensions, "_opt_v", s_field, inner_pad, true);
+                try self.print("{s}{s} = Some(_opt_v);\n", .{ inner_pad, d_field });
+                try self.print("{s}}} else {{\n", .{pad});
+                try self.print("{s}    {s} = None;\n", .{ pad, d_field });
+                try self.print("{s}}}\n", .{pad});
+                opt_bit += 1;
+            } else {
+                try self.emitAssignFromC(m.type_ref, m.dimensions, d_field, s_field, pad, false);
+            }
+        }
+    }
+
+    fn emitAssignToC(
+        self: *FfiGen,
+        tr: ir.TypeRef,
+        dims: []const u64,
+        dst: []const u8,
+        src: []const u8,
+        pad: []const u8,
+    ) anyerror!void {
+        if (dims.len > 0) {
+            const idx_var = try std.fmt.allocPrint(self.alloc, "_i{d}", .{self.nextId()});
+            defer self.alloc.free(idx_var);
+            const sub_dst = try std.fmt.allocPrint(self.alloc, "{s}[{s}]", .{ dst, idx_var });
+            defer self.alloc.free(sub_dst);
+            const sub_src = try std.fmt.allocPrint(self.alloc, "{s}[{s}]", .{ src, idx_var });
+            defer self.alloc.free(sub_src);
+            const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+            defer self.alloc.free(inner_pad);
+            try self.print("{s}for {s} in 0..{d} {{\n", .{ pad, idx_var, dims[0] });
+            try self.emitAssignToC(tr, dims[1..], sub_dst, sub_src, inner_pad);
+            try self.print("{s}}}\n", .{pad});
+            return;
+        }
+        const resolved = cdr_skip.resolveAlias(tr);
+        switch (resolved) {
+            .base => |b| {
+                if (b == .char) {
+                    try self.print("{s}{s} = {s} as ::core::ffi::c_char;\n", .{ pad, dst, src });
+                } else {
+                    try self.print("{s}{s} = {s};\n", .{ pad, dst, src });
+                }
+            },
+            .string => |bound| {
+                if (bound) |n| {
+                    try self.print("{s}{s} = copy_bounded_str_to_c::<{d}>(&{s});\n", .{ pad, dst, n + 1, src });
+                } else {
+                    try self.print("{s}{s} = string_to_c(&{s});\n", .{ pad, dst, src });
+                }
+            },
+            .wstring => |bound| {
+                if (bound) |n| {
+                    try self.print("{s}{s} = copy_bounded_wstr_to_c::<{d}>(&{s});\n", .{ pad, dst, n + 1, src });
+                } else {
+                    try self.print("{s}{s} = wstring_to_c(&{s});\n", .{ pad, dst, src });
+                }
+            },
+            .sequence => |seq| {
+                const elem_cty = try self.cTypeForTypeRef(seq.element.*, &.{});
+                defer self.alloc.free(elem_cty);
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                try self.print("{s}{{\n", .{pad});
+                try self.print("{s}let _n = {s}.len();\n", .{ inner_pad, src });
+                try self.print("{s}let _buf = if _n > 0 {{ c_alloc(_n * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ inner_pad, elem_cty, elem_cty });
+                try self.print("{s}if !_buf.is_null() {{\n", .{inner_pad});
+                const loop_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(loop_pad);
+                const sub_dst = try std.fmt.allocPrint(self.alloc, "(*_buf.add(_si{d}))", .{id});
+                defer self.alloc.free(sub_dst);
+                const sub_src = try std.fmt.allocPrint(self.alloc, "{s}[_si{d}]", .{ src, id });
+                defer self.alloc.free(sub_src);
+                try self.print("{s}for _si{d} in 0.._n {{\n", .{ loop_pad, id });
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{loop_pad});
+                defer self.alloc.free(body_pad);
+                try self.print("{s}::core::ptr::write(_buf.add(_si{d}), ::core::mem::zeroed());\n", .{ body_pad, id });
+                try self.emitAssignToC(seq.element.*, &.{}, sub_dst, sub_src, body_pad);
+                try self.print("{s}}}\n", .{loop_pad});
+                try self.print("{s}}}\n", .{inner_pad});
+                try self.print("{s}{s} = CSeq {{ _maximum: _n as u32, _length: _n as u32, _buffer: _buf, _release: _n > 0 }};\n", .{ inner_pad, dst });
+                try self.print("{s}}}\n", .{pad});
+            },
+            .named => |td| switch (td) {
+                .typedef => |t| try self.emitAssignToC(t.type_ref, t.dimensions, dst, src, pad),
+                .enum_ => try self.print("{s}{s} = {s}.as_raw();\n", .{ pad, dst, src }),
+                .bitmask => try self.print("{s}{s} = {s}.bits();\n", .{ pad, dst, src }),
+                .struct_ => |s| {
+                    const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}{s} = to_c_{s}(&{s});\n", .{ pad, dst, cn, src });
+                },
+                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
+                    try self.print("{s}{s} = {s}.raw_handle();\n", .{ pad, dst, src });
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn emitAssignFromC(
+        self: *FfiGen,
+        tr: ir.TypeRef,
+        dims: []const u64,
+        dst: []const u8,
+        src: []const u8,
+        pad: []const u8,
+        declare_let: bool,
+    ) anyerror!void {
+        const kw = if (declare_let) "let " else "";
+        if (dims.len > 0) {
+            const id = self.nextId();
+            const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+            defer self.alloc.free(inner_pad);
+            const sub_src = try std.fmt.allocPrint(self.alloc, "{s}[_ai{d}]", .{ src, id });
+            defer self.alloc.free(sub_src);
+            const rty = try self.rustTypeFromFfi(tr, dims);
+            defer self.alloc.free(rty);
+            try self.print("{s}{s}{s} = {{\n", .{ pad, kw, dst });
+            try self.print("{s}let mut _av{d} = ::std::vec::Vec::with_capacity({d});\n", .{ inner_pad, id, dims[0] });
+            try self.print("{s}for _ai{d} in 0..{d} {{\n", .{ inner_pad, id, dims[0] });
+            const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+            defer self.alloc.free(body_pad);
+            try self.emitAssignFromC(tr, dims[1..], "_ael", sub_src, body_pad, true);
+            try self.print("{s}_av{d}.push(_ael);\n", .{ body_pad, id });
+            try self.print("{s}}}\n", .{inner_pad});
+            try self.print("{s}let _arr{d}: {s} = _av{d}.try_into().unwrap();\n", .{ inner_pad, id, rty, id });
+            try self.print("{s}_arr{d}\n", .{ inner_pad, id });
+            try self.print("{s}}};\n", .{pad});
+            return;
+        }
+        const resolved = cdr_skip.resolveAlias(tr);
+        switch (resolved) {
+            .base => |b| {
+                if (b == .char) {
+                    try self.print("{s}{s}{s} = {s} as u8;\n", .{ pad, kw, dst, src });
+                } else {
+                    try self.print("{s}{s}{s} = {s};\n", .{ pad, kw, dst, src });
+                }
+            },
+            .string => |bound| {
+                if (bound) |n| {
+                    try self.print("{s}{s}{s} = bounded_str_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, n + 1, src });
+                } else {
+                    try self.print("{s}{s}{s} = c_to_string({s});\n", .{ pad, kw, dst, src });
+                }
+            },
+            .wstring => |bound| {
+                if (bound) |n| {
+                    try self.print("{s}{s}{s} = bounded_wstr_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, n + 1, src });
+                } else {
+                    try self.print("{s}{s}{s} = c_to_wstring({s});\n", .{ pad, kw, dst, src });
+                }
+            },
+            .sequence => |seq| {
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(body_pad);
+                const sub_src = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_si{d}))", .{ src, id });
+                defer self.alloc.free(sub_src);
+                try self.print("{s}{s}{s} = {{\n", .{ pad, kw, dst });
+                try self.print("{s}let mut _sv{d} = ::std::vec::Vec::new();\n", .{ inner_pad, id });
+                try self.print("{s}if !{s}._buffer.is_null() && {s}._length > 0 {{\n", .{ inner_pad, src, src });
+                try self.print("{s}_sv{d}.reserve({s}._length as usize);\n", .{ body_pad, id, src });
+                try self.print("{s}for _si{d} in 0..({s}._length as usize) {{\n", .{ body_pad, id, src });
+                const elem_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{body_pad});
+                defer self.alloc.free(elem_pad);
+                try self.emitAssignFromC(seq.element.*, &.{}, "_sel", sub_src, elem_pad, true);
+                try self.print("{s}_sv{d}.push(_sel);\n", .{ elem_pad, id });
+                try self.print("{s}}}\n", .{body_pad});
+                try self.print("{s}}}\n", .{inner_pad});
+                try self.print("{s}_sv{d}\n", .{ inner_pad, id });
+                try self.print("{s}}};\n", .{pad});
+            },
+            .named => |td| switch (td) {
+                .typedef => |t| try self.emitAssignFromC(t.type_ref, t.dimensions, dst, src, pad, declare_let),
+                .enum_ => |e| {
+                    const eq = try self.rustPathFromFfi(e.qualified_name);
+                    defer self.alloc.free(eq);
+                    try self.print("{s}{s}{s} = {s}::from_raw({s});\n", .{ pad, kw, dst, eq, src });
+                },
+                .bitmask => |bm| {
+                    const bq = try self.rustPathFromFfi(bm.qualified_name);
+                    defer self.alloc.free(bq);
+                    try self.print("{s}{s}{s} = {s}::from_bits({s});\n", .{ pad, kw, dst, bq, src });
+                },
+                .struct_ => |s| {
+                    const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}{s}{s} = from_c_{s}(&{s});\n", .{ pad, kw, dst, cn, src });
+                },
+                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
+                    const iq = try self.rustPathFromFfi(iface.qualified_name);
+                    defer self.alloc.free(iq);
+                    try self.print("{s}{s}{s} = {s}::from_raw_handle({s}).unwrap_or_else({s}::nil);\n", .{ pad, kw, dst, iq, src, iq });
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn emitFreeCValue(
+        self: *FfiGen,
+        tr: ir.TypeRef,
+        dims: []const u64,
+        expr: []const u8,
+        pad: []const u8,
+    ) anyerror!void {
+        if (!cValueNeedsFree(tr)) return;
+        if (dims.len > 0) {
+            const id = self.nextId();
+            const sub = try std.fmt.allocPrint(self.alloc, "{s}[_fi{d}]", .{ expr, id });
+            defer self.alloc.free(sub);
+            const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+            defer self.alloc.free(inner_pad);
+            try self.print("{s}for _fi{d} in 0..{d} {{\n", .{ pad, id, dims[0] });
+            try self.emitFreeCValue(tr, dims[1..], sub, inner_pad);
+            try self.print("{s}}}\n", .{pad});
+            return;
+        }
+        const resolved = cdr_skip.resolveAlias(tr);
+        switch (resolved) {
+            .string => |bound| if (bound == null) {
+                try self.print("{s}c_free_str({s});\n", .{ pad, expr });
+                try self.print("{s}{s} = ::core::ptr::null_mut();\n", .{ pad, expr });
+            },
+            .wstring => |bound| if (bound == null) {
+                try self.print("{s}c_free_wstr({s});\n", .{ pad, expr });
+                try self.print("{s}{s} = ::core::ptr::null_mut();\n", .{ pad, expr });
+            },
+            .sequence => |seq| {
+                const elem_cty = try self.cTypeForTypeRef(seq.element.*, &.{});
+                defer self.alloc.free(elem_cty);
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                try self.print("{s}if !{s}._buffer.is_null() && {s}._release {{\n", .{ pad, expr, expr });
+                if (cValueNeedsFree(seq.element.*)) {
+                    const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                    defer self.alloc.free(body_pad);
+                    const sub = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_fsi{d}))", .{ expr, id });
+                    defer self.alloc.free(sub);
+                    try self.print("{s}for _fsi{d} in 0..({s}._length as usize) {{\n", .{ inner_pad, id, expr });
+                    try self.emitFreeCValue(seq.element.*, &.{}, sub, body_pad);
+                    try self.print("{s}}}\n", .{inner_pad});
+                }
+                try self.print("{s}let _cap = ({s}._maximum as usize).max({s}._length as usize);\n", .{ inner_pad, expr, expr });
+                try self.print("{s}c_free({s}._buffer as *mut c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, expr, elem_cty });
+                try self.print("{s}{s}._buffer = ::core::ptr::null_mut();\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._length = 0;\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._maximum = 0;\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._release = false;\n", .{ inner_pad, expr });
+                try self.print("{s}}}\n", .{pad});
+            },
+            .named => |td| switch (td) {
+                .typedef => |t| try self.emitFreeCValue(t.type_ref, t.dimensions, expr, pad),
+                .struct_ => |s| {
+                    const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}free_c_{s}(&mut {s});\n", .{ pad, cn, expr });
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    fn cValueNeedsFree(tr: ir.TypeRef) bool {
+        return switch (cdr_skip.resolveAlias(tr)) {
+            .string => |b| b == null,
+            .wstring => |b| b == null,
+            .sequence => true,
+            .named => |td| switch (td) {
+                .typedef => |t| cValueNeedsFree(t.type_ref),
+                .struct_ => |s| blk: {
+                    if (s.base) |b| if (b == .struct_ and cValueNeedsFree(.{ .named = b })) break :blk true;
+                    for (s.members) |m| if (cValueNeedsFree(m.type_ref)) break :blk true;
+                    break :blk false;
+                },
+                else => false,
+            },
+            else => false,
+        };
+    }
+
+    fn rustTypeFromFfi(self: *const FfiGen, tr: ir.TypeRef, dims: []const u64) anyerror![]u8 {
+        var w = Writer{
+            .alloc = self.alloc,
+            .out = self.out,
+            .opts = self.opts,
+            .mod_depth = 1,
+            .depth = 0,
+        };
+        return w.rustType(tr, dims);
+    }
+
+    fn emitCCallback(self: *FfiGen, cb: *const ir.Interface) !void {
+        const cn = try cName(self.alloc, self.opts, cb.qualified_name);
+        defer self.alloc.free(cn);
+        const trait_path = try self.rustPathFromFfi(cb.qualified_name);
+        defer self.alloc.free(trait_path);
+
+        var ops = std.ArrayListUnmanaged(ir.Operation).empty;
+        defer ops.deinit(self.alloc);
+        try collectCallbackOps(self.alloc, cb, &ops);
+
+        try self.write("\n    #[repr(C)]\n    #[derive(Copy, Clone)]\n");
+        try self.print("    pub struct C_{s} {{\n", .{cn});
+        try self.write("        pub listener_data: *mut c_void,\n");
+        for (ops.items) |op| {
+            const fname = try rust.escapeIdentPub(self.alloc, op.name);
+            defer self.alloc.free(fname);
+            try self.print("        pub {s}: Option<unsafe extern \"C\" fn(", .{fname});
+            for (op.params, 0..) |p, idx| {
+                if (idx > 0) try self.write(", ");
+                const pt = try self.cParamType(p);
+                defer self.alloc.free(pt);
+                try self.write(pt);
+            }
+            if (op.params.len > 0) try self.write(", ");
+            try self.write("*mut c_void)>,\n");
+        }
+        try self.write("        pub release_listener_data: Option<unsafe extern \"C\" fn(*mut c_void)>,\n");
+        try self.write("        pub listener_identity: *mut c_void,\n");
+        try self.write("        pub retain_listener_data: Option<unsafe extern \"C\" fn(*mut c_void)>,\n");
+        try self.write("    }\n");
+
+        // Release and retain hooks for per-registration refcounted ListenerReg<dyn Trait>
+        try self.print(
+            \\
+            \\    unsafe extern "C" fn release_{s}(data: *mut c_void) {{
+            \\        if !data.is_null() {{
+            \\            let reg = data as *mut ListenerReg<dyn {s}>;
+            \\            if (*reg).refcount.fetch_sub(1, Ordering::AcqRel) == 1 {{
+            \\                let _ = ::std::boxed::Box::from_raw(reg);
+            \\            }}
+            \\        }}
+            \\    }}
+            \\
+            \\    unsafe extern "C" fn retain_{s}(data: *mut c_void) {{
+            \\        if !data.is_null() {{
+            \\            let reg = data as *const ListenerReg<dyn {s}>;
+            \\            (*reg).refcount.fetch_add(1, Ordering::Relaxed);
+            \\        }}
+            \\    }}
+            \\
+        , .{ cn, trait_path, cn, trait_path });
+
+        // Trampolines
+        for (ops.items) |op| {
+            const op_name = try rust.escapeIdentPub(self.alloc, op.name);
+            defer self.alloc.free(op_name);
+            try self.print("\n    unsafe extern \"C\" fn trampoline_{s}_{s}(", .{ cn, op.name });
+            for (op.params, 0..) |p, idx| {
+                if (idx > 0) try self.write(", ");
+                const pt = try self.cParamType(p);
+                defer self.alloc.free(pt);
+                try self.print("_p{d}: {s}", .{ idx, pt });
+            }
+            if (op.params.len > 0) try self.write(", ");
+            try self.write("_data: *mut c_void) {\n");
+            try self.write("        if _data.is_null() { return; }\n");
+            try self.print("        let _listener = Arc::clone(&(*(_data as *const ListenerReg<dyn {s}>)).listener);\n", .{trait_path});
+            try self.write("        let _res = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(move || {\n");
+            for (op.params, 0..) |p, idx| {
+                const resolved = cdr_skip.resolveAlias(p.type_ref);
+                switch (resolved) {
+                    .string => try self.print("            let _a{d} = c_to_string(_p{d});\n", .{ idx, idx }),
+                    .wstring => try self.print("            let _a{d} = c_to_wstring(_p{d});\n", .{ idx, idx }),
+                    .base => |b| {
+                        if (b == .char) {
+                            try self.print("            let _a{d} = _p{d} as u8;\n", .{ idx, idx });
+                        } else {
+                            try self.print("            let _a{d} = _p{d};\n", .{ idx, idx });
+                        }
+                    },
+                    .sequence => {
+                        const rty = try self.rustTypeFromFfi(p.type_ref, &.{});
+                        defer self.alloc.free(rty);
+                        const src_expr = try std.fmt.allocPrint(self.alloc, "(*_p{d})", .{idx});
+                        defer self.alloc.free(src_expr);
+                        try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::std::vec::Vec::new() }} else {{\n", .{ idx, rty, idx });
+                        try self.emitAssignFromC(p.type_ref, &.{}, "_tmp", src_expr, "                ", true);
+                        try self.write("                _tmp\n            };\n");
+                    },
+                    .named => |td| switch (td) {
+                        .enum_ => |e| {
+                            const eq = try self.rustPathFromFfi(e.qualified_name);
+                            defer self.alloc.free(eq);
+                            try self.print("            let _a{d} = {s}::from_raw(_p{d});\n", .{ idx, eq, idx });
+                        },
+                        .bitmask => |bm| {
+                            const bq = try self.rustPathFromFfi(bm.qualified_name);
+                            defer self.alloc.free(bq);
+                            try self.print("            let _a{d} = {s}::from_bits(_p{d});\n", .{ idx, bq, idx });
+                        },
+                        .struct_ => |s| {
+                            const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                            defer self.alloc.free(scn);
+                            const sq = try self.rustPathFromFfi(s.qualified_name);
+                            defer self.alloc.free(sq);
+                            try self.print("            let _a{d} = if _p{d}.is_null() {{ {s}::default() }} else {{ from_c_{s}(&*_p{d}) }};\n", .{ idx, idx, sq, scn, idx });
+                        },
+                        .interface => |iface| if (!ir.isCallbackInterface(iface)) {
+                            const iq = try self.rustPathFromFfi(iface.qualified_name);
+                            defer self.alloc.free(iq);
+                            try self.print("            let _a{d} = {s}::from_raw_handle(_p{d});\n", .{ idx, iq, idx });
+                        },
+                        .typedef => |t| {
+                            const rty = try self.rustTypeFromFfi(t.type_ref, t.dimensions);
+                            defer self.alloc.free(rty);
+                            const src_expr = try std.fmt.allocPrint(self.alloc, "(*_p{d})", .{idx});
+                            defer self.alloc.free(src_expr);
+                            try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::core::default::Default::default() }} else {{\n", .{ idx, rty, idx });
+                            try self.emitAssignFromC(t.type_ref, t.dimensions, "_tmp", src_expr, "                ", true);
+                            try self.write("                _tmp\n            };\n");
+                        },
+                        else => {},
+                    },
+                    else => {},
+                }
+            }
+            try self.print("            _listener.{s}(", .{op_name});
+            for (op.params, 0..) |_, idx| {
+                if (idx > 0) try self.write(", ");
+                try self.print("_a{d}", .{idx});
+            }
+            try self.write(");\n");
+            try self.write("        }));\n");
+            try self.write("        if _res.is_err() {\n");
+            try self.write("            report_listener_failure(1);\n");
+            try self.write("        }\n");
+            try self.write("    }\n");
+        }
+
+        // Builder function returning (C_<cn>, raw_reg_ptr)
+        try self.print(
+            \\
+            \\    pub fn build_c_{s}(listener: Arc<dyn {s}>) -> (C_{s}, *mut c_void) {{
+            \\        let identity = Arc::as_ptr(&listener) as *const () as *mut c_void;
+            \\        let reg = ::std::boxed::Box::into_raw(::std::boxed::Box::new(ListenerReg {{
+            \\            refcount: AtomicUsize::new(1),
+            \\            listener,
+            \\        }})) as *mut c_void;
+            \\        let c_val = C_{s} {{
+            \\            listener_data: reg,
+            \\
+        , .{ cn, trait_path, cn, cn });
+        for (ops.items) |op| {
+            const op_name = try rust.escapeIdentPub(self.alloc, op.name);
+            defer self.alloc.free(op_name);
+            try self.print("            {s}: Some(trampoline_{s}_{s}),\n", .{ op_name, cn, op.name });
+        }
+        try self.print(
+            \\            release_listener_data: Some(release_{s}),
+            \\            listener_identity: identity,
+            \\            retain_listener_data: Some(retain_{s}),
+            \\        }};
+            \\        (c_val, reg)
+            \\    }}
+            \\
+            \\    pub unsafe fn drop_failed_{s}(reg: *mut c_void) {{
+            \\        release_{s}(reg);
+            \\    }}
+            \\
+            \\    pub unsafe fn recover_c_{s}(c_val: C_{s}) -> Option<Arc<dyn {s}>> {{
+            \\        if c_val.listener_data.is_null() {{ return None; }}
+            \\        let expected: usize = (release_{s} as unsafe extern "C" fn(*mut c_void)) as usize;
+            \\        let actual: usize = c_val.release_listener_data.map(|f| f as usize).unwrap_or(0);
+            \\        let res = if actual == expected {{
+            \\            let reg = c_val.listener_data as *const ListenerReg<dyn {s}>;
+            \\            Some(Arc::clone(&(*reg).listener))
+            \\        }} else {{
+            \\            None
+            \\        }};
+            \\        if c_val.retain_listener_data.is_some() {{
+            \\            if let Some(rel) = c_val.release_listener_data {{
+            \\                rel(c_val.listener_data);
+            \\            }}
+            \\        }}
+            \\        res
+            \\    }}
+            \\
+        , .{ cn, cn, cn, cn, cn, cn, trait_path, cn, trait_path });
+    }
+
+    fn declareExternOnce(self: *FfiGen, sym: []const u8, sig: []const u8) !void {
+        if (self.seen_externs.get(sym) != null) return;
+        const owned = try self.alloc.dupe(u8, sym);
+        try self.seen_externs.put(self.alloc, owned, {});
+        try self.write(sig);
+    }
+
+    fn emitInterfaceExterns(self: *FfiGen, iface: *const ir.Interface) !void {
+        const cn = try cName(self.alloc, self.opts, iface.qualified_name);
+        defer self.alloc.free(cn);
+
+        // Upcast externs for direct + transitive base steps
+        var upcasts = std.ArrayListUnmanaged(UpcastPath).empty;
+        defer {
+            for (upcasts.items) |u| self.alloc.free(u.steps);
+            upcasts.deinit(self.alloc);
+        }
+        var seen_bases = std.StringHashMapUnmanaged(void).empty;
+        defer seen_bases.deinit(self.alloc);
+        try collectUpcastPaths(self.alloc, iface, &.{}, &upcasts, &seen_bases);
+        for (upcasts.items) |up| {
+            for (up.steps) |step| {
+                const from_cn = try cName(self.alloc, self.opts, step.from.qualified_name);
+                defer self.alloc.free(from_cn);
+                const to_cn = try cName(self.alloc, self.opts, step.to.qualified_name);
+                defer self.alloc.free(to_cn);
+                const sym = try std.fmt.allocPrint(self.alloc, "{s}_as_{s}", .{ from_cn, to_cn });
+                defer self.alloc.free(sym);
+                const sig = try std.fmt.allocPrint(self.alloc, "        pub fn {s}(self_: *mut c_void) -> *mut c_void;\n", .{sym});
+                defer self.alloc.free(sig);
+                try self.declareExternOnce(sym, sig);
+            }
+        }
+
+        // Constructors & statics
+        for (iface.constructors) |op| try self.emitOpExtern(cn, op, false);
+        for (iface.statics) |op| try self.emitOpExtern(cn, op, false);
+
+        // All instance ops (declared under their defining interface's C prefix)
+        var all_ops = std.ArrayListUnmanaged(OwnedOp).empty;
+        defer all_ops.deinit(self.alloc);
+        var seen_ops = std.StringHashMapUnmanaged(void).empty;
+        defer seen_ops.deinit(self.alloc);
+        try collectAllEntityOps(self.alloc, iface, &all_ops, &seen_ops);
+        for (all_ops.items) |entry| {
+            const owner_cn = try cName(self.alloc, self.opts, entry.owner.qualified_name);
+            defer self.alloc.free(owner_cn);
+            try self.emitOpExtern(owner_cn, entry.op, true);
+        }
+
+        // Attributes (declared under their defining interface's C prefix)
+        var all_attrs = std.ArrayListUnmanaged(OwnedAttr).empty;
+        defer all_attrs.deinit(self.alloc);
+        var seen_attrs = std.StringHashMapUnmanaged(void).empty;
+        defer seen_attrs.deinit(self.alloc);
+        try collectAllEntityAttrs(self.alloc, iface, &all_attrs, &seen_attrs);
+        for (all_attrs.items) |entry| {
+            const attr = entry.attr;
+            const owner_cn = try cName(self.alloc, self.opts, entry.owner.qualified_name);
+            defer self.alloc.free(owner_cn);
+            const get_sym = try std.fmt.allocPrint(self.alloc, "{s}_get_{s}", .{ owner_cn, attr.name });
+            defer self.alloc.free(get_sym);
+            const rty = try self.cReturnType(attr.type_ref);
+            defer self.alloc.free(rty);
+            const get_sig = try std.fmt.allocPrint(self.alloc, "        pub fn {s}(self_: *mut c_void) -> {s};\n", .{ get_sym, rty });
+            defer self.alloc.free(get_sig);
+            try self.declareExternOnce(get_sym, get_sig);
+
+            if (!attr.readonly) {
+                const set_sym = try std.fmt.allocPrint(self.alloc, "{s}_set_{s}", .{ owner_cn, attr.name });
+                defer self.alloc.free(set_sym);
+                const pty = try self.cParamType(.{
+                    .name = "val",
+                    .span = attr.span,
+                    .mode = .in_,
+                    .type_ref = attr.type_ref,
+                    .raw = &.{},
+                });
+                defer self.alloc.free(pty);
+                const set_sig = try std.fmt.allocPrint(self.alloc, "        pub fn {s}(self_: *mut c_void, val: {s});\n", .{ set_sym, pty });
+                defer self.alloc.free(set_sig);
+                try self.declareExternOnce(set_sym, set_sig);
+            }
+        }
+    }
+
+    fn emitOpExtern(self: *FfiGen, cn: []const u8, op: ir.Operation, has_self: bool) !void {
+        const sym = try std.fmt.allocPrint(self.alloc, "{s}_{s}", .{ cn, op.name });
+        defer self.alloc.free(sym);
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(self.alloc);
+        try buf.appendSlice(self.alloc, "        pub fn ");
+        try buf.appendSlice(self.alloc, sym);
+        try buf.append(self.alloc, '(');
+        var argc: usize = 0;
+        if (has_self) {
+            try buf.appendSlice(self.alloc, "self_: *mut c_void");
+            argc += 1;
+        }
+        for (op.params, 0..) |p, idx| {
+            if (argc > 0) try buf.appendSlice(self.alloc, ", ");
+            const pty = try self.cParamType(p);
+            defer self.alloc.free(pty);
+            const arg = try std.fmt.allocPrint(self.alloc, "_p{d}: {s}", .{ idx, pty });
+            defer self.alloc.free(arg);
+            try buf.appendSlice(self.alloc, arg);
+            argc += 1;
+        }
+        try buf.append(self.alloc, ')');
+        if (op.return_type) |rt| {
+            const rty = try self.cReturnType(rt);
+            defer self.alloc.free(rty);
+            try buf.appendSlice(self.alloc, " -> ");
+            try buf.appendSlice(self.alloc, rty);
+        }
+        try buf.appendSlice(self.alloc, ";\n");
+        try self.declareExternOnce(sym, buf.items);
+    }
+};
+
+// ── Method-body emitter used by emitEntityStruct ──────────────────────────────
+
+const Writer = struct {
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    opts: interface.Options,
+    mod_depth: usize,
+    depth: usize,
+
+    fn write(self: *Writer, s: []const u8) !void {
+        try self.out.appendSlice(self.alloc, s);
+    }
+
+    fn ind(self: *Writer) !void {
+        for (0..self.depth) |_| try self.out.appendSlice(self.alloc, "    ");
+    }
+
+    fn writeI(self: *Writer, s: []const u8) !void {
+        try self.ind();
+        try self.out.appendSlice(self.alloc, s);
+    }
+
+    fn print(self: *Writer, comptime fmt: []const u8, args: anytype) !void {
+        const s = try std.fmt.allocPrint(self.alloc, fmt, args);
+        defer self.alloc.free(s);
+        try self.out.appendSlice(self.alloc, s);
+    }
+
+    fn printI(self: *Writer, comptime fmt: []const u8, args: anytype) !void {
+        try self.ind();
+        try self.print(fmt, args);
+    }
+
+    fn ffiPrefix(self: *const Writer) ![]u8 {
+        var buf = std.ArrayList(u8).empty;
+        errdefer buf.deinit(self.alloc);
+        for (0..self.mod_depth) |_| try buf.appendSlice(self.alloc, "super::");
+        try buf.appendSlice(self.alloc, "__zidl_ffi");
+        return buf.toOwnedSlice(self.alloc);
+    }
+
+    fn findImportOverride(self: *const Writer, root_mod: []const u8) ?[]const u8 {
+        for (self.opts.rust_import_modules) |entry| {
+            const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+            if (std.mem.eql(u8, entry[0..eq], root_mod)) return entry[eq + 1 ..];
+        }
+        return null;
+    }
+
+    fn qualifiedRustPath(self: *const Writer, qualified_name: []const u8) ![]u8 {
+        var out = std.ArrayList(u8).empty;
+        errdefer out.deinit(self.alloc);
+        var parts = std.ArrayList([]const u8).empty;
+        defer parts.deinit(self.alloc);
+        var it = std.mem.splitSequence(u8, qualified_name, "::");
+        while (it.next()) |seg| {
+            if (seg.len > 0) try parts.append(self.alloc, seg);
+        }
+        if (parts.items.len == 0) return out.toOwnedSlice(self.alloc);
+
+        const override = if (parts.items.len > 1) self.findImportOverride(parts.items[0]) else null;
+        if (override) |ov| {
+            if (ov.len > 0) {
+                try out.appendSlice(self.alloc, ov);
+                try out.appendSlice(self.alloc, "::");
+            }
+            for (parts.items[1..], 0..) |seg, idx| {
+                if (idx > 0) try out.appendSlice(self.alloc, "::");
+                const is_leaf = idx + 1 == parts.items[1..].len;
+                const esc = if (is_leaf)
+                    try rust.prefixedNamePub(self.alloc, self.opts.type_prefix, seg)
+                else
+                    try rust.escapeIdentPub(self.alloc, seg);
+                defer self.alloc.free(esc);
+                try out.appendSlice(self.alloc, esc);
+            }
+            return out.toOwnedSlice(self.alloc);
+        }
+
+        for (0..self.mod_depth) |_| try out.appendSlice(self.alloc, "super::");
+        for (parts.items, 0..) |seg, idx| {
+            if (idx > 0) try out.appendSlice(self.alloc, "::");
+            const is_leaf = idx + 1 == parts.items.len;
+            const esc = if (is_leaf)
+                try rust.prefixedNamePub(self.alloc, self.opts.type_prefix, seg)
+            else
+                try rust.escapeIdentPub(self.alloc, seg);
+            defer self.alloc.free(esc);
+            try out.appendSlice(self.alloc, esc);
+        }
+        return out.toOwnedSlice(self.alloc);
+    }
+
+    fn rustType(self: *const Writer, tr: ir.TypeRef, dims: []const u64) anyerror![]u8 {
+        var inner = try self.rustTypeNoDims(tr);
+        errdefer self.alloc.free(inner);
+        var idx = dims.len;
+        while (idx > 0) {
+            idx -= 1;
+            const wrapped = try std.fmt.allocPrint(self.alloc, "[{s}; {d}]", .{ inner, dims[idx] });
+            self.alloc.free(inner);
+            inner = wrapped;
+        }
+        return inner;
+    }
+
+    fn rustTypeNoDims(self: *const Writer, tr: ir.TypeRef) anyerror![]u8 {
+        return switch (tr) {
+            .base => |b| self.alloc.dupe(u8, switch (b) {
+                .boolean => "bool",
+                .octet, .uint8, .char => "u8",
+                .int8 => "i8",
+                .short, .int16 => "i16",
+                .unsigned_short, .uint16, .wchar => "u16",
+                .long, .int32 => "i32",
+                .unsigned_long, .uint32 => "u32",
+                .long_long, .int64 => "i64",
+                .unsigned_long_long, .uint64 => "u64",
+                .float => "f32",
+                .double, .long_double => "f64",
+                else => "()",
+            }),
+            .string, .wstring => self.alloc.dupe(u8, "::std::string::String"),
+            .fixed_pt => |fp| if (self.opts.no_typesupport)
+                self.alloc.dupe(u8, "i128")
+            else
+                std.fmt.allocPrint(self.alloc, "::zidl_cdr::Fixed<{d}, {d}>", .{ fp.digits, fp.scale }),
+            .sequence => |seq| blk: {
+                const elem = try self.rustType(seq.element.*, &.{});
+                defer self.alloc.free(elem);
+                break :blk std.fmt.allocPrint(self.alloc, "::std::vec::Vec<{s}>", .{elem});
+            },
+            .map => |mp| blk: {
+                const kt = try self.rustType(mp.key.*, &.{});
+                defer self.alloc.free(kt);
+                const vt = try self.rustType(mp.value.*, &.{});
+                defer self.alloc.free(vt);
+                break :blk std.fmt.allocPrint(self.alloc, "::std::collections::BTreeMap<{s}, {s}>", .{ kt, vt });
+            },
+            .named => |td| switch (td) {
+                .native => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+                else => self.qualifiedRustPath(ir.typeDeclQualifiedName(td)),
+            },
+        };
+    }
+
+    fn callbackParamRustType(self: *const Writer, tr: ir.TypeRef) ![]u8 {
+        if (isEntityRef(tr)) {
+            const q = try self.qualifiedRustPath(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(tr).named));
+            defer self.alloc.free(q);
+            return std.fmt.allocPrint(self.alloc, "::core::option::Option<{s}>", .{q});
+        }
+        return self.rustType(tr, &.{});
+    }
+
+    fn methodParamRustType(self: *const Writer, p: ir.Parameter) ![]u8 {
+        const resolved = cdr_skip.resolveAlias(p.type_ref);
+        if (isEntityRef(p.type_ref)) {
+            const q = try self.qualifiedRustPath(ir.typeDeclQualifiedName(resolved.named));
+            defer self.alloc.free(q);
+            return switch (p.mode) {
+                .in_ => std.fmt.allocPrint(self.alloc, "&impl {s}Handle", .{q}),
+                .out, .inout => std.fmt.allocPrint(self.alloc, "&mut ::core::option::Option<{s}>", .{q}),
+            };
+        }
+        if (isCallbackRef(p.type_ref)) {
+            const q = try self.qualifiedRustPath(ir.typeDeclQualifiedName(resolved.named));
+            defer self.alloc.free(q);
+            return std.fmt.allocPrint(self.alloc, "::core::option::Option<::std::sync::Arc<dyn {s}>>", .{q});
+        }
+        const owned = try self.rustType(p.type_ref, &.{});
+        defer self.alloc.free(owned);
+        return switch (p.mode) {
+            .in_ => switch (resolved) {
+                .string, .wstring => self.alloc.dupe(u8, "&str"),
+                .base => self.alloc.dupe(u8, owned),
+                .named => |td| switch (td) {
+                    .enum_, .bitmask => self.alloc.dupe(u8, owned),
+                    else => std.fmt.allocPrint(self.alloc, "&{s}", .{owned}),
+                },
+                else => std.fmt.allocPrint(self.alloc, "&{s}", .{owned}),
+            },
+            .out, .inout => std.fmt.allocPrint(self.alloc, "&mut {s}", .{owned}),
+        };
+    }
+
+    fn methodReturnRustType(self: *const Writer, rt: ?ir.TypeRef) ![]u8 {
+        const tr = rt orelse return self.alloc.dupe(u8, "()");
+        if (isEntityRef(tr)) {
+            const q = try self.qualifiedRustPath(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(tr).named));
+            defer self.alloc.free(q);
+            return std.fmt.allocPrint(self.alloc, "::core::option::Option<{s}>", .{q});
+        }
+        if (isCallbackRef(tr)) {
+            const q = try self.qualifiedRustPath(ir.typeDeclQualifiedName(cdr_skip.resolveAlias(tr).named));
+            defer self.alloc.free(q);
+            return std.fmt.allocPrint(self.alloc, "::core::option::Option<::std::sync::Arc<dyn {s}>>", .{q});
+        }
+        return self.rustType(tr, &.{});
+    }
+
+    fn retiredReturnExpr(self: *const Writer, rt: ?ir.TypeRef) ![]u8 {
+        const tr = rt orelse return self.alloc.dupe(u8, "()");
+        if (ir.retiredResult(tr)) |val| {
+            const rty = try self.rustType(tr, &.{});
+            defer self.alloc.free(rty);
+            return std.fmt.allocPrint(self.alloc, "({d} as {s})", .{ val, rty });
+        }
+        if (isEntityRef(tr) or isCallbackRef(tr)) {
+            return self.alloc.dupe(u8, "::core::option::Option::None");
+        }
+        const resolved = cdr_skip.resolveAlias(tr);
+        return switch (resolved) {
+            .base => |b| self.alloc.dupe(u8, switch (b) {
+                .boolean => "false",
+                .float => "0.0_f32",
+                .double, .long_double => "0.0_f64",
+                else => "0",
+            }),
+            .string, .wstring => self.alloc.dupe(u8, "::std::string::String::new()"),
+            else => self.alloc.dupe(u8, "::core::default::Default::default()"),
+        };
+    }
+
+    fn emitEntityMethod(
+        self: *Writer,
+        iface: *const ir.Interface,
+        owner: *const ir.Interface,
+        op: *const ir.Operation,
+        is_assoc: bool,
+        is_constructor: bool,
+    ) !void {
+        const cn = try cName(self.alloc, self.opts, owner.qualified_name);
+        defer self.alloc.free(cn);
+        const op_name = try rust.escapeIdentPub(self.alloc, op.name);
+        defer self.alloc.free(op_name);
+        const ffi = try self.ffiPrefix();
+        defer self.alloc.free(ffi);
+        const ret_ty = if (is_constructor)
+            try self.alloc.dupe(u8, "::core::option::Option<Self>")
+        else
+            try self.methodReturnRustType(op.return_type);
+        defer self.alloc.free(ret_ty);
+
+        try self.write("\n");
+        try self.ind();
+        try self.print("pub fn {s}(", .{op_name});
+        var sig_argc: usize = 0;
+        if (!is_assoc) {
+            try self.write("&self");
+            sig_argc += 1;
+        }
+        for (op.params, 0..) |p, idx| {
+            if (sig_argc > 0) try self.write(", ");
+            const pname = try paramRustName(self.alloc, p.name, idx);
+            defer self.alloc.free(pname);
+            const pty = try self.methodParamRustType(p);
+            defer self.alloc.free(pty);
+            try self.print("{s}: {s}", .{ pname, pty });
+            sig_argc += 1;
+        }
+        try self.print(") -> {s} {{\n", .{ret_ty});
+        self.depth += 1;
+        defer {
+            self.depth -= 1;
+            self.writeI("}\n") catch {};
+        }
+
+        // Retired receiver check for instance ops (upcasting self when inherited)
+        if (!is_assoc) {
+            const retired_expr = try self.retiredReturnExpr(op.return_type);
+            defer self.alloc.free(retired_expr);
+            if (owner == iface) {
+                try self.writeI("let _self_raw = self.raw_handle();\n");
+            } else {
+                const owner_rust = try self.qualifiedRustPath(owner.qualified_name);
+                defer self.alloc.free(owner_rust);
+                try self.printI("let _self_raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ owner_rust, cn });
+            }
+            try self.printI("if _self_raw.is_null() {{ return {s}; }}\n", .{retired_expr});
+        }
+
+        // Prepare each parameter for C FFI
+        var cb_reg_idx: ?usize = null;
+        var cb_reg_cn: ?[]u8 = null;
+        defer if (cb_reg_cn) |s| self.alloc.free(s);
+
+        for (op.params, 0..) |p, idx| {
+            const pname = try paramRustName(self.alloc, p.name, idx);
+            defer self.alloc.free(pname);
+            const resolved = cdr_skip.resolveAlias(p.type_ref);
+
+            if (isEntityRef(p.type_ref)) {
+                const target_iface = resolved.named.interface;
+                const target_cn = try cName(self.alloc, self.opts, target_iface.qualified_name);
+                defer self.alloc.free(target_cn);
+                const target_rust = try self.qualifiedRustPath(target_iface.qualified_name);
+                defer self.alloc.free(target_rust);
+                switch (p.mode) {
+                    .in_ => try self.printI("let _cp{d} = {s}.as_{s}_raw();\n", .{ idx, pname, target_cn }),
+                    .out => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = ::core::ptr::null_mut();\n", .{idx}),
+                    .inout => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = {s}.as_ref().map(|e| e.raw_handle()).unwrap_or(::core::ptr::null_mut());\n", .{ idx, pname }),
+                }
+            } else if (isCallbackRef(p.type_ref)) {
+                const cb_iface = resolved.named.interface;
+                const cb_cn = try cName(self.alloc, self.opts, cb_iface.qualified_name);
+                cb_reg_idx = idx;
+                cb_reg_cn = cb_cn;
+                try self.printI("let (_cb_holder_{d}, _cb_reg_{d}): (::core::option::Option<{s}::C_{s}>, *mut ::core::ffi::c_void) = match {s} {{\n", .{ idx, idx, ffi, cb_cn, pname });
+                self.depth += 1;
+                try self.printI("::core::option::Option::Some(_arc) => {{ let (c, r) = {s}::build_c_{s}(_arc); (::core::option::Option::Some(c), r) }}\n", .{ ffi, cb_cn });
+                try self.writeI("::core::option::Option::None => (::core::option::Option::None, ::core::ptr::null_mut()),\n");
+                self.depth -= 1;
+                try self.writeI("};\n");
+                try self.printI("let _cp{d} = _cb_holder_{d}.as_ref().map(|c| c as *const {s}::C_{s}).unwrap_or(::core::ptr::null());\n", .{ idx, idx, ffi, cb_cn });
+            } else switch (resolved) {
+                .base => |b| switch (p.mode) {
+                    .in_ => {
+                        if (b == .char) {
+                            try self.printI("let _cp{d} = {s} as ::core::ffi::c_char;\n", .{ idx, pname });
+                        } else {
+                            try self.printI("let _cp{d} = {s};\n", .{ idx, pname });
+                        }
+                    },
+                    .out => {
+                        const cty = rustBaseCType(b);
+                        try self.printI("let mut _cp{d}: {s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, cty });
+                    },
+                    .inout => {
+                        if (b == .char) {
+                            try self.printI("let mut _cp{d} = (*{s}) as ::core::ffi::c_char;\n", .{ idx, pname });
+                        } else {
+                            try self.printI("let mut _cp{d} = *{s};\n", .{ idx, pname });
+                        }
+                    },
+                },
+                .string => |bound| switch (p.mode) {
+                    .in_ => {
+                        try self.printI("let _cs{d} = unsafe {{ {s}::string_to_c({s}) }};\n", .{ idx, ffi, pname });
+                        try self.printI("let _cp{d} = _cs{d} as *const ::core::ffi::c_char;\n", .{ idx, idx });
+                    },
+                    .out => {
+                        if (bound) |n| {
+                            try self.printI("let mut _cp{d}: [::core::ffi::c_char; {d}] = [0; {d}];\n", .{ idx, n + 1, n + 1 });
+                        } else {
+                            try self.printI("let mut _cp{d}: *mut ::core::ffi::c_char = ::core::ptr::null_mut();\n", .{idx});
+                        }
+                    },
+                    .inout => {
+                        if (bound) |n| {
+                            try self.printI("let mut _cp{d} = unsafe {{ {s}::copy_bounded_str_to_c::<{d}>({s}) }};\n", .{ idx, ffi, n + 1, pname });
+                        } else {
+                            try self.printI("let mut _cp{d} = unsafe {{ {s}::string_to_c({s}) }};\n", .{ idx, ffi, pname });
+                        }
+                    },
+                },
+                .wstring => |bound| switch (p.mode) {
+                    .in_ => {
+                        try self.printI("let _cws{d} = unsafe {{ {s}::wstring_to_c({s}) }};\n", .{ idx, ffi, pname });
+                        try self.printI("let _cp{d} = _cws{d} as *const u16;\n", .{ idx, idx });
+                    },
+                    .out => {
+                        if (bound) |n| {
+                            try self.printI("let mut _cp{d}: [u16; {d}] = [0; {d}];\n", .{ idx, n + 1, n + 1 });
+                        } else {
+                            try self.printI("let mut _cp{d}: *mut u16 = ::core::ptr::null_mut();\n", .{idx});
+                        }
+                    },
+                    .inout => {
+                        if (bound) |n| {
+                            try self.printI("let mut _cp{d} = unsafe {{ {s}::copy_bounded_wstr_to_c::<{d}>({s}) }};\n", .{ idx, ffi, n + 1, pname });
+                        } else {
+                            try self.printI("let mut _cp{d} = unsafe {{ {s}::wstring_to_c({s}) }};\n", .{ idx, ffi, pname });
+                        }
+                    },
+                },
+                .sequence => |seq| {
+                    var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
+                    const elem_cty = try helper_gen.cTypeForTypeRef(seq.element.*, &.{});
+                    defer self.alloc.free(elem_cty);
+                    const qualified_elem = try qualifyFfiCType(self.alloc, ffi, elem_cty);
+                    defer self.alloc.free(qualified_elem);
+                    switch (p.mode) {
+                        .out => try self.printI("let mut _cp{d}: {s}::CSeq<{s}> = {s}::CSeq::empty();\n", .{ idx, ffi, qualified_elem, ffi }),
+                        .in_, .inout => {
+                            try self.printI("let mut _cp{d}: {s}::CSeq<{s}> = {s}::CSeq::empty();\n", .{ idx, ffi, qualified_elem, ffi });
+                            try self.writeI("unsafe {\n");
+                            self.depth += 1;
+                            try self.emitSeqToCInMethod(seq.element.*, idx, pname, ffi, qualified_elem);
+                            self.depth -= 1;
+                            try self.writeI("}\n");
+                        },
+                    }
+                },
+                .named => |td| switch (td) {
+                    .enum_ => switch (p.mode) {
+                        .in_ => try self.printI("let _cp{d} = {s}.as_raw();\n", .{ idx, pname }),
+                        .out => try self.printI("let mut _cp{d}: i32 = 0;\n", .{idx}),
+                        .inout => try self.printI("let mut _cp{d}: i32 = {s}.as_raw();\n", .{ idx, pname }),
+                    },
+                    .bitmask => |bm| switch (p.mode) {
+                        .in_ => try self.printI("let _cp{d} = {s}.bits();\n", .{ idx, pname }),
+                        .out => try self.printI("let mut _cp{d}: {s} = 0;\n", .{ idx, bitmaskCType(bm.annotations.bit_bound) }),
+                        .inout => try self.printI("let mut _cp{d} = {s}.bits();\n", .{ idx, pname }),
+                    },
+                    .struct_ => |s| {
+                        const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                        defer self.alloc.free(scn);
+                        switch (p.mode) {
+                            .in_, .inout => try self.printI("let mut _cp{d} = unsafe {{ {s}::to_c_{s}({s}) }};\n", .{ idx, ffi, scn, pname }),
+                            .out => try self.printI("let mut _cp{d}: {s}::C_{s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, ffi, scn }),
+                        }
+                    },
+                    .typedef => |t| {
+                        // Array typedef param
+                        var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
+                        const cty = try helper_gen.cTypeForTypeRef(t.type_ref, t.dimensions);
+                        defer self.alloc.free(cty);
+                        const qcty = try qualifyFfiCType(self.alloc, ffi, cty);
+                        defer self.alloc.free(qcty);
+                        try self.printI("let mut _cp{d}: {s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, qcty });
+                        if (p.mode != .out) {
+                            try self.printI("let _ = {s};\n", .{pname});
+                        }
+                    },
+                    else => try self.printI("let _cp{d} = ::core::ptr::null_mut();\n", .{idx}),
+                },
+                else => try self.printI("let _cp{d} = ::core::ptr::null_mut();\n", .{idx}),
+            }
+        }
+
+        // Invoke extern "C" function
+        try self.ind();
+        try self.print("let _raw_ret = unsafe {{ {s}::{s}_{s}(", .{ ffi, cn, op.name });
+        var call_argc: usize = 0;
+        if (!is_assoc) {
+            try self.write("_self_raw");
+            call_argc += 1;
+        }
+        for (op.params, 0..) |p, idx| {
+            if (call_argc > 0) try self.write(", ");
+            const resolved = cdr_skip.resolveAlias(p.type_ref);
+            switch (p.mode) {
+                .in_ => {
+                    if (isCPrimitive(p.type_ref) or isCallbackRef(p.type_ref)) {
+                        try self.print("_cp{d}", .{idx});
+                    } else {
+                        try self.print("&_cp{d}", .{idx});
+                    }
+                },
+                .out, .inout => {
+                    _ = resolved;
+                    try self.print("&mut _cp{d}", .{idx});
+                },
+            }
+            call_argc += 1;
+        }
+        try self.write(") };\n");
+
+        // On failed listener registration, drop the boxed listener registration so it doesn't leak.
+        if (cb_reg_idx) |cidx| {
+            if (op.return_type) |rt| {
+                if (ir.successResult(rt)) |ok| {
+                    try self.printI("if (_raw_ret as i64) != {d} && !_cb_reg_{d}.is_null() {{\n", .{ ok, cidx });
+                    self.depth += 1;
+                    try self.printI("unsafe {{ {s}::drop_failed_{s}(_cb_reg_{d}); }}\n", .{ ffi, cb_reg_cn.?, cidx });
+                    self.depth -= 1;
+                    try self.writeI("}\n");
+                } else if (isEntityRef(rt)) {
+                    try self.printI("if _raw_ret.is_null() && !_cb_reg_{d}.is_null() {{\n", .{cidx});
+                    self.depth += 1;
+                    try self.printI("unsafe {{ {s}::drop_failed_{s}(_cb_reg_{d}); }}\n", .{ ffi, cb_reg_cn.?, cidx });
+                    self.depth -= 1;
+                    try self.writeI("}\n");
+                }
+            }
+        }
+
+        // Unmarshal out/inout parameters and free temporary C allocations
+        for (op.params, 0..) |p, idx| {
+            const pname = try paramRustName(self.alloc, p.name, idx);
+            defer self.alloc.free(pname);
+            const resolved = cdr_skip.resolveAlias(p.type_ref);
+
+            if (isEntityRef(p.type_ref)) {
+                if (p.mode != .in_) {
+                    const target_rust = try self.qualifiedRustPath(resolved.named.interface.qualified_name);
+                    defer self.alloc.free(target_rust);
+                    try self.printI("*{s} = {s}::from_raw_handle(_cp{d});\n", .{ pname, target_rust, idx });
+                }
+            } else if (isCallbackRef(p.type_ref)) {
+                // Ownership transferred to provider on success (or dropped above on failure).
+            } else switch (resolved) {
+                .base => |b| if (p.mode != .in_) {
+                    if (b == .char) {
+                        try self.printI("*{s} = _cp{d} as u8;\n", .{ pname, idx });
+                    } else {
+                        try self.printI("*{s} = _cp{d};\n", .{ pname, idx });
+                    }
+                },
+                .string => |bound| switch (p.mode) {
+                    .in_ => try self.printI("unsafe {{ {s}::c_free_str(_cs{d}); }}\n", .{ ffi, idx }),
+                    .out, .inout => {
+                        if (bound) |n| {
+                            try self.printI("*{s} = unsafe {{ {s}::bounded_str_from_c::<{d}>(&_cp{d}) }};\n", .{ pname, ffi, n + 1, idx });
+                        } else {
+                            try self.printI("*{s} = unsafe {{ {s}::c_to_string(_cp{d}) }};\n", .{ pname, ffi, idx });
+                            try self.printI("unsafe {{ {s}::c_free_str(_cp{d}); }}\n", .{ ffi, idx });
+                        }
+                    },
+                },
+                .wstring => |bound| switch (p.mode) {
+                    .in_ => try self.printI("unsafe {{ {s}::c_free_wstr(_cws{d}); }}\n", .{ ffi, idx }),
+                    .out, .inout => {
+                        if (bound) |n| {
+                            try self.printI("*{s} = unsafe {{ {s}::bounded_wstr_from_c::<{d}>(&_cp{d}) }};\n", .{ pname, ffi, n + 1, idx });
+                        } else {
+                            try self.printI("*{s} = unsafe {{ {s}::c_to_wstring(_cp{d}) }};\n", .{ pname, ffi, idx });
+                            try self.printI("unsafe {{ {s}::c_free_wstr(_cp{d}); }}\n", .{ ffi, idx });
+                        }
+                    },
+                },
+                .sequence => |seq| {
+                    if (p.mode != .in_) {
+                        try self.writeI("unsafe {\n");
+                        self.depth += 1;
+                        try self.emitSeqFromCInMethod(seq.element.*, idx, pname, ffi);
+                        self.depth -= 1;
+                        try self.writeI("}\n");
+                    }
+                    try self.writeI("unsafe {\n");
+                    self.depth += 1;
+                    try self.emitSeqFreeInMethod(seq.element.*, idx, ffi);
+                    self.depth -= 1;
+                    try self.writeI("}\n");
+                },
+                .named => |td| switch (td) {
+                    .enum_ => |e| if (p.mode != .in_) {
+                        const eq = try self.qualifiedRustPath(e.qualified_name);
+                        defer self.alloc.free(eq);
+                        try self.printI("*{s} = {s}::from_raw(_cp{d});\n", .{ pname, eq, idx });
+                    },
+                    .bitmask => |bm| if (p.mode != .in_) {
+                        const bq = try self.qualifiedRustPath(bm.qualified_name);
+                        defer self.alloc.free(bq);
+                        try self.printI("*{s} = {s}::from_bits(_cp{d});\n", .{ pname, bq, idx });
+                    },
+                    .struct_ => |s| {
+                        const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                        defer self.alloc.free(scn);
+                        if (p.mode != .in_) {
+                            try self.printI("*{s} = unsafe {{ {s}::from_c_{s}(&_cp{d}) }};\n", .{ pname, ffi, scn, idx });
+                        }
+                        try self.printI("unsafe {{ {s}::free_c_{s}(&mut _cp{d}); }}\n", .{ ffi, scn, idx });
+                    },
+                    else => {},
+                },
+                else => {},
+            }
+        }
+
+        // @destructor / @finalizer retirement
+        if (!is_assoc) {
+            if (ir.isFinalizerOp(op)) {
+                try self.writeI("self.retire();\n");
+            } else if (ir.isDestructorOp(op)) {
+                if (op.return_type) |rt| {
+                    if (ir.successResult(rt)) |ok| {
+                        try self.printI("if (_raw_ret as i64) == {d} {{ self.retire(); }}\n", .{ok});
+                    } else {
+                        try self.writeI("self.retire();\n");
+                    }
+                } else {
+                    try self.writeI("self.retire();\n");
+                }
+            }
+        }
+
+        // Convert return value
+        if (is_constructor) {
+            try self.writeI("Self::from_raw_handle(_raw_ret)\n");
+            return;
+        }
+        const rt = op.return_type orelse return;
+        const resolved_rt = cdr_skip.resolveAlias(rt);
+        if (isEntityRef(rt)) {
+            const rq = try self.qualifiedRustPath(resolved_rt.named.interface.qualified_name);
+            defer self.alloc.free(rq);
+            try self.printI("{s}::from_raw_handle(_raw_ret)\n", .{rq});
+        } else if (isCallbackRef(rt)) {
+            const rcn = try cName(self.alloc, self.opts, resolved_rt.named.interface.qualified_name);
+            defer self.alloc.free(rcn);
+            try self.printI("unsafe {{ {s}::recover_c_{s}(_raw_ret) }}\n", .{ ffi, rcn });
+        } else switch (resolved_rt) {
+            .string => try self.printI("unsafe {{ {s}::c_to_string(_raw_ret) }}\n", .{ffi}),
+            .wstring => try self.printI("unsafe {{ {s}::c_to_wstring(_raw_ret) }}\n", .{ffi}),
+            .base => |b| if (b == .char) {
+                try self.writeI("_raw_ret as u8\n");
+            } else {
+                try self.writeI("_raw_ret\n");
+            },
+            .named => |td| switch (td) {
+                .enum_ => |e| {
+                    const eq = try self.qualifiedRustPath(e.qualified_name);
+                    defer self.alloc.free(eq);
+                    try self.printI("{s}::from_raw(_raw_ret)\n", .{eq});
+                },
+                .bitmask => |bm| {
+                    const bq = try self.qualifiedRustPath(bm.qualified_name);
+                    defer self.alloc.free(bq);
+                    try self.printI("{s}::from_bits(_raw_ret)\n", .{bq});
+                },
+                .struct_ => |s| {
+                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(scn);
+                    try self.printI("let mut _ret_c = _raw_ret;\n", .{});
+                    try self.printI("let _ret_rs = unsafe {{ {s}::from_c_{s}(&_ret_c) }};\n", .{ ffi, scn });
+                    try self.printI("unsafe {{ {s}::free_c_{s}(&mut _ret_c); }}\n", .{ ffi, scn });
+                    try self.writeI("_ret_rs\n");
+                },
+                else => try self.writeI("_raw_ret\n"),
+            },
+            else => try self.writeI("_raw_ret\n"),
+        }
+    }
+
+    fn emitEntityAttr(self: *Writer, iface: *const ir.Interface, owner: *const ir.Interface, attr: ir.Attribute) !void {
+        const get_op = ir.Operation{
+            .name = try std.fmt.allocPrint(self.alloc, "get_{s}", .{attr.name}),
+            .span = attr.span,
+            .is_oneway = false,
+            .return_type = attr.type_ref,
+            .params = &.{},
+            .raises = &.{},
+            .raw = &.{},
+        };
+        defer self.alloc.free(get_op.name);
+        try self.emitEntityMethod(iface, owner, &get_op, false, false);
+
+        if (!attr.readonly) {
+            const set_params = [_]ir.Parameter{.{
+                .name = "value",
+                .span = attr.span,
+                .mode = .in_,
+                .type_ref = attr.type_ref,
+                .raw = &.{},
+            }};
+            const set_op = ir.Operation{
+                .name = try std.fmt.allocPrint(self.alloc, "set_{s}", .{attr.name}),
+                .span = attr.span,
+                .is_oneway = false,
+                .return_type = null,
+                .params = &set_params,
+                .raises = &.{},
+                .raw = &.{},
+            };
+            defer self.alloc.free(set_op.name);
+            try self.emitEntityMethod(iface, owner, &set_op, false, false);
+        }
+    }
+
+    fn emitSeqToCInMethod(
+        self: *Writer,
+        elem: ir.TypeRef,
+        idx: usize,
+        pname: []const u8,
+        ffi: []const u8,
+        qualified_elem: []const u8,
+    ) anyerror!void {
+        const elem_r = cdr_skip.resolveAlias(elem);
+        try self.printI("let _n = {s}.len();\n", .{pname});
+        try self.printI("let _buf = if _n > 0 {{ {s}::c_alloc(_n * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ ffi, qualified_elem, qualified_elem });
+        try self.writeI("if !_buf.is_null() {\n");
+        self.depth += 1;
+        try self.writeI("for _i in 0.._n {\n");
+        self.depth += 1;
+        switch (elem_r) {
+            .base => |b| {
+                if (b == .char) {
+                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i] as ::core::ffi::c_char);\n", .{pname});
+                } else {
+                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i]);\n", .{pname});
+                }
+            },
+            .string => |bound| if (bound) |n| {
+                try self.printI("::core::ptr::write(_buf.add(_i), {s}::copy_bounded_str_to_c::<{d}>(&{s}[_i]));\n", .{ ffi, n + 1, pname });
+            } else {
+                try self.printI("::core::ptr::write(_buf.add(_i), {s}::string_to_c(&{s}[_i]));\n", .{ ffi, pname });
+            },
+            .wstring => |bound| if (bound) |n| {
+                try self.printI("::core::ptr::write(_buf.add(_i), {s}::copy_bounded_wstr_to_c::<{d}>(&{s}[_i]));\n", .{ ffi, n + 1, pname });
+            } else {
+                try self.printI("::core::ptr::write(_buf.add(_i), {s}::wstring_to_c(&{s}[_i]));\n", .{ ffi, pname });
+            },
+            .sequence => |inner_seq| {
+                // Nested sequence (e.g. OctetSeqSeq)
+                var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
+                const inner_cty = try helper_gen.cTypeForTypeRef(inner_seq.element.*, &.{});
+                defer self.alloc.free(inner_cty);
+                const q_inner = try qualifyFfiCType(self.alloc, ffi, inner_cty);
+                defer self.alloc.free(q_inner);
+                try self.printI("let _in = {s}[_i].len();\n", .{pname});
+                try self.printI("let _ibuf = if _in > 0 {{ {s}::c_alloc(_in * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ ffi, q_inner, q_inner });
+                try self.printI("if !_ibuf.is_null() {{ ::core::ptr::copy_nonoverlapping({s}[_i].as_ptr() as *const {s}, _ibuf, _in); }}\n", .{ pname, q_inner });
+                try self.printI("::core::ptr::write(_buf.add(_i), {s}::CSeq {{ _maximum: _in as u32, _length: _in as u32, _buffer: _ibuf, _release: _in > 0 }});\n", .{ffi});
+            },
+            .named => |td| switch (td) {
+                .enum_ => try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].as_raw());\n", .{pname}),
+                .bitmask => try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].bits());\n", .{pname}),
+                .struct_ => |s| {
+                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(scn);
+                    try self.printI("::core::ptr::write(_buf.add(_i), {s}::to_c_{s}(&{s}[_i]));\n", .{ ffi, scn, pname });
+                },
+                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
+                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].raw_handle());\n", .{pname});
+                },
+                .typedef => |t| {
+                    _ = t;
+                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i]);\n", .{pname});
+                },
+                else => {},
+            },
+            else => {},
+        }
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        try self.printI("_cp{d} = {s}::CSeq {{ _maximum: _n as u32, _length: _n as u32, _buffer: _buf, _release: _n > 0 }};\n", .{ idx, ffi });
+    }
+
+    fn emitSeqFromCInMethod(
+        self: *Writer,
+        elem: ir.TypeRef,
+        idx: usize,
+        pname: []const u8,
+        ffi: []const u8,
+    ) anyerror!void {
+        const elem_r = cdr_skip.resolveAlias(elem);
+        try self.printI("{s}.clear();\n", .{pname});
+        try self.printI("if !_cp{d}._buffer.is_null() && _cp{d}._length > 0 {{\n", .{ idx, idx });
+        self.depth += 1;
+        try self.printI("let _n = _cp{d}._length as usize;\n", .{idx});
+        try self.printI("{s}.reserve(_n);\n", .{pname});
+        try self.writeI("for _i in 0.._n {\n");
+        self.depth += 1;
+        switch (elem_r) {
+            .base => |b| {
+                if (b == .char) {
+                    try self.printI("{s}.push((*_cp{d}._buffer.add(_i)) as u8);\n", .{ pname, idx });
+                } else {
+                    try self.printI("{s}.push(*_cp{d}._buffer.add(_i));\n", .{ pname, idx });
+                }
+            },
+            .string => |bound| if (bound) |n| {
+                try self.printI("{s}.push({s}::bounded_str_from_c::<{d}>(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, n + 1, idx });
+            } else {
+                try self.printI("{s}.push({s}::c_to_string(*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, idx });
+            },
+            .wstring => |bound| if (bound) |n| {
+                try self.printI("{s}.push({s}::bounded_wstr_from_c::<{d}>(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, n + 1, idx });
+            } else {
+                try self.printI("{s}.push({s}::c_to_wstring(*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, idx });
+            },
+            .sequence => {
+                try self.printI("let _sub = &*_cp{d}._buffer.add(_i);\n", .{idx});
+                try self.printI("let _v = if !_sub._buffer.is_null() && _sub._length > 0 {{ ::core::slice::from_raw_parts(_sub._buffer, _sub._length as usize).to_vec() }} else {{ ::std::vec::Vec::new() }};\n", .{});
+                try self.printI("{s}.push(_v);\n", .{pname});
+            },
+            .named => |td| switch (td) {
+                .enum_ => |e| {
+                    const eq = try self.qualifiedRustPath(e.qualified_name);
+                    defer self.alloc.free(eq);
+                    try self.printI("{s}.push({s}::from_raw(*_cp{d}._buffer.add(_i)));\n", .{ pname, eq, idx });
+                },
+                .bitmask => |bm| {
+                    const bq = try self.qualifiedRustPath(bm.qualified_name);
+                    defer self.alloc.free(bq);
+                    try self.printI("{s}.push({s}::from_bits(*_cp{d}._buffer.add(_i)));\n", .{ pname, bq, idx });
+                },
+                .struct_ => |s| {
+                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(scn);
+                    try self.printI("{s}.push({s}::from_c_{s}(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, scn, idx });
+                },
+                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
+                    const iq = try self.qualifiedRustPath(iface.qualified_name);
+                    defer self.alloc.free(iq);
+                    try self.printI("{s}.push({s}::from_raw_handle(*_cp{d}._buffer.add(_i)).unwrap_or_else({s}::nil));\n", .{ pname, iq, idx, iq });
+                },
+                .typedef => {
+                    try self.printI("{s}.push(*_cp{d}._buffer.add(_i));\n", .{ pname, idx });
+                },
+                else => {},
+            },
+            else => {},
+        }
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    fn emitSeqFreeInMethod(self: *Writer, elem: ir.TypeRef, idx: usize, ffi: []const u8) anyerror!void {
+        const elem_r = cdr_skip.resolveAlias(elem);
+        var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
+        const elem_cty = try helper_gen.cTypeForTypeRef(elem, &.{});
+        defer self.alloc.free(elem_cty);
+        const q_elem = try qualifyFfiCType(self.alloc, ffi, elem_cty);
+        defer self.alloc.free(q_elem);
+
+        try self.printI("if !_cp{d}._buffer.is_null() && _cp{d}._release {{\n", .{ idx, idx });
+        self.depth += 1;
+        if (FfiGen.cValueNeedsFree(elem)) {
+            try self.printI("for _i in 0..(_cp{d}._length as usize) {{\n", .{idx});
+            self.depth += 1;
+            switch (elem_r) {
+                .string => |b| if (b == null) try self.printI("{s}::c_free_str(*_cp{d}._buffer.add(_i));\n", .{ ffi, idx }),
+                .wstring => |b| if (b == null) try self.printI("{s}::c_free_wstr(*_cp{d}._buffer.add(_i));\n", .{ ffi, idx }),
+                .sequence => |inner_seq| {
+                    const inner_cty = try helper_gen.cTypeForTypeRef(inner_seq.element.*, &.{});
+                    defer self.alloc.free(inner_cty);
+                    const q_inner = try qualifyFfiCType(self.alloc, ffi, inner_cty);
+                    defer self.alloc.free(q_inner);
+                    try self.printI("let _sub = &mut *_cp{d}._buffer.add(_i);\n", .{idx});
+                    try self.printI("if !_sub._buffer.is_null() && _sub._release {{\n", .{});
+                    self.depth += 1;
+                    try self.printI("let _scap = (_sub._maximum as usize).max(_sub._length as usize);\n", .{});
+                    try self.printI("{s}::c_free(_sub._buffer as *mut ::core::ffi::c_void, _scap * ::core::mem::size_of::<{s}>());\n", .{ ffi, q_inner });
+                    self.depth -= 1;
+                    try self.writeI("}\n");
+                },
+                .named => |td| if (td == .struct_) {
+                    const scn = try cName(self.alloc, self.opts, td.struct_.qualified_name);
+                    defer self.alloc.free(scn);
+                    try self.printI("{s}::free_c_{s}(&mut *_cp{d}._buffer.add(_i));\n", .{ ffi, scn, idx });
+                },
+                else => {},
+            }
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+        try self.printI("let _cap = (_cp{d}._maximum as usize).max(_cp{d}._length as usize);\n", .{ idx, idx });
+        try self.printI("{s}::c_free(_cp{d}._buffer as *mut ::core::ffi::c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ ffi, idx, q_elem });
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
+};
+
+fn qualifyFfiCType(alloc: std.mem.Allocator, ffi: []const u8, cty: []const u8) ![]u8 {
+    if (std.mem.startsWith(u8, cty, "C_")) {
+        return std.fmt.allocPrint(alloc, "{s}::{s}", .{ ffi, cty });
+    }
+    if (std.mem.startsWith(u8, cty, "CSeq<") and cty[cty.len - 1] == '>') {
+        const inner = try qualifyFfiCType(alloc, ffi, cty[5 .. cty.len - 1]);
+        defer alloc.free(inner);
+        return std.fmt.allocPrint(alloc, "{s}::CSeq<{s}>", .{ ffi, inner });
+    }
+    if (cty.len > 2 and cty[0] == '[') {
+        if (std.mem.lastIndexOf(u8, cty, "; ")) |semi| {
+            const inner = try qualifyFfiCType(alloc, ffi, cty[1..semi]);
+            defer alloc.free(inner);
+            return std.fmt.allocPrint(alloc, "[{s}{s}", .{ inner, cty[semi..] });
+        }
+    }
+    return alloc.dupe(u8, cty);
+}

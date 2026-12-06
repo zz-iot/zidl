@@ -268,3 +268,16 @@ C extensions (`test/integration/python/test_entity.py`, `test_rich.py`) when Pyt
 headers (and `python3.lib` on Windows) are available.
 `zig build python-runtime` installs the versioned `py3-none-any` wheel under
 `zig-out/share/python/`.
+
+`zig build test-rust-runtime` (also run under `zig build test` when `cargo` is
+available) runs `cargo test --offline` on `packages/zidl-cdr-rust/` in both default
+(`std`) and `--no-default-features` (`no_std + alloc`) modes, including independent
+wire vectors, negative input checks, and compile-fail lifetime/API-level doctests.
+`zig build test-rust-cdr` compiles and runs generated `-b rust` codecs against the
+shared `xcdr_known_answer` vectors, feature/negative fixtures
+(`test/integration/rust_cdr/test_features.rs`), `--no-typesupport` (zero `zidl_cdr`
+dependency), and `--split-files`.
+`zig build test-rust-interfaces` compiles and runs generated `-b rust --generate-interfaces`
+C-ABI wrappers against native C (`test/integration/rust/test_entity.rs`, `test_rich.rs`),
+including handle retirement, foreign-thread panic-contained callbacks, and C-vs-Rust
+`sizeof`/`offsetof` ABI layout probes.

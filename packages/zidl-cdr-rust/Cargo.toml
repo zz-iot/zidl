@@ -1,0 +1,15 @@
+[package]
+name = "zidl-cdr"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "Apache-2.0"
+description = "Pure-Rust OMG XCDR1/XCDR2 serialization runtime for zidl-generated Rust types"
+
+[lib]
+name = "zidl_cdr"
+path = "src/lib.rs"
+
+[features]
+default = ["std"]
+std = []
