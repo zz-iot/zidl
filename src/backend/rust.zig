@@ -405,7 +405,7 @@ const Generator = struct {
         }
 
         if (self.opts.generate_interfaces) {
-            try rust_capi.emitFfiModule(self.alloc, self.spec, self.opts, self.out);
+            try rust_capi.emitFfiModule(self.alloc, self.spec, &self.opts, self.out);
         }
 
         if (wrap_mod) {
@@ -445,9 +445,9 @@ const Generator = struct {
                 .native => {},
                 .interface => |iface| if (self.opts.generate_interfaces) {
                     if (ir.isCallbackInterface(iface)) {
-                        try rust_capi.emitCallbackTrait(self.alloc, self.out, self.opts, self.mod_depth, self.depth, iface);
+                        try rust_capi.emitCallbackTrait(self.alloc, self.out, &self.opts, self.mod_depth, self.depth, iface);
                     } else {
-                        try rust_capi.emitEntityStruct(self.alloc, self.out, self.opts, self.mod_depth, self.depth, iface);
+                        try rust_capi.emitEntityStruct(self.alloc, self.out, &self.opts, self.mod_depth, self.depth, iface);
                     }
                 },
             },
@@ -2789,7 +2789,7 @@ const Generator = struct {
                     return;
                 }
                 const needs_dh = !cdr_skip.isPrimitiveElement(seq.element.*);
-                const min_sz = minElemWireSize(elem_r);
+                const min_sz = minElemWireSize(elem_r, self.wire_key);
                 const is_app_struct = (elem_r == .named and elem_r.named == .struct_ and elem_r.named.struct_.annotations.extensibility == .appendable);
                 if (needs_dh) {
                     try self.printI("let {s} = _r.dheader_scope_if_xcdr2(|_r| {{\n", .{var_name});
@@ -2999,11 +2999,43 @@ const Generator = struct {
         };
     }
 
-    fn minElemWireSize(tr: ir.TypeRef) usize {
-        return minElemWireSizeDepth(tr, 0);
+    fn minElemWireSize(tr: ir.TypeRef, wire_key: bool) usize {
+        return minElemWireSizeDepth(tr, wire_key, 0);
     }
 
-    fn minElemWireSizeDepth(tr: ir.TypeRef, depth: usize) usize {
+    fn structHasKeyDeep(s: *const ir.Struct, depth: usize) bool {
+        if (depth >= 64) return false;
+        if (s.base) |b| {
+            if (b == .struct_ and structHasKeyDeep(b.struct_, depth + 1)) return true;
+        }
+        for (s.members) |m| {
+            if (m.annotations.is_key) return true;
+        }
+        return false;
+    }
+
+    fn minStructMembersWireSize(s: *const ir.Struct, wire_key: bool, key_only: bool, depth: usize) usize {
+        if (depth >= 64) return 0;
+        var sum: usize = 0;
+        if (s.base) |b| {
+            if (b == .struct_) {
+                sum = sum +| minStructMembersWireSize(b.struct_, wire_key, key_only, depth + 1);
+            }
+        }
+        for (s.members) |m| {
+            if (key_only and !m.annotations.is_key) continue;
+            if (m.annotations.is_optional) {
+                sum = sum +| 1;
+            } else {
+                var msz = minElemWireSizeDepth(m.type_ref, wire_key, depth + 1);
+                for (m.dimensions) |d| msz = msz *| @as(usize, @intCast(d));
+                sum = sum +| msz;
+            }
+        }
+        return sum;
+    }
+
+    fn minElemWireSizeDepth(tr: ir.TypeRef, wire_key: bool, depth: usize) usize {
         if (depth >= 64) return 0;
         return switch (cdr_skip.resolveAlias(tr)) {
             .base => |b| cdr_skip.baseWireSize(b) orelse 1,
@@ -3015,9 +3047,9 @@ const Generator = struct {
                 .enum_ => |e| bitBoundBytes(e.annotations.bit_bound),
                 .bitmask => |bm| bitBoundBytes(bm.annotations.bit_bound),
                 .bitset => 1,
-                .union_ => |u| minElemWireSizeDepth(u.discriminant, depth + 1),
+                .union_ => |u| minElemWireSizeDepth(u.discriminant, wire_key, depth + 1),
                 .typedef => |t| blk: {
-                    var sz = minElemWireSizeDepth(t.type_ref, depth + 1);
+                    var sz = minElemWireSizeDepth(t.type_ref, wire_key, depth + 1);
                     for (t.dimensions) |d| sz = sz *| @as(usize, @intCast(d));
                     break :blk sz;
                 },
@@ -3025,22 +3057,8 @@ const Generator = struct {
                     .mutable => 4,
                     .appendable => 0,
                     .final => blk: {
-                        var sum: usize = 0;
-                        if (s.base) |b| {
-                            if (b == .struct_) {
-                                sum = sum +| minElemWireSizeDepth(.{ .named = b }, depth + 1);
-                            }
-                        }
-                        for (s.members) |m| {
-                            if (m.annotations.is_optional) {
-                                sum = sum +| 1;
-                            } else {
-                                var msz = minElemWireSizeDepth(m.type_ref, depth + 1);
-                                for (m.dimensions) |d| msz = msz *| @as(usize, @intCast(d));
-                                sum = sum +| msz;
-                            }
-                        }
-                        break :blk sum;
+                        const key_only = wire_key and structHasKeyDeep(s, 0);
+                        break :blk minStructMembersWireSize(s, wire_key, key_only, depth);
                     },
                 },
                 else => 0,
@@ -3217,6 +3235,22 @@ test "rust backend: nested @key structs use recursive serialize_key_value / dese
     try testing.expect(std.mem.indexOf(u8, code, "pub fn deserialize_key_value") != null);
     try testing.expect(std.mem.indexOf(u8, code, "self.inner.serialize_key_value(_w)?;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "InnerKey::deserialize_key_value(_r)?") != null);
+
+    // Key-only sequence of keyed struct must use key-only element minimum wire size (4),
+    // while full deserialization uses full element minimum wire size (8).
+    const seq_src =
+        \\@final struct InnerSeqKey {
+        \\    @key long id;
+        \\    long payload;
+        \\};
+        \\@final struct OuterSeqKey {
+        \\    @key sequence<InnerSeqKey> items;
+        \\};
+    ;
+    const seq_code = try parseAndGenerateRust(testing.allocator, seq_src, .{ .input_stem = "seq_key" });
+    defer testing.allocator.free(seq_code);
+    try testing.expect(std.mem.indexOf(u8, seq_code, "read_count(::core::option::Option::None, 8)") != null);
+    try testing.expect(std.mem.indexOf(u8, seq_code, "read_count(::core::option::Option::None, 4)") != null);
 }
 
 test "rust backend: minElemWireSize bounds struct/union/array sequence counts and caps Vec prealloc" {
@@ -3327,6 +3361,7 @@ test "rust backend: --generate-interfaces rejects union, map, bitset, and fixed_
     const mixed =
         \\union PureU switch (long) { case 1: long a; };
         \\struct PureS { PureU u; map<long, long> m; };
+        \\struct CleanData { string name; long n; };
         \\interface CleanI { long ping(in long x); };
     ;
     const ok_code = try parseAndGenerateRust(testing.allocator, mixed, .{
@@ -3336,6 +3371,10 @@ test "rust backend: --generate-interfaces rejects union, map, bitset, and fixed_
     });
     defer testing.allocator.free(ok_code);
     try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct CleanI") != null);
+    // Supported standalone data struct must still export C mirror & helpers for cross-file imports.
+    try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct C_CleanData") != null);
+    try testing.expect(std.mem.indexOf(u8, ok_code, "pub unsafe fn to_c_CleanData(") != null);
+    try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct C_PureS") == null);
 }
 
 test "rust backend: --split-files with --rust-module exports unions, interfaces, and zzdds wrappers" {
@@ -3389,4 +3428,227 @@ test "rust backend: --split-files with --rust-module exports unions, interfaces,
     const sub_rs = try tmp.dir.readFileAlloc(testing.io, "Sub.rs", testing.allocator, .limited(64 * 1024));
     defer testing.allocator.free(sub_rs);
     try testing.expect(std.mem.indexOf(u8, sub_rs, "pub use super::_split_demo_impl::bindings::Sub::*;") != null);
+}
+
+test "rust backend: exceptions, constants, bounds, bit_bound widths, unions, keyless structs, and import overrides" {
+    const testing = std.testing;
+    const src =
+        \\module Ext {
+        \\    struct ExtData { long x; };
+        \\};
+        \\module AllFeat {
+        \\    const boolean C_BOOL = TRUE;
+        \\    const char C_CHAR = 'a';
+        \\    const wchar C_WCHAR = L'b';
+        \\    const octet C_OCT = 255;
+        \\    const short C_I16 = -12;
+        \\    const unsigned short C_U16 = 34;
+        \\    const long C_I32 = -56;
+        \\    const unsigned long C_U32 = 78;
+        \\    const long long C_I64 = -90;
+        \\    const unsigned long long C_U64 = 123;
+        \\    const float C_F32 = 1.5;
+        \\    const double C_F64 = 2.25;
+        \\    const string C_STR = "a\nb\rc\td\\e\"f";
+        \\    const wstring C_WSTR = L"wide\n";
+        \\    const long C_REF = C_I32;
+        \\
+        \\    @bit_bound(8) enum E8 { E8_A, E8_B };
+        \\    @bit_bound(16) enum E16 { E16_A, E16_B };
+        \\    @bit_bound(64) enum E64 { E64_A, E64_B };
+        \\    @bit_bound(8) bitmask B8 { B8_A };
+        \\    @bit_bound(32) bitmask B32 { B32_A };
+        \\    @bit_bound(64) bitmask B64 { B64_A };
+        \\
+        \\    typedef fixed<10, 2> Money;
+        \\    typedef sequence<octet, 8> SmallBytes;
+        \\    typedef sequence<long, 8> SmallLongs;
+        \\    typedef sequence<string<12>, 4> SmallStrings;
+        \\    typedef map<string<8>, long, 4> SmallMap;
+        \\    typedef long Grid[2][3];
+        \\
+        \\    exception Failure {
+        \\        long code;
+        \\        string reason;
+        \\    };
+        \\
+        \\    @final struct KeylessFinal {
+        \\        @default(TRUE) boolean flag;
+        \\        @default(-5) short s16;
+        \\        @default(1.25) float f32;
+        \\        @default(2.5) double f64;
+        \\        @default("hi") string<16> bstr;
+        \\        wstring<16> bwstr;
+        \\        SmallBytes sbytes;
+        \\        SmallLongs slongs;
+        \\        SmallStrings sstrs;
+        \\        SmallMap smap;
+        \\        Grid grid;
+        \\        Money money;
+        \\        E8 e8;
+        \\        E16 e16;
+        \\        E64 e64;
+        \\        B8 b8;
+        \\        B32 b32;
+        \\        B64 b64;
+        \\        Ext::ExtData ext_ref;
+        \\    };
+        \\    @appendable struct KeylessApp { long a; };
+        \\    @mutable struct KeylessMut { @id(1) long a; };
+        \\    @mutable struct KeyedMut {
+        \\        @id(1) @key long k;
+        \\        @id(2) @optional string v;
+        \\    };
+        \\    @final union CharUnion switch (char) {
+        \\        case 120: long x;
+        \\        default: short d;
+        \\    };
+        \\    @final union U32Union switch (unsigned long) {
+        \\        case 1: long a;
+        \\        case 2: string b;
+        \\    };
+        \\    @appendable union ShortUnion switch (short) {
+        \\        case -1: long neg;
+        \\        default: octet other;
+        \\    };
+        \\};
+    ;
+    const overrides = [_][]const u8{"Ext=crate::ext_mod"};
+    const code = try parseAndGenerateRust(testing.allocator, src, .{
+        .input_stem = "allfeat",
+        .type_prefix = "Pfx_",
+        .rust_module = "wrap",
+        .rust_import_modules = &overrides,
+        .generate_zzdds_wrappers = true,
+    });
+    defer testing.allocator.free(code);
+
+    try testing.expect(std.mem.indexOf(u8, code, "pub mod wrap") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub struct Pfx_Failure") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "impl ::core::fmt::Display for Pfx_Failure") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "impl ::core::error::Error for Pfx_Failure") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "crate::ext_mod::Pfx_ExtData") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub const C_BOOL: bool = true;") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub struct Pfx_B64(pub u64);") != null);
+
+    // Also cover fixed_pt in --no-typesupport mode
+    const decl_code = try parseAndGenerateRust(testing.allocator, src, .{
+        .input_stem = "allfeat_decl",
+        .no_typesupport = true,
+    });
+    defer testing.allocator.free(decl_code);
+    try testing.expect(std.mem.indexOf(u8, decl_code, "pub type Money = i128;") != null);
+}
+
+test "rust backend: --generate-interfaces derived structs, attributes, all param/return kinds, and imports" {
+    const testing = std.testing;
+    const src =
+        \\module Dep {
+        \\    struct DepCfg { string label; };
+        \\    @callback interface DepCb { void on_dep(in DepCfg c); };
+        \\    interface DepBase {
+        \\        long base_op(in long x);
+        \\        attribute long base_attr;
+        \\        readonly attribute string base_ro;
+        \\    };
+        \\};
+        \\module Full {
+        \\    const long OK = 0;
+        \\    const long DEL = 9;
+        \\    @success_result(OK) @retired_result(DEL) typedef long RC;
+        \\    @bit_bound(8) bitmask Mask8 { M8_A };
+        \\    @bit_bound(16) bitmask Mask16 { M16_A };
+        \\    @bit_bound(32) bitmask Mask32 { M32_A };
+        \\    @bit_bound(64) bitmask Mask64 { M64_A };
+        \\    enum Kind { K_A, K_B };
+        \\    native RawPtr;
+        \\    typedef long Vec4[4];
+        \\    typedef string StrArr[2];
+        \\    typedef sequence<wstring> WStrSeq;
+        \\    typedef sequence<long> LongSeq;
+        \\
+        \\    struct BaseCfg {
+        \\        string bname;
+        \\        @optional long bopt;
+        \\        @optional string bopt_str;
+        \\    };
+        \\    struct ChildCfg : BaseCfg {
+        \\        wstring wlabel;
+        \\        string<12> bstr;
+        \\        wstring<12> bwstr;
+        \\        Vec4 nums;
+        \\        StrArr names;
+        \\        WStrSeq wseq;
+        \\        Dep::DepBase entity_ref;
+        \\        RawPtr opaque_ptr;
+        \\    };
+        \\
+        \\    @callback interface BaseListener {
+        \\        void on_base(in char c, in wstring ws, in Kind k, in Mask16 m);
+        \\    };
+        \\    @callback interface ChildListener : BaseListener {
+        \\        void on_child(in string s, in ChildCfg cfg, in LongSeq seq, in Vec4 arr, in Dep::DepBase ent);
+        \\    };
+        \\
+        \\    @standalone interface RichSvc : Dep::DepBase {
+        \\        @constructor RichSvc open(in ChildCfg c, in ChildListener l);
+        \\        @static long total();
+        \\        @destructor RC close();
+        \\        @finalizer void drop_now();
+        \\
+        \\        attribute long rw_long;
+        \\        readonly attribute string ro_str;
+        \\        attribute wstring rw_wstr;
+        \\        attribute char rw_char;
+        \\        attribute Kind rw_kind;
+        \\        attribute Mask8 rw_m8;
+        \\        attribute Mask16 rw_m16;
+        \\        attribute Mask32 rw_m32;
+        \\        attribute Mask64 rw_m64;
+        \\        attribute ChildCfg rw_cfg;
+        \\        attribute LongSeq rw_seq;
+        \\        attribute RawPtr rw_ptr;
+        \\
+        \\        RC all_modes(
+        \\            in string s_in, out string s_out, inout string s_io,
+        \\            in string<8> bs_in, out string<8> bs_out, inout string<8> bs_io,
+        \\            in wstring ws_in, out wstring ws_out, inout wstring ws_io,
+        \\            in wstring<8> bws_in, out wstring<8> bws_out, inout wstring<8> bws_io,
+        \\            in char c_in, out char c_out, inout char c_io,
+        \\            in Kind k_in, out Kind k_out, inout Kind k_io,
+        \\            in Mask32 m_in, out Mask32 m_out, inout Mask32 m_io,
+        \\            in ChildCfg cfg_in, out ChildCfg cfg_out, inout ChildCfg cfg_io,
+        \\            in Vec4 arr_in, out Vec4 arr_out, inout Vec4 arr_io,
+        \\            in RawPtr ptr_in, out RawPtr ptr_out, inout RawPtr ptr_io,
+        \\            in Dep::DepBase ent_in, out Dep::DepBase ent_out, inout Dep::DepBase ent_io
+        \\        );
+        \\        RC set_cb(in ChildListener l);
+        \\        ChildListener get_cb();
+        \\        Dep::DepBase make_dep(in Dep::DepCb cb);
+        \\        boolean ret_bool();
+        \\        float ret_f32();
+        \\        double ret_f64();
+        \\    };
+        \\};
+    ;
+    const overrides = [_][]const u8{"Dep=crate::dep"};
+    const code = try parseAndGenerateRust(testing.allocator, src, .{
+        .input_stem = "full_iface",
+        .no_typesupport = true,
+        .generate_interfaces = true,
+        .rust_import_modules = &overrides,
+        .handle_retire_hook = "my_retire",
+        .handle_retire_query = "my_is_retired",
+        .listener_failure_report = "my_fail_report",
+    });
+    defer testing.allocator.free(code);
+
+    try testing.expect(std.mem.indexOf(u8, code, "pub use crate::dep::__zidl_ffi::{C_Dep_DepCfg,") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub use crate::dep::__zidl_ffi::{C_Dep_DepCb,") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub fn get_rw_cfg(&self)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub fn set_rw_cfg(&self") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub fn get_base_ro(&self)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "pub fn get_cb(&self)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "recover_c_Full_ChildListener") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "free_c_Full_BaseCfg(&mut val._base)") != null);
 }

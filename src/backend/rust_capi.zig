@@ -131,7 +131,7 @@ fn collectUpcastPaths(
     }
 }
 
-fn cName(alloc: std.mem.Allocator, opts: interface.Options, qname: []const u8) ![]u8 {
+fn cName(alloc: std.mem.Allocator, opts: *const interface.Options, qname: []const u8) ![]u8 {
     return interface.prefixedCNameFromQualified(alloc, qname, opts.type_prefix);
 }
 
@@ -180,7 +180,7 @@ fn paramRustName(alloc: std.mem.Allocator, name: []const u8, idx: usize) ![]u8 {
 pub fn emitCallbackTrait(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
-    opts: interface.Options,
+    opts: *const interface.Options,
     mod_depth: usize,
     indent: usize,
     iface: *const ir.Interface,
@@ -217,7 +217,7 @@ pub fn emitCallbackTrait(
 pub fn emitEntityStruct(
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
-    opts: interface.Options,
+    opts: *const interface.Options,
     mod_depth: usize,
     indent: usize,
     iface: *const ir.Interface,
@@ -230,45 +230,8 @@ pub fn emitEntityStruct(
     const ffi = try w.ffiPrefix();
     defer alloc.free(ffi);
 
-    // Handle trait for ergonomic subtype passing (`&gear` accepted where `&impl PartHandle` expected).
-    // Marked `unsafe` because returning an invalid non-null pointer causes UB in the C provider.
-    try w.write("\n");
-    try w.writeI("/// # Safety\n");
-    try w.writeI("/// Implementors must only return null or a live native handle pointer of this interface type.\n");
-    try w.printI("pub unsafe trait {s}Handle {{\n", .{name});
-    w.depth += 1;
-    try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void;\n", .{cn});
-    w.depth -= 1;
-    try w.writeI("}\n\n");
+    try w.emitEntityHeaderAndHandle(name, cn, ffi);
 
-    // Wrapper struct
-    try w.writeI("#[derive(Clone, Debug)]\n");
-    try w.printI("pub struct {s} {{\n", .{name});
-    w.depth += 1;
-    try w.printI("handle: {s}::EntityHandle,\n", .{ffi});
-    w.depth -= 1;
-    try w.writeI("}\n\n");
-
-    // PartialEq / Eq by live native pointer identity
-    try w.printI("impl ::core::cmp::PartialEq for {s} {{\n", .{name});
-    w.depth += 1;
-    try w.writeI("fn eq(&self, other: &Self) -> bool {\n");
-    w.depth += 1;
-    try w.writeI("!self.is_retired() && !other.is_retired() && self.raw_handle() == other.raw_handle()\n");
-    w.depth -= 1;
-    try w.writeI("}\n");
-    w.depth -= 1;
-    try w.writeI("}\n");
-    try w.printI("impl ::core::cmp::Eq for {s} {{}}\n\n", .{name});
-
-    // Own handle trait impl
-    try w.printI("unsafe impl {s}Handle for {s} {{\n", .{ name, name });
-    w.depth += 1;
-    try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{ self.raw_handle() }}\n", .{cn});
-    w.depth -= 1;
-    try w.writeI("}\n");
-
-    // Upcast paths to all ancestor bases
     var upcasts = std.ArrayListUnmanaged(UpcastPath).empty;
     defer {
         for (upcasts.items) |u| alloc.free(u.steps);
@@ -278,98 +241,8 @@ pub fn emitEntityStruct(
     defer seen_bases.deinit(alloc);
     try collectUpcastPaths(alloc, iface, &.{}, &upcasts, &seen_bases);
 
-    for (upcasts.items) |up| {
-        const base_rust = try w.qualifiedRustPath(up.target.qualified_name);
-        defer alloc.free(base_rust);
-        const base_cn = try cName(alloc, opts, up.target.qualified_name);
-        defer alloc.free(base_cn);
-
-        try w.printI("unsafe impl {s}Handle for {s} {{\n", .{ base_rust, name });
-        w.depth += 1;
-        try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{\n", .{base_cn});
-        w.depth += 1;
-        try w.writeI("let ::core::option::Option::Some(_guard) = self.handle.enter_call() else { return ::core::ptr::null_mut(); };\n");
-        try w.writeI("let mut _h = _guard.raw();\n");
-        for (up.steps) |step| {
-            const from_cn = try cName(alloc, opts, step.from.qualified_name);
-            defer alloc.free(from_cn);
-            const to_cn = try cName(alloc, opts, step.to.qualified_name);
-            defer alloc.free(to_cn);
-            try w.printI("_h = unsafe {{ {s}::{s}_as_{s}(_h) }};\n", .{ ffi, from_cn, to_cn });
-            try w.writeI("if _h.is_null() { return ::core::ptr::null_mut(); }\n");
-        }
-        try w.writeI("_h\n");
-        w.depth -= 1;
-        try w.writeI("}\n");
-        w.depth -= 1;
-        try w.writeI("}\n");
-    }
-
-    // Main impl block
-    try w.write("\n");
-    try w.printI("impl {s} {{\n", .{name});
-    w.depth += 1;
-
-    try w.printI("pub fn nil() -> Self {{ Self {{ handle: {s}::EntityHandle::nil() }} }}\n", .{ffi});
-    try w.writeI("pub fn is_nil(&self) -> bool { self.raw_handle().is_null() }\n");
-    try w.writeI("pub fn is_retired(&self) -> bool { self.handle.is_retired() }\n");
-    try w.writeI("pub fn raw_handle(&self) -> *mut ::core::ffi::c_void { self.handle.raw() }\n");
-    try w.writeI("pub fn retire(&self) { self.handle.retire(); }\n");
-    try w.writeI("/// # Safety\n");
-    try w.writeI("/// `raw` must be null or a valid, live native handle pointer for this interface.\n");
-    try w.printI("pub unsafe fn from_raw_handle(raw: *mut ::core::ffi::c_void) -> ::core::option::Option<Self> {{\n", .{});
-    w.depth += 1;
-    try w.printI("{s}::box_handle(raw).map(|handle| Self {{ handle }})\n", .{ffi});
-    w.depth -= 1;
-    try w.writeI("}\n");
-
-    // Explicit upcast methods for each ancestor base
-    for (upcasts.items) |up| {
-        const base_rust = try w.qualifiedRustPath(up.target.qualified_name);
-        defer alloc.free(base_rust);
-        const base_cn = try cName(alloc, opts, up.target.qualified_name);
-        defer alloc.free(base_cn);
-        const base_leaf = try rust.escapeIdentPub(alloc, up.target.name);
-        defer alloc.free(base_leaf);
-        try w.printI("pub fn as_{s}(&self) -> ::core::option::Option<{s}> {{\n", .{ up.target.name, base_rust });
-        w.depth += 1;
-        try w.printI("let _raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ base_rust, base_cn });
-        try w.printI("unsafe {{ {s}::from_raw_handle(_raw) }}\n", .{base_rust});
-        w.depth -= 1;
-        try w.writeI("}\n");
-    }
-
-    // @constructor operations
-    for (iface.constructors) |*op| {
-        try w.emitEntityMethod(iface, iface, op, true, true);
-    }
-    // @static operations
-    for (iface.statics) |*op| {
-        try w.emitEntityMethod(iface, iface, op, true, false);
-    }
-
-    // Own + inherited instance operations
-    var all_ops = std.ArrayListUnmanaged(OwnedOp).empty;
-    defer all_ops.deinit(alloc);
-    var seen_ops = std.StringHashMapUnmanaged(void).empty;
-    defer seen_ops.deinit(alloc);
-    try collectAllEntityOps(alloc, iface, &all_ops, &seen_ops);
-    for (all_ops.items) |*entry| {
-        try w.emitEntityMethod(iface, entry.owner, &entry.op, false, false);
-    }
-
-    // Own + inherited attributes
-    var all_attrs = std.ArrayListUnmanaged(OwnedAttr).empty;
-    defer all_attrs.deinit(alloc);
-    var seen_attrs = std.StringHashMapUnmanaged(void).empty;
-    defer seen_attrs.deinit(alloc);
-    try collectAllEntityAttrs(alloc, iface, &all_attrs, &seen_attrs);
-    for (all_attrs.items) |entry| {
-        try w.emitEntityAttr(iface, entry.owner, entry.attr);
-    }
-
-    w.depth -= 1;
-    try w.writeI("}\n");
+    try w.emitEntityUpcastImpls(name, ffi, upcasts.items);
+    try w.emitEntityMainImpl(iface, name, ffi, upcasts.items);
 }
 
 // ── Interface C-ABI validation (rejects unsupported C-ABI layouts before emit) ─
@@ -377,10 +250,11 @@ pub fn emitEntityStruct(
 pub fn validateInterfaces(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
     var dummy = std.ArrayList(u8).empty;
     defer dummy.deinit(alloc);
+    const default_opts = interface.Options{ .input_stem = "" };
     var gen = FfiGen{
         .alloc = alloc,
         .spec = spec,
-        .opts = .{ .input_stem = "" },
+        .opts = &default_opts,
         .out = &dummy,
     };
     defer gen.deinit();
@@ -392,7 +266,7 @@ pub fn validateInterfaces(alloc: std.mem.Allocator, spec: *const ir.Spec) !void 
 pub fn emitFfiModule(
     alloc: std.mem.Allocator,
     spec: *const ir.Spec,
-    opts: interface.Options,
+    opts: *const interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
     try opts.validateHandleRetirement();
@@ -409,7 +283,7 @@ pub fn emitFfiModule(
 const FfiGen = struct {
     alloc: std.mem.Allocator,
     spec: *const ir.Spec,
-    opts: interface.Options,
+    opts: *const interface.Options,
     out: *std.ArrayList(u8),
     ffi_prefix: []const u8 = "",
     mod_depth: usize = 1,
@@ -448,10 +322,45 @@ const FfiGen = struct {
         try self.out.appendSlice(self.alloc, s);
     }
 
+    fn isCAbiTypeSupported(tr: ir.TypeRef, depth: usize) bool {
+        if (depth >= 64) return false;
+        return switch (tr) {
+            .base => |b| b != .long_double,
+            .string, .wstring => true,
+            .fixed_pt, .map => false,
+            .sequence => |seq| isCAbiTypeSupported(seq.element.*, depth + 1),
+            .named => |td| switch (td) {
+                .struct_ => |s| isCAbiStructSupported(s, depth + 1),
+                .typedef => |t| isCAbiTypeSupported(t.type_ref, depth + 1),
+                .interface, .enum_, .bitmask, .native => true,
+                .union_, .bitset, .exception => false,
+            },
+        };
+    }
+
+    fn isCAbiStructSupported(s: *const ir.Struct, depth: usize) bool {
+        if (depth >= 64) return false;
+        if (s.base) |b| {
+            if (b != .struct_ or !isCAbiStructSupported(b.struct_, depth + 1)) return false;
+        }
+        for (s.members) |m| {
+            if (!isCAbiTypeSupported(m.type_ref, depth + 1)) return false;
+        }
+        return true;
+    }
+
     fn collectAll(self: *FfiGen, items: []const ir.ModuleItem, imported: bool) anyerror!void {
         for (items) |item| switch (item) {
             .module => |m| try self.collectAll(m.items, imported or m.is_imported),
             .type_decl => |td| switch (td) {
+                .struct_ => |s| {
+                    // Emit C mirrors for supported standalone data structs so downstream
+                    // files using `--rust-import-module` can import `C_<Struct>` / helpers.
+                    // Unsupported structs (e.g., containing union/map/bitset) are skipped
+                    // here and rejected with error.UnsupportedRustCAbiType if any interface
+                    // actually references them.
+                    if (!imported and isCAbiStructSupported(s, 0)) try self.addStruct(s);
+                },
                 .interface => |iface| {
                     if (ir.isCallbackInterface(iface)) {
                         if (!imported) try self.addCallback(iface);
@@ -839,6 +748,31 @@ const FfiGen = struct {
             \\        retired: bool,
             \\        destroying: bool,
             \\        active_calls: usize,
+            \\        active_threads: ::std::vec::Vec<(::std::thread::ThreadId, usize)>,
+            \\    }
+            \\
+            \\    impl HandleState {
+            \\        fn add_caller(&mut self, tid: ::std::thread::ThreadId) {
+            \\            self.active_calls += 1;
+            \\            if let Some(entry) = self.active_threads.iter_mut().find(|(t, _)| *t == tid) {
+            \\                entry.1 += 1;
+            \\            } else {
+            \\                self.active_threads.push((tid, 1));
+            \\            }
+            \\        }
+            \\        fn remove_caller(&mut self, tid: ::std::thread::ThreadId) {
+            \\            self.active_calls -= 1;
+            \\            if let Some(pos) = self.active_threads.iter().position(|(t, _)| *t == tid) {
+            \\                if self.active_threads[pos].1 <= 1 {
+            \\                    self.active_threads.swap_remove(pos);
+            \\                } else {
+            \\                    self.active_threads[pos].1 -= 1;
+            \\                }
+            \\            }
+            \\        }
+            \\        fn has_caller(&self, tid: ::std::thread::ThreadId) -> bool {
+            \\            self.active_threads.iter().any(|(t, _)| *t == tid)
+            \\        }
             \\    }
             \\
             \\    #[derive(Debug)]
@@ -851,6 +785,7 @@ const FfiGen = struct {
             \\    pub struct CallGuard<'a> {
             \\        inner: &'a HandleInner,
             \\        raw: *mut c_void,
+            \\        tid: ::std::thread::ThreadId,
             \\    }
             \\
             \\    impl<'a> CallGuard<'a> {
@@ -860,7 +795,27 @@ const FfiGen = struct {
             \\    impl<'a> Drop for CallGuard<'a> {
             \\        fn drop(&mut self) {
             \\            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            \\            st.active_calls -= 1;
+            \\            st.remove_caller(self.tid);
+            \\            if st.active_calls == 0 && st.destroying {
+            \\                self.inner.cv.notify_all();
+            \\            }
+            \\        }
+            \\    }
+            \\
+            \\    pub struct OwnedCallGuard {
+            \\        inner: Arc<HandleInner>,
+            \\        raw: *mut c_void,
+            \\        tid: ::std::thread::ThreadId,
+            \\    }
+            \\
+            \\    impl OwnedCallGuard {
+            \\        pub fn raw(&self) -> *mut c_void { self.raw }
+            \\    }
+            \\
+            \\    impl Drop for OwnedCallGuard {
+            \\        fn drop(&mut self) {
+            \\            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            st.remove_caller(self.tid);
             \\            if st.active_calls == 0 && st.destroying {
             \\                self.inner.cv.notify_all();
             \\            }
@@ -976,6 +931,7 @@ const FfiGen = struct {
             \\                    retired: false,
             \\                    destroying: false,
             \\                    active_calls: 0,
+            \\                    active_threads: ::std::vec::Vec::new(),
             \\                }),
             \\                cv: Condvar::new(),
             \\            });
@@ -988,6 +944,7 @@ const FfiGen = struct {
             \\                retired: false,
             \\                destroying: false,
             \\                active_calls: 0,
+            \\                active_threads: ::std::vec::Vec::new(),
             \\            }),
             \\            cv: Condvar::new(),
             \\        });
@@ -1055,13 +1012,36 @@ const FfiGen = struct {
             , .{self.opts.handle_retire_query});
         }
         try self.write(
-            \\            st.active_calls += 1;
-            \\            Some(CallGuard { inner: arc, raw: arc.raw as *mut c_void })
+            \\            let tid = ::std::thread::current().id();
+            \\            st.add_caller(tid);
+            \\            Some(CallGuard { inner: arc, raw: arc.raw as *mut c_void, tid })
+            \\        }
+            \\        pub fn enter_call_owned(&self) -> Option<OwnedCallGuard> {
+            \\            let arc = self.inner.as_ref()?;
+            \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            if st.retired || st.destroying { return None; }
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\            if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
+                \\                st.retired = true;
+                \\                arc.cv.notify_all();
+                \\                return None;
+                \\            }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\            let tid = ::std::thread::current().id();
+            \\            st.add_caller(tid);
+            \\            Some(OwnedCallGuard { inner: Arc::clone(arc), raw: arc.raw as *mut c_void, tid })
             \\        }
             \\        pub fn begin_destroy(&self) -> Option<DestroyGuard<'_>> {
             \\            let arc = self.inner.as_ref()?;
             \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
-            \\            if st.retired || st.destroying { return None; }
+            \\            let tid = ::std::thread::current().id();
+            \\            if st.retired || st.destroying || st.has_caller(tid) { return None; }
             \\
         );
         if (self.opts.handle_retire_query.len > 0) {
@@ -1930,9 +1910,165 @@ const FfiGen = struct {
 const Writer = struct {
     alloc: std.mem.Allocator,
     out: *std.ArrayList(u8),
-    opts: interface.Options,
+    opts: *const interface.Options,
     mod_depth: usize,
     depth: usize,
+
+    noinline fn emitEntityHeaderAndHandle(self: *Writer, name: []const u8, cn: []const u8, ffi: []const u8) !void {
+        // Handle trait for ergonomic subtype passing (`&gear` accepted where `&impl PartHandle` expected).
+        // Marked `unsafe` because returning an invalid non-null pointer causes UB in the C provider.
+        try self.write("\n");
+        try self.writeI("/// # Safety\n");
+        try self.writeI("/// Implementors must only return null or a live native handle pointer of this interface type.\n");
+        try self.printI("pub unsafe trait {s}Handle {{\n", .{name});
+        self.depth += 1;
+        try self.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void;\n", .{cn});
+        try self.writeI("#[doc(hidden)]\n");
+        try self.printI("fn enter_{s}_call(&self) -> ::core::option::Option<(*mut ::core::ffi::c_void, ::std::boxed::Box<dyn ::core::any::Any>)> {{\n", .{cn});
+        self.depth += 1;
+        try self.printI("let _p = self.as_{s}_raw();\n", .{cn});
+        try self.writeI("if _p.is_null() { ::core::option::Option::None } else { ::core::option::Option::Some((_p, ::std::boxed::Box::new(()))) }\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n\n");
+
+        // Wrapper struct
+        try self.writeI("#[derive(Clone, Debug)]\n");
+        try self.printI("pub struct {s} {{\n", .{name});
+        self.depth += 1;
+        try self.printI("handle: {s}::EntityHandle,\n", .{ffi});
+        self.depth -= 1;
+        try self.writeI("}\n\n");
+
+        // PartialEq / Eq by live native pointer identity
+        try self.printI("impl ::core::cmp::PartialEq for {s} {{\n", .{name});
+        self.depth += 1;
+        try self.writeI("fn eq(&self, other: &Self) -> bool {\n");
+        self.depth += 1;
+        try self.writeI("!self.is_retired() && !other.is_retired() && self.raw_handle() == other.raw_handle()\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        try self.printI("impl ::core::cmp::Eq for {s} {{}}\n\n", .{name});
+
+        // Own handle trait impl
+        try self.printI("unsafe impl {s}Handle for {s} {{\n", .{ name, name });
+        self.depth += 1;
+        try self.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{ self.raw_handle() }}\n", .{cn});
+        try self.printI("fn enter_{s}_call(&self) -> ::core::option::Option<(*mut ::core::ffi::c_void, ::std::boxed::Box<dyn ::core::any::Any>)> {{\n", .{cn});
+        self.depth += 1;
+        try self.writeI("self.handle.enter_call_owned().map(|_g| (_g.raw(), ::std::boxed::Box::new(_g) as ::std::boxed::Box<dyn ::core::any::Any>))\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    noinline fn emitEntityUpcastImpls(self: *Writer, name: []const u8, ffi: []const u8, upcasts: []const UpcastPath) !void {
+        for (upcasts) |up| {
+            const base_rust = try self.qualifiedRustPath(up.target.qualified_name);
+            defer self.alloc.free(base_rust);
+            const base_cn = try cName(self.alloc, self.opts, up.target.qualified_name);
+            defer self.alloc.free(base_cn);
+
+            try self.printI("unsafe impl {s}Handle for {s} {{\n", .{ base_rust, name });
+            self.depth += 1;
+            try self.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{\n", .{base_cn});
+            self.depth += 1;
+            try self.writeI("let ::core::option::Option::Some(_guard) = self.handle.enter_call() else { return ::core::ptr::null_mut(); };\n");
+            try self.writeI("let mut _h = _guard.raw();\n");
+            for (up.steps) |step| {
+                const from_cn = try cName(self.alloc, self.opts, step.from.qualified_name);
+                defer self.alloc.free(from_cn);
+                const to_cn = try cName(self.alloc, self.opts, step.to.qualified_name);
+                defer self.alloc.free(to_cn);
+                try self.printI("_h = unsafe {{ {s}::{s}_as_{s}(_h) }};\n", .{ ffi, from_cn, to_cn });
+                try self.writeI("if _h.is_null() { return ::core::ptr::null_mut(); }\n");
+            }
+            try self.writeI("_h\n");
+            self.depth -= 1;
+            try self.writeI("}\n");
+            try self.printI("fn enter_{s}_call(&self) -> ::core::option::Option<(*mut ::core::ffi::c_void, ::std::boxed::Box<dyn ::core::any::Any>)> {{\n", .{base_cn});
+            self.depth += 1;
+            try self.writeI("let _guard = self.handle.enter_call_owned()?;\n");
+            try self.writeI("let mut _h = _guard.raw();\n");
+            for (up.steps) |step| {
+                const from_cn = try cName(self.alloc, self.opts, step.from.qualified_name);
+                defer self.alloc.free(from_cn);
+                const to_cn = try cName(self.alloc, self.opts, step.to.qualified_name);
+                defer self.alloc.free(to_cn);
+                try self.printI("_h = unsafe {{ {s}::{s}_as_{s}(_h) }};\n", .{ ffi, from_cn, to_cn });
+                try self.writeI("if _h.is_null() { return ::core::option::Option::None; }\n");
+            }
+            try self.writeI("::core::option::Option::Some((_h, ::std::boxed::Box::new(_guard)))\n");
+            self.depth -= 1;
+            try self.writeI("}\n");
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+    }
+
+    noinline fn emitEntityMainImpl(self: *Writer, iface: *const ir.Interface, name: []const u8, ffi: []const u8, upcasts: []const UpcastPath) !void {
+        try self.write("\n");
+        try self.printI("impl {s} {{\n", .{name});
+        self.depth += 1;
+
+        try self.printI("pub fn nil() -> Self {{ Self {{ handle: {s}::EntityHandle::nil() }} }}\n", .{ffi});
+        try self.writeI("pub fn is_nil(&self) -> bool { self.raw_handle().is_null() }\n");
+        try self.writeI("pub fn is_retired(&self) -> bool { self.handle.is_retired() }\n");
+        try self.writeI("pub fn raw_handle(&self) -> *mut ::core::ffi::c_void { self.handle.raw() }\n");
+        try self.writeI("pub fn retire(&self) { self.handle.retire(); }\n");
+        try self.writeI("/// # Safety\n");
+        try self.writeI("/// `raw` must be null or a valid, live native handle pointer for this interface.\n");
+        try self.printI("pub unsafe fn from_raw_handle(raw: *mut ::core::ffi::c_void) -> ::core::option::Option<Self> {{\n", .{});
+        self.depth += 1;
+        try self.printI("{s}::box_handle(raw).map(|handle| Self {{ handle }})\n", .{ffi});
+        self.depth -= 1;
+        try self.writeI("}\n");
+
+        for (upcasts) |up| {
+            const base_rust = try self.qualifiedRustPath(up.target.qualified_name);
+            defer self.alloc.free(base_rust);
+            const base_cn = try cName(self.alloc, self.opts, up.target.qualified_name);
+            defer self.alloc.free(base_cn);
+            try self.printI("pub fn as_{s}(&self) -> ::core::option::Option<{s}> {{\n", .{ up.target.name, base_rust });
+            self.depth += 1;
+            try self.printI("let _raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ base_rust, base_cn });
+            try self.printI("unsafe {{ {s}::from_raw_handle(_raw) }}\n", .{base_rust});
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+
+        for (iface.constructors) |*op| {
+            try self.emitEntityMethod(iface, iface, op, true, true);
+        }
+        for (iface.statics) |*op| {
+            try self.emitEntityMethod(iface, iface, op, true, false);
+        }
+
+        var all_ops = std.ArrayListUnmanaged(OwnedOp).empty;
+        defer all_ops.deinit(self.alloc);
+        var seen_ops = std.StringHashMapUnmanaged(void).empty;
+        defer seen_ops.deinit(self.alloc);
+        try collectAllEntityOps(self.alloc, iface, &all_ops, &seen_ops);
+        for (all_ops.items) |*entry| {
+            try self.emitEntityMethod(iface, entry.owner, &entry.op, false, false);
+        }
+
+        var all_attrs = std.ArrayListUnmanaged(OwnedAttr).empty;
+        defer all_attrs.deinit(self.alloc);
+        var seen_attrs = std.StringHashMapUnmanaged(void).empty;
+        defer seen_attrs.deinit(self.alloc);
+        try collectAllEntityAttrs(self.alloc, iface, &all_attrs, &seen_attrs);
+        for (all_attrs.items) |entry| {
+            try self.emitEntityAttr(iface, entry.owner, entry.attr);
+        }
+
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
 
     fn write(self: *Writer, s: []const u8) !void {
         try self.out.appendSlice(self.alloc, s);
@@ -2258,9 +2394,9 @@ const Writer = struct {
                 const target_cn = try cName(self.alloc, self.opts, target_iface.qualified_name);
                 defer self.alloc.free(target_cn);
                 switch (p.mode) {
-                    .in_ => try self.printI("let _cp{d} = {s}.as_{s}_raw();\n", .{ idx, pname, target_cn }),
+                    .in_ => try self.printI("let (_cp{d}, _cg{d}) = match {s}.enter_{s}_call() {{ ::core::option::Option::Some((p, g)) => (p, ::core::option::Option::Some(g)), ::core::option::Option::None => (::core::ptr::null_mut(), ::core::option::Option::None) }};\n", .{ idx, idx, pname, target_cn }),
                     .out => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = ::core::ptr::null_mut();\n", .{idx}),
-                    .inout => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = {s}.as_ref().map(|e| e.raw_handle()).unwrap_or(::core::ptr::null_mut());\n", .{ idx, pname }),
+                    .inout => try self.printI("let (mut _cp{d}, _cg{d}) = match {s}.as_ref().and_then(|e| e.handle.enter_call_owned()) {{ ::core::option::Option::Some(g) => (g.raw(), ::core::option::Option::Some(g)), ::core::option::Option::None => (::core::ptr::null_mut(), ::core::option::Option::None) }};\n", .{ idx, idx, pname }),
                 }
             } else if (isCallbackRef(p.type_ref)) {
                 const cb_iface = resolved.named.interface;

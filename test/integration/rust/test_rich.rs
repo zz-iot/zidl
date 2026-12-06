@@ -210,6 +210,32 @@ fn main() {
         handle.join().expect("worker thread");
         assert!(s_race.is_retired());
     }
+    // 10. Re-entrant destroy() from inside a synchronous listener callback on the same
+    //     thread must return RC_ALREADY_DELETED immediately instead of deadlocking.
+    {
+        struct ReentrantDestroyListener {
+            session: Session,
+            result: Arc<Mutex<Option<i32>>>,
+        }
+        impl DataListener for ReentrantDestroyListener {
+            fn on_longs(&self, _vals: Vec<i32>, _cfg: Config) {
+                let rc = self.session.destroy();
+                *self.result.lock().unwrap() = Some(rc);
+            }
+        }
+        let s_re = Session::create(&cfg).expect("reentrant session");
+        let res = Arc::new(Mutex::new(None));
+        let l = Arc::new(ReentrantDestroyListener {
+            session: s_re.clone(),
+            result: Arc::clone(&res),
+        });
+        assert_eq!(s_re.set_data_listener(Some(l)), RC_OK);
+        assert_eq!(s_re.emit_data(&vec![1, 2]), RC_OK);
+        assert_eq!(*res.lock().unwrap(), Some(RC_ALREADY_DELETED));
+        assert!(!s_re.is_retired());
+        assert_eq!(s_re.destroy(), RC_OK);
+        assert!(s_re.is_retired());
+    }
     assert_eq!(Session::active_count(), 0);
 
     println!("Rust C-ABI rich integration test: all checks passed");
