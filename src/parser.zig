@@ -222,19 +222,13 @@ pub const Parser = struct {
     // Literal decoding helpers  (private, on Parser)
     // ============================================================================
 
-    /// Decode an integer literal token source to `i64`.
-    /// Handles 0x/0X hex, leading-zero octal, and plain decimal.
-    fn decodeInt(src: []const u8) i64 {
-        if (src.len >= 2 and src[0] == '0' and (src[1] == 'x' or src[1] == 'X')) {
-            // Hexadecimal
-            return @intCast(std.fmt.parseInt(u64, src[2..], 16) catch 0);
-        }
+    /// Decode an unsigned integer token's magnitude in its source radix.
+    fn decodeIntMagnitude(src: []const u8) !u64 {
         if (src.len >= 2 and src[0] == '0') {
-            // Octal — leading zero (digits 0-7; validation is semantic analysis)
-            return @intCast(std.fmt.parseInt(u64, src[1..], 8) catch 0);
+            if (src[1] == 'x' or src[1] == 'X') return std.fmt.parseInt(u64, src[2..], 16);
+            return std.fmt.parseInt(u64, src[1..], 8);
         }
-        // Decimal
-        return std.fmt.parseInt(i64, src, 10) catch 0;
+        return std.fmt.parseInt(u64, src, 10);
     }
 
     /// Decode a floating-point literal token source to `f64`.
@@ -733,6 +727,17 @@ pub const Parser = struct {
                 .tilde => .bitwise_not,
                 else => unreachable,
             };
+            if (op == .negate and self.peek().kind == .integer_literal) {
+                const literal = self.peek();
+                const magnitude = decodeIntMagnitude(literal.source) catch 0;
+                if (magnitude == @as(u64, 1) << 63) {
+                    _ = self.advance();
+                    return .{ .literal = .{
+                        .value = .{ .integer = std.math.minInt(i64) },
+                        .span = ast.Span.merge(op_tok.span, literal.span),
+                    } };
+                }
+            }
             const operand_expr = try self.parsePrimaryExpr();
             const operand_ptr = try self.create(ast.ConstExpr, operand_expr);
             const span = ast.Span.merge(op_tok.span, constExprSpan(operand_ptr.*));
@@ -807,7 +812,10 @@ pub const Parser = struct {
 
         switch (tok.kind) {
             .integer_literal => {
-                const val = decodeInt(tok.source);
+                const magnitude = decodeIntMagnitude(tok.source) catch
+                    return self.fail(tok.span, "invalid or oversized integer literal '{s}'", .{tok.source});
+                const val = std.math.cast(i64, magnitude) orelse
+                    return self.fail(tok.span, "integer literal '{s}' exceeds the supported signed 64-bit range", .{tok.source});
                 return ast.ConstExpr{ .literal = .{
                     .value = .{ .integer = val },
                     .span = tok.span,

@@ -149,5 +149,35 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(invalid_union, out="fail"), "union discriminant 'BadTag' must be")
 
 
+        write("shared/colours.idl", """
+            module Palette { enum Colour { red, blue }; };
+            module Other { enum Colour { red, blue }; };
+        """)
+        write("branch/colour_aliases.idl", """
+            import "colours.idl";
+            module Aliases { typedef Palette::Colour Tag; };
+        """)
+        enum_union = write("enum_union.idl", """
+            import "branch/colour_aliases.idl";
+            module Consumer {
+                union Choice switch(Aliases::Tag) { case Palette::red: long value; };
+            };
+        """)
+        succeeds(generate(enum_union))
+        write(enum_union, """
+            import "branch/colour_aliases.idl";
+            module Consumer {
+                union Choice switch(Aliases::Tag) { case Other::red: long value; };
+            };
+        """)
+        fails(generate(enum_union, out="fail"), "must belong to the discriminant enum")
+
+
+        oversized = write("oversized.idl", """
+            union Choice switch(octet) { case 18446744073709551616: long value; };
+        """)
+        fails(generate(oversized, out="fail"), "invalid or oversized integer literal")
+
+
 if __name__ == "__main__":
     main(*sys.argv[1:])

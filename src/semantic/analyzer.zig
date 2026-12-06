@@ -29,7 +29,7 @@ const const_eval = @import("const_eval.zig");
 
 const Scope = scope_mod.Scope;
 const ScopeKind = scope_mod.ScopeKind;
-const DiscriminantKind = scope_mod.DiscriminantKind;
+const Discriminant = scope_mod.Discriminant;
 const Symbol = scope_mod.Symbol;
 const SymbolTag = scope_mod.SymbolTag;
 const ConstValue = scope_mod.ConstValue;
@@ -456,15 +456,15 @@ pub const Analyzer = struct {
         const d = &td.declarator;
         // Resolve at the declaration so aliases retain their meaning when
         // imported or used in a scope with a different name binding.
-        const discriminant: ?DiscriminantKind = switch (d.type_spec) {
+        const discriminant: ?Discriminant = switch (d.type_spec) {
             .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym|
-                discriminantKindForSymbol(sym)
+                discriminantForSymbol(sym)
             else
                 null,
             else => blk: {
                 try self.resolveTypeSpec(&d.type_spec);
                 break :blk switch (d.type_spec) {
-                    .base => |bt| discriminantKindForBase(bt),
+                    .base => |bt| discriminantForBase(bt),
                     else => .invalid,
                 };
             },
@@ -528,9 +528,7 @@ pub const Analyzer = struct {
                         if ((try labels.getOrPut(alloc, key)).found_existing) {
                             const span = switch (label) {
                                 .default => case.span,
-                                .value => |expr| switch (expr.*) {
-                                    inline else => |node| node.span,
-                                },
+                                .value => |expr| unionLabelSpan(expr),
                             };
                             try self.addDiag(.duplicate_union_label, span, "{s}", .{switch (label) {
                                 .default => "union has more than one default label",
@@ -554,10 +552,18 @@ pub const Analyzer = struct {
         value: u64,
     };
 
-    fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr, discriminant: ?DiscriminantKind) !?UnionLabelKey {
+    fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr, discriminant: ?Discriminant) !?UnionLabelKey {
         if (expr.* == .scoped_name) {
             const sym = (try self.resolveScopedName(&expr.scoped_name)) orelse return null;
             if (sym.tag == .enumerator) {
+                if (discriminant) |target| {
+                    if (target != .invalid and
+                        (target != .enumeration or target.enumeration != sym.enum_owner))
+                    {
+                        try self.addDiag(.invalid_union_label, expr.scoped_name.span, "union case enumerator '{s}' must belong to the discriminant enum", .{sym.name});
+                        return null;
+                    }
+                }
                 // The declared name's AST storage identifies the same enumerator
                 // through both qualified and unqualified references.
                 return .{ .kind = .enumerator, .value = @intFromPtr(sym.name.ptr) };
@@ -567,16 +573,37 @@ pub const Analyzer = struct {
         }
         const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
             if (err == error.OutOfMemory) return err;
+            if (err != error.Undeclared) {
+                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "cannot evaluate union case label ({s})", .{@errorName(err)});
+            }
             return null;
         };
+        const base: ?ast.BaseTypeSpec = if (discriminant) |target| switch (target) {
+            .base => |bt| bt,
+            .enumeration => {
+                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label must be an enumerator of the discriminant enum", .{});
+                return null;
+            },
+            .invalid => null,
+        } else null;
+        if (base) |bt| {
+            if (!constValueFitsBase(value, bt)) {
+                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label is incompatible with discriminant type '{s}'", .{@tagName(bt)});
+                return null;
+            }
+            if (value == .integer and !unionIntegerFits(value.integer, bt)) {
+                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label {d} is out of range for discriminant type '{s}'", .{ value.integer, @tagName(bt) });
+                return null;
+            }
+        }
         return switch (value) {
             // The evaluator returns integers for operations on boolean and
             // character operands. Compare those results in the switch's domain.
             .integer => |v| .{
-                .kind = switch (discriminant orelse .invalid) {
+                .kind = switch (base orelse .long) {
                     .boolean => .boolean,
-                    .character => .character,
-                    .wide_character => .wide_character,
+                    .char => .character,
+                    .wchar => .wide_character,
                     else => .integer,
                 },
                 .value = @bitCast(v),
@@ -588,10 +615,10 @@ pub const Analyzer = struct {
         };
     }
 
-    fn resolveSwitchTypeSpec(self: *Analyzer, st: *const ast.SwitchTypeSpec, span: ast.Span) !?DiscriminantKind {
+    fn resolveSwitchTypeSpec(self: *Analyzer, st: *const ast.SwitchTypeSpec, span: ast.Span) !?Discriminant {
         switch (st.*) {
             .base => |bt| {
-                const kind = discriminantKindForBase(bt);
+                const kind = discriminantForBase(bt);
                 if (kind == .invalid) {
                     try self.addDiag(
                         .invalid_discriminant_type,
@@ -604,7 +631,7 @@ pub const Analyzer = struct {
             },
             .scoped_name => |*sn| {
                 if (try self.resolveScopedName(sn)) |sym| {
-                    const kind = discriminantKindForSymbol(sym);
+                    const kind = discriminantForSymbol(sym) orelse return null;
                     if (kind == .invalid) {
                         try self.addDiag(
                             .invalid_discriminant_type,
@@ -626,7 +653,10 @@ pub const Analyzer = struct {
         _ = try self.defineSymbol(parent, .enum_dcl, e.name, e.span, null);
         // Enumerators are introduced into the *enclosing* scope (§7.5.2 rule 5).
         for (e.enumerators) |*en| {
+            const lower = try self.toLower(en.name);
+            const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .enumerator, en.name, en.span, null);
+            if (!already_declared) parent.symbols.getPtr(lower).?.enum_owner = e.name.ptr;
         }
     }
 
@@ -1237,16 +1267,16 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
 }
 
 /// Null means an earlier resolution error or a dependent template type.
-fn discriminantKindForSymbol(sym: Symbol) ?DiscriminantKind {
+fn discriminantForSymbol(sym: Symbol) ?Discriminant {
     return switch (sym.tag) {
-        .enum_dcl => .enumerator,
+        .enum_dcl => .{ .enumeration = sym.name.ptr },
         .typedef_dcl => sym.typedef_discriminant,
         else => .invalid,
     };
 }
 
 /// Classify a union discriminant base type (§7.4.8).
-fn discriminantKindForBase(bt: ast.BaseTypeSpec) DiscriminantKind {
+fn discriminantForBase(bt: ast.BaseTypeSpec) Discriminant {
     return switch (bt) {
         .short,
         .long,
@@ -1263,11 +1293,32 @@ fn discriminantKindForBase(bt: ast.BaseTypeSpec) DiscriminantKind {
         .uint32,
         .uint64,
         .octet,
-        => .integer,
-        .char => .character,
-        .wchar => .wide_character,
-        .boolean => .boolean,
+        .char,
+        .wchar,
+        .boolean,
+        => .{ .base = bt },
         else => .invalid,
+    };
+}
+
+fn unionLabelSpan(expr: *const ast.ConstExpr) ast.Span {
+    return switch (expr.*) {
+        inline else => |node| node.span,
+    };
+}
+
+fn unionIntegerFits(value: i64, discriminant: ast.BaseTypeSpec) bool {
+    return switch (discriminant) {
+        .int8 => std.math.cast(i8, value) != null,
+        .int16, .short => std.math.cast(i16, value) != null,
+        .int32, .long => std.math.cast(i32, value) != null,
+        .int64, .long_long => true,
+        .uint8, .octet, .char => std.math.cast(u8, value) != null,
+        .uint16, .unsigned_short => std.math.cast(u16, value) != null,
+        .uint32, .unsigned_long, .wchar => std.math.cast(u32, value) != null,
+        .uint64, .unsigned_long_long => value >= 0,
+        .boolean => value == 0 or value == 1,
+        else => unreachable,
     };
 }
 
@@ -1838,4 +1889,37 @@ test "analyzer: duplicate union labels normalize integer constant expressions to
     defer a.deinit();
     try testing.expectEqual(@as(usize, 3), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.duplicate_union_label, d.kind);
+}
+
+test "analyzer: union case values match the discriminant type and range" {
+    var a = try parseAndAnalyze(
+        \\typedef octet Byte;
+        \\typedef Byte Tag;
+        \\union ByteCases switch(Tag) {
+        \\    case 0: long first;
+        \\    case 255: long last;
+        \\    case -1: long negative;
+        \\    case 255 + 1: long too_large;
+        \\    case "text": long wrong_type;
+        \\    case 2 / 0: long bad_expr;
+        \\};
+        \\union SignedCases switch(int8) {
+        \\    case -128: long first;
+        \\    case 127: long last;
+        \\    case -129: long too_small;
+        \\    case 128: long too_large;
+        \\};
+        \\union WideCases switch(long long) {
+        \\    case -9223372036854775808: long first;
+        \\    case 9223372036854775807: long last;
+        \\    case -9223372036854775808 / -1: long bad_expr;
+        \\};
+        \\union Flags switch(boolean) { case TRUE: long yes; case 2: long invalid; };
+        \\union Letters switch(char) { case 'a': long valid; case 256: long invalid; };
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 9), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.invalid_union_label, d.kind);
 }

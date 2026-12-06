@@ -90,7 +90,11 @@ pub const ConstValue = union(enum) {
     wide_string: []const u32,
 };
 
-pub const DiscriminantKind = enum { integer, boolean, character, wide_character, enumerator, invalid };
+pub const Discriminant = union(enum) {
+    base: ast.BaseTypeSpec,
+    enumeration: [*]const u8,
+    invalid,
+};
 
 /// One entry in a scope's symbol table.
 pub const Symbol = struct {
@@ -106,7 +110,9 @@ pub const Symbol = struct {
     const_value: ?ConstValue,
     /// Discriminant kind resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
-    typedef_discriminant: ?DiscriminantKind = null,
+    typedef_discriminant: ?Discriminant = null,
+    /// Declaration identity of the enum that introduced this enumerator.
+    enum_owner: ?[*]const u8 = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an
     /// imported file rather than declared in the current source file.  Used by
     /// the IR builder to avoid re-emitting imported types.
