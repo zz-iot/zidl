@@ -3826,6 +3826,11 @@ const Generator = struct {
 
         try self.ind();
         switch (c.value) {
+            .enumerator => |name| {
+                const tag = if (self.opts.zig_idiomatic_enums) try self.idiomaticEnumTag(name) else try self.alloc.dupe(u8, name);
+                defer self.alloc.free(tag);
+                try self.print("pub const {s}: {s} = .{s};\n", .{ c.name, zig_type, tag });
+            },
             .integer => |v| try self.print(
                 "pub const {s}: {s} = {d};\n",
                 .{ c.name, zig_type, v },

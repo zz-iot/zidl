@@ -33,6 +33,7 @@ const Discriminant = scope_mod.Discriminant;
 const Symbol = scope_mod.Symbol;
 const SymbolTag = scope_mod.SymbolTag;
 const ConstValue = scope_mod.ConstValue;
+const ConstType = scope_mod.ConstType;
 const Diagnostic = error_mod.Diagnostic;
 const DiagnosticKind = error_mod.DiagnosticKind;
 
@@ -406,36 +407,56 @@ pub const Analyzer = struct {
     // ---- const --------------------------------------------------------------
 
     fn analyzeConstDcl(self: *Analyzer, c: *const ast.ConstDcl) !void {
-        try self.resolveTypeSpec(&c.const_type);
-        try self.resolveConstExpr(&c.value);
-
+        const decl_type = try self.resolveConstType(&c.const_type);
         const parent = self.currentScope();
         const lower = try self.toLower(c.name);
-
-        // Evaluate and store the const value.
-        var diags = self.diagnostics; // borrow — errors appended to same list
-        const cval = const_eval.evaluate(&c.value, parent, self.arena.allocator(), &diags) catch null;
-
-        // Type-check the evaluated value against the declared type.
-        if (cval) |v| {
-            if (!constValueFitsType(v, &c.const_type)) {
-                try self.addDiag(
-                    .const_type_mismatch,
-                    c.span,
-                    "const initializer value is not compatible with declared type (§7.4.3)",
-                    .{},
-                );
-            }
-        }
+        const already_declared = parent.symbols.contains(lower);
+        var initializer_enum: ?*const ast.EnumDcl = null;
+        const value: ?ConstValue = blk: {
+            if (c.value == .scoped_name) {
+                const sym = (try self.resolveScopedName(&c.value.scoped_name)) orelse break :blk null;
+                initializer_enum = sym.enum_decl;
+                if (sym.tag == .enumerator and initializer_enum != null) {
+                    break :blk .{ .enumerator = sym.name };
+                }
+            } else try self.resolveConstExpr(&c.value);
+            break :blk const_eval.evaluate(&c.value, parent, self.arena.allocator(), &self.diagnostics) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                if (err != error.Undeclared) {
+                    try self.addDiag(.const_eval_error, c.span, "cannot evaluate const initializer ({s})", .{@errorName(err)});
+                }
+                break :blk null;
+            };
+        };
 
         _ = try self.defineSymbol(parent, .const_dcl, c.name, c.span, null);
-
-        // Patch the const_value into the just-inserted symbol.
-        if (cval) |v| {
-            if (parent.symbols.getPtr(lower)) |sym| {
-                sym.const_value = v;
+        if (decl_type) |ty| {
+            if (ty == .invalid or (value != null and !constValueFitsType(value.?, ty, initializer_enum))) {
+                try self.addDiag(.const_type_mismatch, c.span, "const initializer value is not compatible with declared type (§7.4.3)", .{});
+                return;
             }
         }
+        if (!already_declared) {
+            const sym = parent.symbols.getPtr(lower).?;
+            sym.const_value = value;
+            sym.enum_decl = initializer_enum;
+        }
+    }
+
+    fn resolveConstType(self: *Analyzer, ty: *const ast.TypeSpec) !?ConstType {
+        return switch (ty.*) {
+            .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym| constTypeForSymbol(sym) else null,
+            .base => |bt| .{ .base = bt },
+            .template => |*tmpl| blk: {
+                try self.resolveTemplateTypeSpec(tmpl);
+                break :blk switch (tmpl.*) {
+                    .string => .string,
+                    .wide_string => .wide_string,
+                    .fixed_pt => .fixed_pt,
+                    else => .invalid,
+                };
+            },
+        };
     }
 
     // ---- type declarations --------------------------------------------------
@@ -456,19 +477,7 @@ pub const Analyzer = struct {
         const d = &td.declarator;
         // Resolve at the declaration so aliases retain their meaning when
         // imported or used in a scope with a different name binding.
-        const discriminant: ?Discriminant = switch (d.type_spec) {
-            .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym|
-                discriminantForSymbol(sym)
-            else
-                null,
-            else => blk: {
-                try self.resolveTypeSpec(&d.type_spec);
-                break :blk switch (d.type_spec) {
-                    .base => |bt| discriminantForBase(bt),
-                    else => .invalid,
-                };
-            },
-        };
+        const const_type = try self.resolveConstType(&d.type_spec);
         const parent = self.currentScope();
         for (d.declarators) |*decl| {
             const name = declaratorName(decl);
@@ -476,8 +485,8 @@ pub const Analyzer = struct {
             const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
             if (!already_declared) {
-                parent.symbols.getPtr(lower).?.typedef_discriminant =
-                    if (decl.* == .array) .invalid else discriminant;
+                parent.symbols.getPtr(lower).?.typedef_const_type =
+                    if (decl.* == .array) .invalid else const_type;
             }
         }
     }
@@ -566,7 +575,11 @@ pub const Analyzer = struct {
     fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr, discriminant: ?Discriminant) !?UnionLabelKey {
         if (expr.* == .scoped_name) {
             const sym = (try self.resolveScopedName(&expr.scoped_name)) orelse return null;
-            if (sym.tag == .enumerator) {
+            const enumerator = if (sym.tag == .enumerator) sym.name else if (sym.const_value) |cv|
+                if (cv == .enumerator) cv.enumerator else null
+            else
+                null;
+            if (enumerator) |name| {
                 if (discriminant) |target| {
                     if (target != .invalid and
                         (target != .enumeration or target.enumeration != sym.enum_decl))
@@ -577,7 +590,7 @@ pub const Analyzer = struct {
                 }
                 // The declared name's AST storage identifies the same enumerator
                 // through both qualified and unqualified references.
-                return .{ .kind = .enumerator, .value = @intFromPtr(sym.name.ptr) };
+                return .{ .kind = .enumerator, .value = @intFromPtr(name.ptr) };
             }
         } else {
             try self.resolveConstExpr(expr);
@@ -1210,28 +1223,22 @@ pub const Analyzer = struct {
 // Helpers
 // ============================================================================
 
-/// Returns true when `val` is compatible with `ty` per IDL §7.4.3.
-/// Scoped-name types (enum references) are skipped — enumerator membership
-/// can't be verified without tracking which enum each enumerator belongs to.
-fn constValueFitsType(val: ConstValue, ty: *const ast.TypeSpec) bool {
-    return switch (ty.*) {
+fn constTypeForSymbol(sym: Symbol) ?ConstType {
+    return switch (sym.tag) {
+        .enum_dcl => .{ .enumeration = sym.enum_decl orelse return null },
+        .typedef_dcl => sym.typedef_const_type,
+        else => .invalid,
+    };
+}
+
+fn constValueFitsType(val: ConstValue, ty: ConstType, initializer_enum: ?*const ast.EnumDcl) bool {
+    return switch (ty) {
         .base => |bt| constValueFitsBase(val, bt),
-        .template => |tmpl| switch (tmpl) {
-            .string => switch (val) {
-                .string => true,
-                else => false,
-            },
-            .wide_string => switch (val) {
-                .wide_string => true,
-                else => false,
-            },
-            .fixed_pt => switch (val) {
-                .fixed_pt, .integer, .float => true,
-                else => false,
-            },
-            else => true, // sequence/map not valid const types — skip
-        },
-        .scoped_name => true, // enum ref — can't verify membership here
+        .enumeration => |e| val == .enumerator and initializer_enum == e,
+        .string => val == .string,
+        .wide_string => val == .wide_string,
+        .fixed_pt => val == .fixed_pt or val == .integer or val == .float,
+        .invalid => false,
     };
 }
 
@@ -1276,15 +1283,15 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
             .boolean, .integer => true,
             else => false,
         },
-        else => true, // any/object/value_base — not valid const types, but not checked here
+        else => false, // any/object/value_base are not constant types
     };
 }
 
 /// Null means an earlier resolution error or a dependent template type.
 fn discriminantForSymbol(sym: Symbol) ?Discriminant {
-    return switch (sym.tag) {
-        .enum_dcl => .{ .enumeration = sym.enum_decl orelse return null },
-        .typedef_dcl => sym.typedef_discriminant,
+    return switch (constTypeForSymbol(sym) orelse return null) {
+        .base => |bt| discriminantForBase(bt),
+        .enumeration => |e| .{ .enumeration = e },
         else => .invalid,
     };
 }
@@ -2022,4 +2029,35 @@ test "analyzer: octet default requires all 256 distinct values to be unreachable
     defer full.deinit();
     try testing.expectEqual(@as(usize, 1), full.diagnostics.items.len);
     try testing.expectEqual(DiagnosticKind.unreachable_union_default, full.diagnostics.items[0].kind);
+}
+
+test "analyzer: constant typedefs retain their declaring type and enum identity" {
+    var a = try parseAndAnalyze(
+        \\module Source {
+        \\    typedef long Count;
+        \\    typedef Count Total;
+        \\    typedef string Text;
+        \\    enum Colour { red, green };
+        \\    typedef Colour Shade;
+        \\    const Shade Chosen = red;
+        \\};
+        \\module Consumer {
+        \\    typedef string Count;
+        \\    enum Colour { red, green };
+        \\    const Source::Total GoodCount = 42;
+        \\    const Source::Text GoodText = "text";
+        \\    const Source::Shade GoodShade = Source::Chosen;
+        \\    const Source::Total BadCount = "text";
+        \\    const Source::Text BadText = 42;
+        \\    const Source::Shade BadShade = red;
+        \\    const Colour BadNumber = 0;
+        \\    typedef long Array[2];
+        \\    const Array BadArray = 1;
+        \\};
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_type_mismatch, d.kind);
 }
