@@ -28,6 +28,8 @@ pub const DiagnosticKind = enum {
     const_type_mismatch,
     /// A union discriminant type is not an integer, char, boolean, wchar, octet, or enum (§7.4.8).
     invalid_discriminant_type,
+    /// A union repeats a case value or declares more than one default label.
+    duplicate_union_label,
 };
 
 /// A single diagnostic message attached to a source location.
