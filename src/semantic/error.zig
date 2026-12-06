@@ -32,6 +32,8 @@ pub const DiagnosticKind = enum {
     duplicate_union_label,
     /// A union case expression is incompatible with the discriminant.
     invalid_union_label,
+    /// A default label has no remaining discriminant value to select.
+    unreachable_union_default,
 };
 
 /// A single diagnostic message attached to a source location.
