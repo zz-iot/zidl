@@ -719,6 +719,12 @@ const Generator = struct {
                 .enum_ => |e| {
                     const eq = try self.qualifiedToRust(e.qualified_name);
                     defer self.alloc.free(eq);
+                    if (c.value == .enumerator) {
+                        const member = try escapeIdent(self.alloc, c.value.enumerator);
+                        defer self.alloc.free(member);
+                        try self.printI("pub const {s}: {s} = {s}::{s};\n", .{ cname, eq, eq, member });
+                        return;
+                    }
                     const iv: i64 = switch (c.value) {
                         .integer => |v| v,
                         else => 0,

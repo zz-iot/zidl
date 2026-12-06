@@ -80,8 +80,6 @@ Features*.
 - **64-bit unsigned integer expressions** — the constant evaluator uses signed 64-bit
   integers. Positive literals above `INT64_MAX` require a wider representation through
   parsing, evaluation, and code generation.
-- **Scoped-name constant types** — initializer compatibility is unchecked, including
-  enum membership (`constValueFitsType` in `semantic/analyzer.zig`).
 
 ### C backend
 

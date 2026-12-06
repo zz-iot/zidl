@@ -305,7 +305,7 @@ integration tests run as part of `zig build test`.
 | C++ backend: container allocators | `--cpp-pmr-containers` (opt-in) emits `std::pmr` containers through the process-wide `zidl::setCppAllocator` resource; without it, default STL allocators. No per-container allocator template-parameter support. |
 | MicroZig output | Partially implemented: bounded strings/sequences use fixed-capacity `zidl_cdr.BoundedArray`; full freestanding/no-heap runtime path remains planned |
 | `--generate-interfaces` C++: complex-type adaptation | Primitive and string operation signatures are adapted; richer signatures emit `/* TODO */` stubs |
-| Const type-checking | Checks primitive and supported template types; scoped-name types remain unchecked |
+| Const type-checking | Checks primitive and supported template types through typedefs, including enum membership and imported aliases |
 | Union validation | Checks discriminant types through imported typedef chains, case value compatibility and range, enum membership, duplicate labels, and unreachable defaults |
 | TypeObject for typedef/alias | Deferred |
 | value_dcl / component_dcl / home_dcl / template modules | Parsed, silently dropped + warning diagnostic |

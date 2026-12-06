@@ -243,6 +243,7 @@ pub const Enum = struct {
     span: ast.Span,
     enumerators: []const Enumerator,
     annotations: EnumAnnotations,
+    is_imported: bool = false,
 };
 
 pub const Enumerator = struct {

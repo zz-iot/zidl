@@ -221,5 +221,75 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 )
 
 
+        constants = write("shared/values.idl", """
+            module Values {
+                enum Colour { red, blue };
+                typedef Colour Shade;
+                typedef long Number;
+                const Shade Favourite = red;
+            };
+        """)
+        for backend in ("c", "java", "python", "rust", "zig"):
+            succeeds(generate(constants, backend, f"const_{backend}", ("--no-typesupport",)))
+        succeeds(generate(constants, "zig", "const_zig_idiomatic",
+                          ("--no-typesupport", "--zig-idiomatic-enums")))
+        reopened = write("reopened.idl", """
+            import "values.idl";
+            module Values { const Colour Backup = blue; };
+        """)
+        succeeds(generate(reopened, "python", "const_python", ("--no-typesupport",)))
+        subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import reopened, values; from typing import get_type_hints; "
+             "assert reopened.Values.Backup is values.Values.Colour.blue; "
+             "assert get_type_hints(reopened.Values)['Backup'].__args__ == (values.Values.Colour,)"],
+            cwd=root / "const_python", check=True,
+        )
+
+        overflow = write("overflow.idl", "const double Huge = 1e308 * 1e308;")
+        fails(generate(overflow, out="fail"), "cannot evaluate const initializer (Overflow)")
+
+        aliases = write("branch/value_aliases.idl", """
+            import "values.idl";
+            module Aliases {
+                typedef Values::Number Count;
+                typedef Values::Shade Tag;
+            };
+        """)
+        consumer = write("constants.idl", """
+            import "branch/value_aliases.idl";
+            module Consumer {
+                const Aliases::Count Limit = 42;
+                const Aliases::Tag Chosen = Values::Favourite;
+                union Selection switch(Aliases::Tag) { case Chosen: long pick; };
+            };
+        """)
+        for name in (constants, aliases, consumer):
+            succeeds(generate(name, out="const_cpp"))
+        assert "Chosen" in (root / "const_cpp" / "constants.hpp").read_text()
+        if cxx:
+            subprocess.run(
+                [cxx, "-std=c++20", "-fsyntax-only", "-I", cdr_include,
+                 root / "const_cpp" / "constants_cdr.cpp"],
+                cwd=root, check=True,
+            )
+
+        write(consumer, """
+            import "branch/value_aliases.idl";
+            module Consumer { const Aliases::Count Limit = "hello"; };
+        """)
+        fails(generate(consumer, out="fail"), "const initializer value is not compatible")
+
+
+        write(consumer, """
+            import "branch/value_aliases.idl";
+            module Consumer {
+                enum Colour { red, blue };
+                const Aliases::Tag Chosen = blue;
+            };
+        """)
+        fails(generate(consumer, out="fail"), "const initializer value is not compatible")
+
+
 if __name__ == "__main__":
     main(*sys.argv[1:])

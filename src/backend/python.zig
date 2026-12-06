@@ -451,6 +451,13 @@ const Generator = struct {
                     try self.print("from {s} import {s}\n", .{ stem, esc_imp });
                 }
             }
+            try self.write("\n_ZIDL_IMPORTED = {\n");
+            for (self.spec.imports) |imp| {
+                const esc_imp = try escapeIdent(self.alloc, imp);
+                defer self.alloc.free(esc_imp);
+                try self.print("    \"{s}\": {s},\n", .{ imp, esc_imp });
+            }
+            try self.write("}\n");
         }
         try self.write("\n_UNSET: Final[object] = object()\n");
         try self.write("_ZIDL_DECLS: dict[str, type] = {}\n");
@@ -633,9 +640,13 @@ const Generator = struct {
     fn emitConst(self: *Generator, c: *const ir.Const) !void {
         const name = try escapeIdent(self.alloc, c.name);
         defer self.alloc.free(name);
-        const py_ty = try self.pyTypeAnnotation(c.type_ref, &.{});
+        const enum_type = if (c.value == .enumerator)
+            cdr_skip.resolveAlias(c.type_ref).named.enum_
+        else
+            null;
+        const py_ty = if (enum_type) |e| try self.enumConstantTypeRef(e, false) else try self.pyTypeAnnotation(c.type_ref, &.{});
         defer self.alloc.free(py_ty);
-        const lit = try self.constValueLiteral(c.value);
+        const lit = try self.constValueLiteral(c.value, enum_type);
         defer self.alloc.free(lit);
         try self.write("\n");
         try self.printI("{s}: Final[{s}] = {s}\n", .{ name, py_ty, lit });
@@ -3339,8 +3350,28 @@ const Generator = struct {
         };
     }
 
-    fn constValueLiteral(self: *Generator, v: scope_types.ConstValue) ![]u8 {
+    fn enumConstantTypeRef(self: *Generator, e: *const ir.Enum, class_body: bool) ![]u8 {
+        if (e.is_imported) {
+            if (std.mem.indexOf(u8, e.qualified_name, "::")) |sep| {
+                const module = e.qualified_name[0..sep];
+                const rest = try qualifiedToPy(self.alloc, e.qualified_name[sep + 2 ..], self.opts.type_prefix, true);
+                defer self.alloc.free(rest);
+                return std.fmt.allocPrint(self.alloc, "_ZIDL_IMPORTED[\"{s}\"].{s}", .{ module, rest });
+            }
+        }
+        if (class_body) return classHeaderRef(self.alloc, e.qualified_name, self.current_module_qname, self.opts.type_prefix);
+        return qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
+    }
+
+    fn constValueLiteral(self: *Generator, v: scope_types.ConstValue, enum_type: ?*const ir.Enum) ![]u8 {
         return switch (v) {
+            .enumerator => |name| blk: {
+                const enum_ref = try self.enumConstantTypeRef(enum_type.?, true);
+                defer self.alloc.free(enum_ref);
+                const member = try escapeIdent(self.alloc, name);
+                defer self.alloc.free(member);
+                break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_ref, member });
+            },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
             .float => |f| std.fmt.allocPrint(self.alloc, "{d}", .{f}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),

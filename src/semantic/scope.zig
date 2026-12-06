@@ -88,6 +88,16 @@ pub const ConstValue = union(enum) {
     wide_character: u32,
     string: []const u8,
     wide_string: []const u32,
+    enumerator: []const u8,
+};
+
+pub const ConstType = union(enum) {
+    base: ast.BaseTypeSpec,
+    enumeration: *const ast.EnumDcl,
+    string,
+    wide_string,
+    fixed_pt,
+    invalid,
 };
 
 pub const Discriminant = union(enum) {
@@ -108,10 +118,10 @@ pub const Symbol = struct {
     scope: ?*Scope,
     /// Evaluated constant value.  Set only for `.const_dcl` symbols.
     const_value: ?ConstValue,
-    /// Discriminant kind resolved in the typedef's declaring scope.
+    /// Type resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
-    typedef_discriminant: ?Discriminant = null,
-    /// Enum declaration for the enum itself and each of its enumerators.
+    typedef_const_type: ?ConstType = null,
+    /// Enum declaration for the enum, its enumerators, and its constants.
     enum_decl: ?*const ast.EnumDcl = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an
     /// imported file rather than declared in the current source file.  Used by
