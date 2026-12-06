@@ -1346,23 +1346,23 @@ const FfiGen = struct {
                 const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
                 defer self.alloc.free(inner_pad);
                 try self.print("{s}{{\n", .{pad});
-                try self.print("{s}let _n = {s}.len();\n", .{ inner_pad, src });
-                try self.print("{s}if _n > (u32::MAX as usize) {{ return ::core::result::Result::Err(()); }}\n", .{inner_pad});
-                try self.print("{s}let _bytes = _n.checked_mul(::core::mem::size_of::<{s}>()).ok_or(())?;\n", .{ inner_pad, elem_cty });
-                try self.print("{s}let _buf = if _n > 0 {{\n", .{inner_pad});
-                try self.print("{s}    let _p = {s}c_alloc(_bytes) as *mut {s};\n", .{ inner_pad, fp, elem_cty });
-                try self.print("{s}    if _p.is_null() {{ return ::core::result::Result::Err(()); }}\n", .{inner_pad});
-                try self.print("{s}    _p\n", .{inner_pad});
+                try self.print("{s}let _n{d} = {s}.len();\n", .{ inner_pad, id, src });
+                try self.print("{s}if _n{d} > (u32::MAX as usize) {{ return ::core::result::Result::Err(()); }}\n", .{ inner_pad, id });
+                try self.print("{s}let _bytes{d} = _n{d}.checked_mul(::core::mem::size_of::<{s}>()).ok_or(())?;\n", .{ inner_pad, id, id, elem_cty });
+                try self.print("{s}let _buf{d} = if _n{d} > 0 {{\n", .{ inner_pad, id, id });
+                try self.print("{s}    let _p{d} = {s}c_alloc(_bytes{d}) as *mut {s};\n", .{ inner_pad, id, fp, id, elem_cty });
+                try self.print("{s}    if _p{d}.is_null() {{ return ::core::result::Result::Err(()); }}\n", .{ inner_pad, id });
+                try self.print("{s}    _p{d}\n", .{ inner_pad, id });
                 try self.print("{s}}} else {{ ::core::ptr::null_mut() }};\n", .{inner_pad});
-                try self.print("{s}{s} = {s}CSeq {{ _maximum: _n as u32, _length: 0, _buffer: _buf, _release: _n > 0 }};\n", .{ inner_pad, dst, fp });
-                try self.print("{s}for _si{d} in 0.._n {{\n", .{ inner_pad, id });
+                try self.print("{s}{s} = {s}CSeq {{ _maximum: _n{d} as u32, _length: 0, _buffer: _buf{d}, _release: _n{d} > 0 }};\n", .{ inner_pad, dst, fp, id, id, id });
+                try self.print("{s}for _si{d} in 0.._n{d} {{\n", .{ inner_pad, id, id });
                 const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
                 defer self.alloc.free(body_pad);
-                const sub_dst = try std.fmt.allocPrint(self.alloc, "(*_buf.add(_si{d}))", .{id});
+                const sub_dst = try std.fmt.allocPrint(self.alloc, "(*_buf{d}.add(_si{d}))", .{ id, id });
                 defer self.alloc.free(sub_dst);
                 const sub_src = try std.fmt.allocPrint(self.alloc, "{s}[_si{d}]", .{ src, id });
                 defer self.alloc.free(sub_src);
-                try self.print("{s}::core::ptr::write(_buf.add(_si{d}), ::core::mem::zeroed());\n", .{ body_pad, id });
+                try self.print("{s}::core::ptr::write(_buf{d}.add(_si{d}), ::core::mem::zeroed());\n", .{ body_pad, id, id });
                 try self.print("{s}{s}._length = (_si{d} + 1) as u32;\n", .{ body_pad, dst, id });
                 try self.emitAssignToC(seq.element.*, &.{}, sub_dst, sub_src, body_pad);
                 try self.print("{s}}}\n", .{inner_pad});
@@ -1410,8 +1410,10 @@ const FfiGen = struct {
             try self.print("{s}for _ai{d} in 0..{d} {{\n", .{ inner_pad, id, dims[0] });
             const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
             defer self.alloc.free(body_pad);
-            try self.emitAssignFromC(tr, dims[1..], "_ael", sub_src, body_pad, true);
-            try self.print("{s}_av{d}.push(_ael);\n", .{ body_pad, id });
+            const ael_name = try std.fmt.allocPrint(self.alloc, "_ael{d}", .{id});
+            defer self.alloc.free(ael_name);
+            try self.emitAssignFromC(tr, dims[1..], ael_name, sub_src, body_pad, true);
+            try self.print("{s}_av{d}.push({s});\n", .{ body_pad, id, ael_name });
             try self.print("{s}}}\n", .{inner_pad});
             try self.print("{s}let _arr{d}: {s} = _av{d}.try_into().unwrap();\n", .{ inner_pad, id, rty, id });
             try self.print("{s}_arr{d}\n", .{ inner_pad, id });
@@ -1457,8 +1459,10 @@ const FfiGen = struct {
                 try self.print("{s}for _si{d} in 0..({s}._length as usize) {{\n", .{ body_pad, id, src });
                 const elem_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{body_pad});
                 defer self.alloc.free(elem_pad);
-                try self.emitAssignFromC(seq.element.*, &.{}, "_sel", sub_src, elem_pad, true);
-                try self.print("{s}_sv{d}.push(_sel);\n", .{ elem_pad, id });
+                const sel_name = try std.fmt.allocPrint(self.alloc, "_sel{d}", .{id});
+                defer self.alloc.free(sel_name);
+                try self.emitAssignFromC(seq.element.*, &.{}, sel_name, sub_src, elem_pad, true);
+                try self.print("{s}_sv{d}.push({s});\n", .{ elem_pad, id, sel_name });
                 try self.print("{s}}}\n", .{body_pad});
                 try self.print("{s}}}\n", .{inner_pad});
                 try self.print("{s}_sv{d}\n", .{ inner_pad, id });
@@ -1539,8 +1543,8 @@ const FfiGen = struct {
                     try self.emitFreeCValue(seq.element.*, &.{}, sub, body_pad);
                     try self.print("{s}}}\n", .{inner_pad});
                 }
-                try self.print("{s}let _cap = ({s}._maximum as usize).max({s}._length as usize);\n", .{ inner_pad, expr, expr });
-                try self.print("{s}{s}c_free({s}._buffer as *mut ::core::ffi::c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, fp, expr, elem_cty });
+                try self.print("{s}let _cap{d} = ({s}._maximum as usize).max({s}._length as usize);\n", .{ inner_pad, id, expr, expr });
+                try self.print("{s}{s}c_free({s}._buffer as *mut ::core::ffi::c_void, _cap{d} * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, fp, expr, id, elem_cty });
                 try self.print("{s}{s}._buffer = ::core::ptr::null_mut();\n", .{ inner_pad, expr });
                 try self.print("{s}{s}._length = 0;\n", .{ inner_pad, expr });
                 try self.print("{s}{s}._maximum = 0;\n", .{ inner_pad, expr });
@@ -2562,51 +2566,83 @@ const Writer = struct {
             self.depth -= 1;
             try self.writeI("})();\n");
 
+            var has_err_cleanup = cb_reg_idx != null;
+            if (!has_err_cleanup) {
+                for (op.params) |p| {
+                    if (p.mode == .out or isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) continue;
+                    const resolved = cdr_skip.resolveAlias(p.type_ref);
+                    switch (resolved) {
+                        .string => |bound| if (p.mode == .in_ or bound == null) {
+                            has_err_cleanup = true;
+                            break;
+                        },
+                        .wstring => |bound| if (p.mode == .in_ or bound == null) {
+                            has_err_cleanup = true;
+                            break;
+                        },
+                        .sequence => {
+                            has_err_cleanup = true;
+                            break;
+                        },
+                        .named => |td| switch (td) {
+                            .struct_, .typedef => if (FfiGen.cValueNeedsFree(p.type_ref)) {
+                                has_err_cleanup = true;
+                                break;
+                            },
+                            else => {},
+                        },
+                        else => {},
+                    }
+                }
+            }
+
             try self.writeI("if _prep_res.is_err() {\n");
             self.depth += 1;
-            try self.writeI("unsafe {\n");
-            self.depth += 1;
-            const err_pad = try self.indentString();
-            defer self.alloc.free(err_pad);
-            for (op.params, 0..) |p, idx| {
-                if (p.mode == .out or isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) continue;
-                const resolved = cdr_skip.resolveAlias(p.type_ref);
-                switch (resolved) {
-                    .string => |bound| {
-                        if (p.mode == .in_) {
-                            try self.printI("{s}::c_free_str(_cs{d});\n", .{ ffi, idx });
-                        } else if (bound == null) {
-                            try self.printI("{s}::c_free_str(_cp{d});\n", .{ ffi, idx });
-                        }
-                    },
-                    .wstring => |bound| {
-                        if (p.mode == .in_) {
-                            try self.printI("{s}::c_free_wstr(_cws{d});\n", .{ ffi, idx });
-                        } else if (bound == null) {
-                            try self.printI("{s}::c_free_wstr(_cp{d});\n", .{ ffi, idx });
-                        }
-                    },
-                    .sequence => {
-                        const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
-                        defer self.alloc.free(expr);
-                        try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
-                    },
-                    .named => |td| switch (td) {
-                        .struct_, .typedef => {
+            if (has_err_cleanup) {
+                try self.writeI("unsafe {\n");
+                self.depth += 1;
+                const err_pad = try self.indentString();
+                defer self.alloc.free(err_pad);
+                for (op.params, 0..) |p, idx| {
+                    if (p.mode == .out or isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) continue;
+                    const resolved = cdr_skip.resolveAlias(p.type_ref);
+                    switch (resolved) {
+                        .string => |bound| {
+                            if (p.mode == .in_) {
+                                try self.printI("{s}::c_free_str(_cs{d});\n", .{ ffi, idx });
+                            } else if (bound == null) {
+                                try self.printI("{s}::c_free_str(_cp{d});\n", .{ ffi, idx });
+                            }
+                        },
+                        .wstring => |bound| {
+                            if (p.mode == .in_) {
+                                try self.printI("{s}::c_free_wstr(_cws{d});\n", .{ ffi, idx });
+                            } else if (bound == null) {
+                                try self.printI("{s}::c_free_wstr(_cp{d});\n", .{ ffi, idx });
+                            }
+                        },
+                        .sequence => {
                             const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                             defer self.alloc.free(expr);
                             try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
                         },
+                        .named => |td| switch (td) {
+                            .struct_, .typedef => {
+                                const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                                defer self.alloc.free(expr);
+                                try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
+                            },
+                            else => {},
+                        },
                         else => {},
-                    },
-                    else => {},
+                    }
                 }
+                if (cb_reg_idx) |cidx| {
+                    try self.printI("if !_cb_reg_{d}.is_null() {{ {s}::drop_failed_{s}(_cb_reg_{d}); }}\n", .{ cidx, ffi, cb_reg_cn.?, cidx });
+                }
+                self.depth -= 1;
+                try self.writeI("}\n");
             }
-            if (cb_reg_idx) |cidx| {
-                try self.printI("if !_cb_reg_{d}.is_null() {{ {s}::drop_failed_{s}(_cb_reg_{d}); }}\n", .{ cidx, ffi, cb_reg_cn.?, cidx });
-            }
-            self.depth -= 1;
-            try self.writeI("}\n");
             try self.writeI("panic!(\"zidl: C-ABI allocation failed\");\n");
             self.depth -= 1;
             try self.writeI("}\n");
