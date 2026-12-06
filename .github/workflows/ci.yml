@@ -336,7 +336,22 @@ jobs:
             --python-import-package dep=covpkg.dep \
             --handle-retire-hook entity_retire --handle-retire-query entity_is_retired \
             -o "${RUNNER_TEMP}/coverage-python" test/integration/java/entity.idl
-          for flag in --handle-retire-query --python-package --python-c-module --python-init-hook --python-import-package; do
+          collect zig-out/bin/zidl -b rust --no-typesupport --generate-interfaces \
+            --rust-module covmod --rust-c-api-cdr-allocator \
+            --rust-import-module dep=crate::dep \
+            --handle-retire-hook entity_retire --handle-retire-query entity_is_retired \
+            --listener-failure-report entity_listener_failed \
+            -o "${RUNNER_TEMP}/coverage-rust-entity" test/integration/java/entity.idl
+          collect zig-out/bin/zidl -b rust --no-typesupport --generate-interfaces \
+            --rust-c-api-cdr-allocator \
+            -o "${RUNNER_TEMP}/coverage-rust-rich" test/integration/python/rich.idl
+          collect zig-out/bin/zidl -b rust --generate-zzdds-wrappers \
+            -o "${RUNNER_TEMP}/coverage-rust-wrappers" test/integration/python_cdr/features.idl
+          collect zig-out/bin/zidl -b rust --split-files \
+            -o "${RUNNER_TEMP}/coverage-rust-split" test/integration/python_cdr/features.idl
+          collect zig-out/bin/zidl -b rust --no-typesupport \
+            -o "${RUNNER_TEMP}/coverage-rust-decl" test/integration/python_cdr/features.idl
+          for flag in --handle-retire-query --python-package --python-c-module --python-init-hook --python-import-package --rust-module --rust-import-module; do
             if collect zig-out/bin/zidl "$flag" >"${RUNNER_TEMP}/coverage-cli-error.log" 2>&1; then
               echo "Expected $flag without a value to fail" >&2
               exit 1
@@ -412,3 +427,13 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Test Python runtime and wheel/source packaging
         run: python packages/zidl-cdr-python/test.py
+
+  rust-runtime:
+    name: Rust runtime (zidl-cdr)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test pure-Rust zidl-cdr crate (std and no_std + alloc)
+        run: |
+          cargo test --offline --manifest-path packages/zidl-cdr-rust/Cargo.toml
+          cargo test --offline --no-default-features --manifest-path packages/zidl-cdr-rust/Cargo.toml

@@ -15,6 +15,7 @@ pub const c = @import("c.zig");
 pub const cpp = @import("cpp.zig");
 pub const java = @import("java.zig");
 pub const python = @import("python.zig");
+pub const rust = @import("rust.zig");
 pub const zig = @import("zig.zig");
 pub const typesupport_library = @import("typesupport_library.zig");
 pub const zig_typeobject_proto = @import("zig_typeobject_proto.zig");
@@ -28,9 +29,10 @@ pub const CBackend = c.CBackend;
 pub const CppBackend = cpp.CppBackend;
 pub const JavaBackend = java.JavaBackend;
 pub const PythonBackend = python.PythonBackend;
+pub const RustBackend = rust.RustBackend;
 pub const ZigBackend = zig.ZigBackend;
 
-/// Create a `Backend` by language identifier (e.g. `"c"`, `"cpp"`, `"java"`, `"python"`, `"zig"`).
+/// Create a `Backend` by language identifier (e.g. `"c"`, `"cpp"`, `"java"`, `"python"`, `"rust"`, `"zig"`).
 ///
 /// Returns `null` for unknown language IDs.
 /// The caller is responsible for calling `backend.deinit()` when done.
@@ -52,6 +54,10 @@ pub fn findByLanguageId(
     }
     if (std.mem.eql(u8, language_id, "python")) {
         const be = try PythonBackend.create(alloc);
+        return be.backend();
+    }
+    if (std.mem.eql(u8, language_id, "rust")) {
+        const be = try RustBackend.create(alloc);
         return be.backend();
     }
     if (std.mem.eql(u8, language_id, "zig")) {

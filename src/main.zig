@@ -4,7 +4,7 @@
 //!   zidl [options] <file.idl> [<file.idl>…]
 //!
 //! Options:
-//!   -b <lang>                      Backend language: c (default), cpp, java, python, zig
+//!   -b <lang>                      Backend language: c (default), cpp, java, python, rust, zig
 //!   -o <dir>                       Output directory (default: .)
 //!   -I <dir>                       Add include search path (repeatable)
 //!   -D <M>[=V]                     Define preprocessor macro (repeatable)
@@ -89,6 +89,9 @@ const Opts = struct {
     python_init_hook: []const u8 = "",
     python_c_api_cdr_allocator: bool = false,
     python_import_packages: std.ArrayListUnmanaged([]const u8) = .empty,
+    rust_module: []const u8 = "",
+    rust_c_api_cdr_allocator: bool = false,
+    rust_import_modules: std.ArrayListUnmanaged([]const u8) = .empty,
     default_extensibility: zidl.ir.Extensibility = .final,
     jni_library: []const u8 = "zidl_dds_jni",
     java_jni_onload_hook: []const u8 = "",
@@ -354,6 +357,24 @@ pub fn main(init: std.process.Init) !void {
                 std.process.exit(1);
             }
             try opts.python_import_packages.append(arena, args[i]);
+        } else if (std.mem.eql(u8, arg, "--rust-module")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --rust-module requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            opts.rust_module = args[i];
+        } else if (std.mem.eql(u8, arg, "--rust-c-api-cdr-allocator")) {
+            opts.rust_c_api_cdr_allocator = true;
+        } else if (std.mem.eql(u8, arg, "--rust-import-module")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.print("error: --rust-import-module requires an argument\n", .{});
+                try stderr.flush();
+                std.process.exit(1);
+            }
+            try opts.rust_import_modules.append(arena, args[i]);
         } else if (std.mem.eql(u8, arg, "--split-files")) {
             opts.split_files = true;
         } else if (std.mem.eql(u8, arg, "--single-file")) {
@@ -453,7 +474,7 @@ pub fn main(init: std.process.Init) !void {
     // Resolve backend.
     const backend_opt = try zidl.backend.findByLanguageId(arena, opts.backend);
     if (backend_opt == null) {
-        try stderr.print("error: unknown backend '{s}'; supported: c, cpp, java, python, zig\n", .{opts.backend});
+        try stderr.print("error: unknown backend '{s}'; supported: c, cpp, java, python, rust, zig\n", .{opts.backend});
         try stderr.flush();
         std.process.exit(1);
     }
@@ -725,7 +746,7 @@ fn processFile(
     // they need that base's real member list — see
     // `buildWithImportedUnits`'s `fill_entity_bases` doc. Every other backend
     // keeps the reset.
-    const fill_entity_bases = std.mem.eql(u8, opts.backend, "java") or std.mem.eql(u8, opts.backend, "cpp") or std.mem.eql(u8, opts.backend, "python");
+    const fill_entity_bases = std.mem.eql(u8, opts.backend, "java") or std.mem.eql(u8, opts.backend, "cpp") or std.mem.eql(u8, opts.backend, "python") or std.mem.eql(u8, opts.backend, "rust");
     var ir_spec = try zidl.ir.buildWithImportedUnits(
         alloc,
         &ast_spec,
@@ -783,6 +804,9 @@ fn processFile(
         .python_init_hook = opts.python_init_hook,
         .python_c_api_cdr_allocator = opts.python_c_api_cdr_allocator,
         .python_import_packages = opts.python_import_packages.items,
+        .rust_module = opts.rust_module,
+        .rust_c_api_cdr_allocator = opts.rust_c_api_cdr_allocator,
+        .rust_import_modules = opts.rust_import_modules.items,
         .default_extensibility = opts.default_extensibility,
         .jni_library = opts.jni_library,
         .java_jni_onload_hook = opts.java_jni_onload_hook,
@@ -925,7 +949,7 @@ fn printUsage(w: *Io.Writer) !void {
         \\Usage: zidl [options] <file.idl> [<file.idl>…]
         \\
         \\Options:
-        \\  -b <lang>                      Backend language: c (default), cpp, java, python, zig
+        \\  -b <lang>                      Backend language: c (default), cpp, java, python, rust, zig
         \\  -o <dir>                       Output directory (default: .)
         \\  -I <dir>                       Add include search path (repeatable)
         \\  -D <M>[=V]                     Define preprocessor macro (repeatable)
@@ -993,6 +1017,9 @@ fn printUsage(w: *Io.Writer) !void {
         \\  --python-c-module <name>       Compiled abi3 C extension module name for --generate-interfaces (Python backend)
         \\  --python-init-hook <name>      C function `int <name>(PyObject *mod)` called from PyInit_* (Python backend)
         \\  --python-c-api-cdr-allocator   Allocate temporary C values through zidl_cdr_alloc (Python backend)
+        \\  --rust-module <name>           Outer module wrapper name (Rust backend)
+        \\  --rust-import-module <Mod>=<path>  Rust module path of an imported module's own output (Rust backend, repeatable)
+        \\  --rust-c-api-cdr-allocator     Allocate temporary C values through zidl_cdr_alloc (Rust backend)
         \\
         \\  --zig-generate-c-api           Emit pub export fn callconv(.c) wrappers for C free-function API (Zig backend)
         \\  --zig-provider-module <name>   Module whose zidl_provider implements the @static operations and

@@ -23,7 +23,7 @@ All backends generate:
 | Java | `-b java` | `.java` | none (CDR inlined) |
 | Python | `-b python` | `.py` (+ `abi3` `.c` for `--generate-interfaces`) | `zidl-cdr-python` (pure-Python runtime, included in this repo) |
 | C# *(planned)* | `-b csharp` | `.cs` | none (CDR inlined) |
-| Rust *(planned)* | `-b rust` | `.rs` | `zidl-rs` (future crate) |
+| Rust | `-b rust` | `.rs` | `zidl-cdr-rust` (pure-Rust `zidl-cdr` crate, included in this repo) |
 
 See the per-backend reference documents for type mapping tables, generated function signatures,
 and backend-specific options and limitations.

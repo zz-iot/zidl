@@ -327,20 +327,16 @@ CDR + inline `CdrWriter`/`CdrReader`; (3) appendable/mutable/sequences/arrays/ma
 
 ### Rust backend (`-b rust`)
 
-Status: design reopened after native CDR consolidation and Java runtime delivery;
-no Rust backend or companion crate is implemented. The earlier pure/zig-ffi
-mode list is superseded by the [Rust CDR proposal](design/rust-cdr-plan.md).
+Status: **Implemented** ([Rust CDR & backend design plan](design/rust-cdr-plan.md)).
 
-Proposed first path: generate ordinary owned Rust values and schema traversal
-that calls the shared `zidl-cdr` C ABI through a small safe wrapper. Raw DDS
-loans and typed owned decoding have separate lifetime contracts. A pure Rust
-codec, `no_std`, custom collection allocators and zero-copy typed views require
-separate evidence and scope; they are not promised initial modes.
-
-Start with an ABI/layout and codec wrapper experiment before implementing
-`-b rust`. Preserve unknown enum values, wire endianness, malformed-input errors,
-allocator pairing and canonical key semantics. TypeObject support and DDS
-wrappers must be scoped explicitly rather than inferred from codec roundtrips.
+Pure-Rust, zero-dependency, `#![forbid(unsafe_code)]`, `no_std + alloc`-capable `zidl-cdr`
+crate (`packages/zidl-cdr-rust/`) with generic output targets (`Vec<u8>`, fixed `&mut [u8]`,
+zero-allocation `CountingOutput`, and streaming `KeyHashWriter`) paired with `-b rust`
+(`src/backend/rust.zig`, `src/backend/rust_capi.zig`) generating owned Rust values, XCDR1/XCDR2
+codecs, `--split-files`, `--no-typesupport`, `--generate-zzdds-wrappers`, and
+`--generate-interfaces` C-ABI FFI + safe wrappers (panic-safe listener trampolines, refcounted
+listener registrations, handle retirement, and compiled C-vs-Rust layout probes). Verified in
+`zig build test` (`test-rust-runtime`, `test-rust-cdr`, `test-rust-interfaces`).
 
 ### Haskell backend (`-b haskell`) — future consideration, not scheduled
 
