@@ -85,13 +85,16 @@ fn check(comptime M: type) !void {
     try t.expectEqual(@as(u64, 7), seen.revision);
 
     // What the handler fills in reaches the caller's mirror.
-    var filled: M.ReportCAbi = .{};
-    M.ReportToCAbi(&report, &filled);
+    // An out param's storage is write-only: only scalars here, so nothing
+    // the callee overwrites is owned.
+    var filled: M.ReportCAbi = .{ .revision = 99 };
+    filled.detail.n = 42;
     defer M.ReportCAbiFree(&filled);
     listener.on_fill.?(&filled, listener.listener_data);
     try t.expectEqual(@as(u64, 11), filled.revision);
     try t.expectEqualStrings("filled", std.mem.span(filled.note.?));
     // An out param starts from the default, not what the caller held.
+    try t.expectEqual(@as(i32, 0), filled.detail.n);
     try t.expectEqualStrings("", std.mem.span(filled.detail.label.?));
     listener.on_update.?(&filled, listener.listener_data);
     try t.expectEqual(@as(u64, 12), filled.revision);
