@@ -634,7 +634,12 @@ const Builder = struct {
                     const entry = try self.lookupByQname(qname);
                     const p = entry.union_;
                     p.discriminant = try self.resolveSwitchTypeRef(&udef.switch_type, module_qpath);
-                    p.cases = try self.buildUnionCases(udef.cases, module_qpath, scope);
+                    var discriminator = p.discriminant;
+                    while (discriminator == .named and discriminator.named == .typedef) {
+                        discriminator = discriminator.named.typedef.type_ref;
+                    }
+                    const is_boolean = discriminator == .base and discriminator.base == .boolean;
+                    p.cases = try self.buildUnionCases(udef.cases, module_qpath, scope, is_boolean);
                     p.annotations = try self.interpretTypeAnnotations(annotations);
                     try out.append(self.alloc, entry);
                 },
@@ -1101,12 +1106,13 @@ const Builder = struct {
         cases: []const ast.UnionCase,
         module_qpath: []const u8,
         scope: *const Scope,
+        is_boolean: bool,
     ) anyerror![]const ir.UnionCase {
         var list: std.ArrayListUnmanaged(ir.UnionCase) = .empty;
         for (cases) |*uc| {
             var labels: std.ArrayListUnmanaged(ir.UnionLabel) = .empty;
             for (uc.labels) |*lbl| {
-                try labels.append(self.alloc, try self.buildUnionLabel(lbl, scope));
+                try labels.append(self.alloc, try self.buildUnionLabel(lbl, scope, is_boolean));
             }
             const raw_case_ref = try self.resolveTypeRef(&uc.type_spec, module_qpath, scope);
             try list.append(self.alloc, .{
@@ -1125,6 +1131,7 @@ const Builder = struct {
         self: *Builder,
         lbl: *const ast.CaseLabel,
         scope: *const Scope,
+        is_boolean: bool,
     ) anyerror!ir.UnionLabel {
         switch (lbl.*) {
             .default => return .{ .default = {} },
@@ -1147,7 +1154,9 @@ const Builder = struct {
                 var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
                 const cv = try const_eval.evaluate(expr, scope, self.alloc, &tmp);
                 return switch (cv) {
-                    .integer => |v| .{ .integer = v },
+                    .integer => |v| if (is_boolean) .{ .boolean = v != 0 } else .{ .integer = v },
+                    .character => |v| .{ .integer = v },
+                    .wide_character => |v| .{ .integer = v },
                     .boolean => |v| .{ .boolean = v },
                     else => error.InvalidLabelType,
                 };

@@ -1514,7 +1514,7 @@ const Generator = struct {
         defer self.alloc.free(cpp_type);
 
         switch (c.value) {
-            .integer => |v| try self.print("constexpr {s} {s}{{{d}}};\n", .{ cpp_type, c.name, v }),
+            .integer => |v| try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) }),
             .float => |v| try self.print("constexpr {s} {s}{{{d}}};\n", .{ cpp_type, c.name, v }),
             .boolean => |v| try self.print(
                 "constexpr bool {s}{{{s}}};\n",
@@ -1643,7 +1643,7 @@ const Generator = struct {
     /// Format an `AnnotationParamValue` as a C++ initializer expression.
     fn formatDefaultValueCpp(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
-            .integer => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
             .float => |v| switch (type_ref) {
                 .base => |b| switch (b) {
                     .float => std.fmt.allocPrint(self.alloc, "{d}f", .{v}),
@@ -4265,7 +4265,7 @@ const CdrGenerator = struct {
         for (cas.labels) |lbl| {
             switch (lbl) {
                 .default => try self.writeI("default:\n"),
-                .integer => |v| try self.printI("case {d}:\n", .{v}),
+                .integer => |v| try self.printI("case {f}:\n", .{interface.cIntegerLiteral(v)}),
                 .boolean => |b| try self.printI("case {s}:\n", .{if (b) "true" else "false"}),
                 .enumerator => |name| switch (resolveTypeRef(disc)) {
                     .named => |td| switch (td) {

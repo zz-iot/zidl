@@ -157,12 +157,14 @@ fn evalBinary(
         .div => {
             const r = intVal(rv) catch return EvalError.Overflow;
             if (r == 0) return EvalError.DivByZero;
-            return intOrFloat(lv, rv, @divTrunc(intVal(lv) catch return EvalError.Overflow, r), floatBinop(lv, rv, '/') catch return EvalError.Overflow);
+            const quotient = std.math.divTrunc(i64, intVal(lv) catch return EvalError.Overflow, r) catch return EvalError.Overflow;
+            return intOrFloat(lv, rv, quotient, floatBinop(lv, rv, '/') catch return EvalError.Overflow);
         },
         .mod => {
             const r = intVal(rv) catch return EvalError.Overflow;
             if (r == 0) return EvalError.DivByZero;
-            return .{ .integer = @rem(intVal(lv) catch return EvalError.Overflow, r) };
+            const l = intVal(lv) catch return EvalError.Overflow;
+            return .{ .integer = if (r == -1) 0 else @rem(l, r) };
         },
         .bitwise_or => return .{ .integer = (intVal(lv) catch return EvalError.Overflow) | (intVal(rv) catch return EvalError.Overflow) },
         .bitwise_xor => return .{ .integer = (intVal(lv) catch return EvalError.Overflow) ^ (intVal(rv) catch return EvalError.Overflow) },

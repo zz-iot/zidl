@@ -374,6 +374,19 @@ pub const Options = struct {
     }
 };
 
+/// Format a signed integer as a portable C or C++ constant expression.
+pub fn cIntegerLiteral(value: i64) std.fmt.Alt(i64, writeCIntegerLiteral) {
+    return .{ .data = value };
+}
+
+fn writeCIntegerLiteral(value: i64, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (value == std.math.minInt(i64)) {
+        try writer.writeAll("(-9223372036854775807LL - 1)");
+    } else {
+        try writer.print("{d}", .{value});
+    }
+}
+
 /// Map an imported IDL module name to the generated C/C++ include stem.
 /// Most modules use their lowercase name. DDS -> dcps is the only known
 /// historical filename mismatch; add an Options-provided override map here if
