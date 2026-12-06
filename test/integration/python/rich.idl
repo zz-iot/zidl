@@ -16,10 +16,16 @@ module Rich {
     };
 
     typedef sequence<octet> OctetSeq;
+    typedef sequence<OctetSeq> OctetSeqSeq;
     typedef sequence<string> StringSeq;
     typedef sequence<long> LongSeq;
     typedef long Row2[2];
     typedef Row2 Mat3x2[3];
+
+    struct ScalarPair {
+        long a;
+        long b;
+    };
 
     struct Config {
         string name;
@@ -61,5 +67,8 @@ module Rich {
         ReturnCode_t set_data_listener(in DataListener listener);
         ReturnCode_t emit_data(in LongSeq vals);
         ReturnCode_t fail_cleanup_test(in Config cfg, in octet o);
+        ReturnCode_t echo_nested_octets(in OctetSeqSeq inp, out OctetSeqSeq outp);
+        ReturnCode_t reverse_nested_octets(inout OctetSeqSeq vals);
+        ReturnCode_t sum_pair(in ScalarPair p, out long total);
     };
 };

@@ -4,7 +4,7 @@
 use core::mem::{offset_of, size_of};
 use std::sync::{Arc, Mutex};
 
-use rich::Rich::{Config, DataListener, Extra, Flags, Mode, Session, RC_ALREADY_DELETED, RC_OK};
+use rich::Rich::{Config, DataListener, Extra, Flags, Mode, ScalarPair, Session, RC_ALREADY_DELETED, RC_OK};
 use rich::__zidl_ffi::{C_Rich_Config, C_Rich_DataListener, C_Rich_Extra};
 
 #[repr(C)]
@@ -106,6 +106,20 @@ fn main() {
     let mut nums = vec![1, -5, 10];
     assert_eq!(s.double_longs(&mut nums), RC_OK);
     assert_eq!(nums, vec![2, -10, 20]);
+
+    // 3b. Nested sequence<sequence<octet>> in/out and inout + scalar-only struct param
+    let nested_in = vec![vec![0x01u8, 0x02], vec![], vec![0xAA, 0xBB, 0xCC]];
+    let mut nested_out: Vec<Vec<u8>> = Vec::new();
+    assert_eq!(s.echo_nested_octets(&nested_in, &mut nested_out), RC_OK);
+    assert_eq!(nested_out, vec![vec![0xFEu8, 0xFD], vec![], vec![0x55, 0x44, 0x33]]);
+
+    let mut nested_io = vec![vec![1u8, 2, 3], vec![4, 5]];
+    assert_eq!(s.reverse_nested_octets(&mut nested_io), RC_OK);
+    assert_eq!(nested_io, vec![vec![5u8, 4], vec![3, 2, 1]]);
+
+    let mut pair_sum = 0;
+    assert_eq!(s.sum_pair(&ScalarPair { a: 19, b: 23 }, &mut pair_sum), RC_OK);
+    assert_eq!(pair_sum, 42);
 
     let mut counter = 7;
     let mut label = String::new();

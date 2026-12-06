@@ -3569,6 +3569,12 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
         \\    typedef string StrArr[2];
         \\    typedef sequence<wstring> WStrSeq;
         \\    typedef sequence<long> LongSeq;
+        \\    typedef sequence<sequence<octet>> OctetMatrix;
+        \\
+        \\    struct PlainPair {
+        \\        long x;
+        \\        long y;
+        \\    };
         \\
         \\    struct BaseCfg {
         \\        string bname;
@@ -3625,6 +3631,8 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
         \\            in RawPtr ptr_in, out RawPtr ptr_out, inout RawPtr ptr_io,
         \\            in Dep::DepBase ent_in, out Dep::DepBase ent_out, inout Dep::DepBase ent_io
         \\        );
+        \\        RC nested_octets(in OctetMatrix m_in, inout OctetMatrix m_io, out OctetMatrix m_out);
+        \\        RC add_pair(in PlainPair p, out long sum);
         \\        RC set_cb(in ChildListener l);
         \\        ChildListener get_cb();
         \\        Dep::DepBase make_dep(in Dep::DepCb cb);
@@ -3657,4 +3665,9 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
     // Cross-module `inout` entity parameter must use public Handle trait, never private `.handle`.
     try testing.expect(std.mem.indexOf(u8, code, "<crate::dep::DepBase as crate::dep::DepBaseHandle>::enter_Dep_DepBase_call(e)") != null);
     try testing.expect(std.mem.indexOf(u8, code, "e.handle.enter_call_owned()") == null);
+    // Nested sequences must use unique per-level buffer/length variable names (no `_buf` shadowing).
+    try testing.expect(std.mem.indexOf(u8, code, "let _buf0 = if _n0 > 0") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "(*_buf0.add(_si0)) =") != null);
+    // Scalar-only struct prep failure must not emit an empty `unsafe {}` block.
+    try testing.expect(std.mem.indexOf(u8, code, "unsafe {\n                }\n                panic!") == null);
 }

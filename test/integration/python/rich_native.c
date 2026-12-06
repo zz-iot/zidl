@@ -243,3 +243,56 @@ Rich_ReturnCode_t Rich_Session_fail_cleanup_test(Rich_Session self, const Rich_C
     (void)o;
     return Rich_RC_OK;
 }
+
+Rich_ReturnCode_t Rich_Session_echo_nested_octets(Rich_Session self, const Rich_OctetSeqSeq *inp, Rich_OctetSeqSeq *outp) {
+    (void)self;
+    if (!inp || !outp) return 1;
+    uint32_t n = inp->_length;
+    outp->_length = n;
+    outp->_maximum = n;
+    outp->_release = n > 0;
+    outp->_buffer = n ? (Rich_OctetSeq *)calloc(n, sizeof(Rich_OctetSeq)) : NULL;
+    if (n && !outp->_buffer) return 1;
+    for (uint32_t i = 0; i < n; i++) {
+        const Rich_OctetSeq *src = &inp->_buffer[i];
+        Rich_OctetSeq *dst = &outp->_buffer[i];
+        uint32_t m = src->_length;
+        dst->_length = m;
+        dst->_maximum = m;
+        dst->_release = m > 0;
+        dst->_buffer = m ? (uint8_t *)malloc(m) : NULL;
+        if (m && !dst->_buffer) return 1;
+        for (uint32_t j = 0; j < m; j++) {
+            dst->_buffer[j] = (uint8_t)(src->_buffer[j] ^ 0xFFu);
+        }
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_reverse_nested_octets(Rich_Session self, Rich_OctetSeqSeq *vals) {
+    (void)self;
+    if (!vals) return 1;
+    uint32_t n = vals->_length;
+    for (uint32_t i = 0; i < n / 2; i++) {
+        Rich_OctetSeq tmp = vals->_buffer[i];
+        vals->_buffer[i] = vals->_buffer[n - 1 - i];
+        vals->_buffer[n - 1 - i] = tmp;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        Rich_OctetSeq *inner = &vals->_buffer[i];
+        uint32_t m = inner->_length;
+        for (uint32_t j = 0; j < m / 2; j++) {
+            uint8_t tmp = inner->_buffer[j];
+            inner->_buffer[j] = inner->_buffer[m - 1 - j];
+            inner->_buffer[m - 1 - j] = tmp;
+        }
+    }
+    return Rich_RC_OK;
+}
+
+Rich_ReturnCode_t Rich_Session_sum_pair(Rich_Session self, const Rich_ScalarPair *p, int32_t *total) {
+    (void)self;
+    if (!p || !total) return 1;
+    *total = p->a + p->b;
+    return Rich_RC_OK;
+}
