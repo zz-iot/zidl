@@ -21,7 +21,12 @@ module cbm {
         string text;
     };
 
+    typedef Report ReportAlias;
+
     @callback interface ReportListener {
         void on_report(in Report value, in long count);
+        void on_alias(in ReportAlias value);
+        void on_fill(out Report value);
+        void on_update(inout Report value);
     };
 };

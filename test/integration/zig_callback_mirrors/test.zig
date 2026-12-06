@@ -20,6 +20,19 @@ fn Seen(comptime M: type) type {
         note_len: usize = 0,
         count: i32 = 0,
 
+        fn onAlias(self: *@This(), r: M.ReportAlias) void {
+            self.revision = r.revision;
+        }
+
+        fn onFill(_: *@This(), r: *M.Report) void {
+            r.revision = 11;
+            r.note = "filled";
+        }
+
+        fn onUpdate(_: *@This(), r: *M.Report) void {
+            r.revision += 1;
+        }
+
         fn onReport(self: *@This(), r: M.Report, count: i32) void {
             self.calls += 1;
             self.revision = r.revision;
@@ -37,7 +50,12 @@ fn Seen(comptime M: type) type {
 
 fn check(comptime M: type) !void {
     var seen: Seen(M) = .{};
-    const listener = M.reportListener(&seen, .{ .on_report = Seen(M).onReport });
+    const listener = M.reportListener(&seen, .{
+        .on_report = Seen(M).onReport,
+        .on_alias = Seen(M).onAlias,
+        .on_fill = Seen(M).onFill,
+        .on_update = Seen(M).onUpdate,
+    });
 
     const report: M.Report = .{
         .revision = 7,
@@ -61,6 +79,23 @@ fn check(comptime M: type) !void {
     try t.expectEqual(@as(i32, -5), seen.n);
     try t.expectEqualStrings("outer", seen.note[0..seen.note_len]);
     try t.expectEqual(@as(i32, 3), seen.count);
+
+    // Through a typedef of the struct.
+    listener.on_alias.?(&mirror, listener.listener_data);
+    try t.expectEqual(@as(u64, 7), seen.revision);
+
+    // What the handler fills in reaches the caller's mirror.
+    var filled: M.ReportCAbi = .{};
+    M.ReportToCAbi(&report, &filled);
+    defer M.ReportCAbiFree(&filled);
+    listener.on_fill.?(&filled, listener.listener_data);
+    try t.expectEqual(@as(u64, 11), filled.revision);
+    try t.expectEqualStrings("filled", std.mem.span(filled.note.?));
+    // An out param starts from the default, not what the caller held.
+    try t.expectEqualStrings("", std.mem.span(filled.detail.label.?));
+    listener.on_update.?(&filled, listener.listener_data);
+    try t.expectEqual(@as(u64, 12), filled.revision);
+    try t.expectEqualStrings("filled", std.mem.span(filled.note.?));
 }
 
 test "a callback's struct param arrives through its mirror without the C API" {

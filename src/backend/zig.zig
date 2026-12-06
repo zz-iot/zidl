@@ -2455,6 +2455,20 @@ const Generator = struct {
         return try std.fmt.allocPrint(self.alloc, "{s}CAbi", .{base});
     }
 
+    /// Whether `tr` crosses the C ABI as a mirror (`cApiMirrorTypeName`).
+    fn cApiMirrorWanted(self: *Generator, tr: ir.TypeRef) !bool {
+        const name = try self.cApiMirrorTypeName(tr) orelse return false;
+        self.alloc.free(name);
+        return true;
+    }
+
+    /// The struct's name its mirror converters (`{name}FromCAbi`,
+    /// `{name}ToCAbi`, `{name}CAbiFree`) are emitted under, from the name
+    /// `cApiMirrorTypeName` returned: the struct's own, not a typedef's.
+    fn cApiMirrorConvName(mirror_name: []const u8) []const u8 {
+        return mirror_name[0 .. mirror_name.len - "CAbi".len];
+    }
+
     /// True if the *internal* struct `tr` resolves to (the one a temporary
     /// `_mir_{name}` local in `emitCApiOp` is converted into) actually has a
     /// generated `.deinit()` to call — i.e. `structNeedsCleanup`, not
@@ -2566,10 +2580,8 @@ const Generator = struct {
         }
         if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| {
             defer self.alloc.free(mirror_name);
-            const inner = try self.typeRefToZig(m.type_ref);
-            defer self.alloc.free(inner);
             try self.ind();
-            try self.print("    out.{s} = {s}FromCAbi(&c.{s});\n", .{ m.name, inner, m.name });
+            try self.print("    out.{s} = {s}FromCAbi(&c.{s});\n", .{ m.name, cApiMirrorConvName(mirror_name), m.name });
             return;
         }
         if (typeRefNeedsSeqDeinit(m.type_ref)) {
@@ -2615,10 +2627,8 @@ const Generator = struct {
         }
         if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| {
             defer self.alloc.free(mirror_name);
-            const inner = try self.typeRefToZig(m.type_ref);
-            defer self.alloc.free(inner);
             try self.ind();
-            try self.print("    {s}ToCAbi(&v.{s}, &out.{s});\n", .{ inner, m.name, m.name });
+            try self.print("    {s}ToCAbi(&v.{s}, &out.{s});\n", .{ cApiMirrorConvName(mirror_name), m.name, m.name });
             return;
         }
         if (typeRefNeedsSeqDeinit(m.type_ref)) {
@@ -2649,10 +2659,8 @@ const Generator = struct {
         }
         if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| {
             defer self.alloc.free(mirror_name);
-            const inner = try self.typeRefToZig(m.type_ref);
-            defer self.alloc.free(inner);
             try self.ind();
-            try self.print("    {s}CAbiFree(&out.{s});\n", .{ inner, m.name });
+            try self.print("    {s}CAbiFree(&out.{s});\n", .{ cApiMirrorConvName(mirror_name), m.name });
             return;
         }
         if (typeRefNeedsSeqDeinit(m.type_ref)) {
@@ -2968,7 +2976,10 @@ const Generator = struct {
             for (op.params) |p| {
                 const zt = try self.typeRefToZig(p.type_ref);
                 defer self.alloc.free(zt);
-                try self.print(", {s}", .{zt});
+                // A mirrored struct the handler fills in: a pointer to
+                // the converted local, copied back after (see the thunk).
+                const by_ptr = p.mode != .in_ and try self.cApiMirrorWanted(p.type_ref);
+                try self.print(", {s}{s}", .{ if (by_ptr) "*" else "", zt });
             }
             try self.write(") void = null,\n");
         }
@@ -3014,20 +3025,26 @@ const Generator = struct {
             try self.write("_ld: ?*anyopaque) callconv(.c) void {\n");
             // A struct param in its C-ABI mirror (see that section's doc
             // comment): the handler takes the internal type, so convert it
-            // into a local for the call, freed after. An `out` param's
-            // storage holds nothing yet; the handler gets the default.
+            // into a local for the call, freed after. One the handler fills
+            // in (`out`/`inout`) it gets by pointer, and the local is copied
+            // back into the caller's mirror after. An `out` param's storage
+            // holds nothing yet: it is reset, and the handler starts from
+            // the default.
             for (op.params) |p| {
                 const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
                 defer self.alloc.free(mirror_name);
+                const conv = cApiMirrorConvName(mirror_name);
                 const inner = try self.typeRefToZig(p.type_ref);
                 defer self.alloc.free(inner);
                 const needs_deinit = try self.cApiMirrorInternalNeedsDeinit(p.type_ref);
-                const kw: []const u8 = if (needs_deinit) "var" else "const";
+                const kw: []const u8 = if (needs_deinit or p.mode != .in_) "var" else "const";
                 try self.ind();
                 if (p.mode == .out) {
+                    try self.print("                _{s}.* = .{{}};\n", .{p.name});
+                    try self.ind();
                     try self.print("                {s} _mir_{s}: {s} = .{{}};\n", .{ kw, p.name, inner });
                 } else {
-                    try self.print("                {s} _mir_{s}: {s} = {s}FromCAbi(_{s});\n", .{ kw, p.name, inner, inner, p.name });
+                    try self.print("                {s} _mir_{s}: {s} = {s}FromCAbi(_{s});\n", .{ kw, p.name, inner, conv, p.name });
                 }
                 if (needs_deinit) {
                     try self.ind();
@@ -3040,7 +3057,7 @@ const Generator = struct {
             for (op.params) |p| {
                 if (try self.cApiMirrorTypeName(p.type_ref)) |mirror_name| {
                     self.alloc.free(mirror_name);
-                    try self.print(", _mir_{s}", .{p.name});
+                    try self.print(", {s}_mir_{s}", .{ if (p.mode == .in_) "" else "&", p.name });
                     continue;
                 }
                 const ct = try self.cApiExportTypeRef(p.type_ref, p.mode);
@@ -3072,6 +3089,14 @@ const Generator = struct {
                 }
             }
             try self.write(");\n");
+            // Back into the caller's mirror, before the locals are freed.
+            for (op.params) |p| {
+                if (p.mode == .in_) continue;
+                const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
+                defer self.alloc.free(mirror_name);
+                try self.ind();
+                try self.print("                {s}ToCAbi(&_mir_{s}, _{s});\n", .{ cApiMirrorConvName(mirror_name), p.name, p.name });
+            }
             try self.ind();
             try self.write("            }\n");
             try self.ind();
@@ -3257,9 +3282,9 @@ const Generator = struct {
             defer self.alloc.free(inner);
             try self.ind();
             if (p.mode == .in_) {
-                try self.print("    var _mir_{s}: {s} = if ({s}) |_m| {s}FromCAbi(_m) else .{{}};\n", .{ p.name, inner, p.name, inner });
+                try self.print("    var _mir_{s}: {s} = if ({s}) |_m| {s}FromCAbi(_m) else .{{}};\n", .{ p.name, inner, p.name, cApiMirrorConvName(mirror_name) });
             } else if (p.mode == .inout) {
-                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({s});\n", .{ p.name, inner, inner, p.name });
+                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({s});\n", .{ p.name, inner, cApiMirrorConvName(mirror_name), p.name });
             } else {
                 // `.out`: the caller's storage is uninitialized/write-only by
                 // IDL convention -- FromCAbi-ing it would read garbage as if
@@ -3379,10 +3404,8 @@ const Generator = struct {
             if (p.mode == .in_) continue;
             const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
             defer self.alloc.free(mirror_name);
-            const inner = try self.typeRefToZig(p.type_ref);
-            defer self.alloc.free(inner);
             try self.ind();
-            try self.print("    {s}ToCAbi(&_mir_{s}, {s});\n", .{ inner, p.name, p.name });
+            try self.print("    {s}ToCAbi(&_mir_{s}, {s});\n", .{ cApiMirrorConvName(mirror_name), p.name, p.name });
         }
 
         // Box each result element (native fat pointer -> single opaque C-ABI
@@ -3444,12 +3467,10 @@ const Generator = struct {
         if (ret_is_entity) {
             try self.emitCApiEntityReturn();
         } else if (ret_mirror_name) |mn| {
-            const inner = try self.typeRefToZig(op.return_type.?);
-            defer self.alloc.free(inner);
             try self.ind();
             try self.print("    var _mir_ret: {s} = .{{}};\n", .{mn});
             try self.ind();
-            try self.print("    {s}ToCAbi(&_r, &_mir_ret);\n", .{inner});
+            try self.print("    {s}ToCAbi(&_r, &_mir_ret);\n", .{cApiMirrorConvName(mn)});
             if (try self.cApiMirrorInternalNeedsDeinit(op.return_type.?)) {
                 try self.ind();
                 // Unlike `_mir_{name}` above, `_r` is NOT conversion scratch
