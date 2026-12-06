@@ -1755,7 +1755,7 @@ const Generator = struct {
         try self.print("private {s}{s}() {{}}\n", .{ pfx, c.name });
         try self.ind();
         try self.print("public static final {s} value = ", .{java_type});
-        try self.emitConstValue(c.type_ref, c.value);
+        try self.emitConstValue(cdr_skip.resolveAlias(c.type_ref), c.value);
         try self.write(";\n");
         self.depth -= 1;
         try self.ind();
@@ -1777,6 +1777,11 @@ const Generator = struct {
         };
 
         switch (val) {
+            .enumerator => |name| {
+                const enum_type = try self.typeRefToJava(type_ref, &.{});
+                defer self.alloc.free(enum_type);
+                try self.print("{s}.{s}", .{ enum_type, name });
+            },
             .integer => |v| {
                 if (is_long) {
                     try self.print("{d}L", .{v});

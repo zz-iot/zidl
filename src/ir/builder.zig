@@ -1158,6 +1158,7 @@ const Builder = struct {
                     .character => |v| .{ .integer = v },
                     .wide_character => |v| .{ .integer = v },
                     .boolean => |v| .{ .boolean = v },
+                    .enumerator => |name| .{ .enumerator = try self.alloc.dupe(u8, name) },
                     else => error.InvalidLabelType,
                 };
             },
@@ -1403,6 +1404,7 @@ const Builder = struct {
         const value = const_eval.evaluate(expr, scope, self.alloc, &diagnostics) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else null;
         return switch (value) {
+            .enumerator => |name| .{ .scoped_name = try self.alloc.dupe(u8, name) },
             .integer => |v| .{ .integer = v },
             .float => |v| .{ .float = v },
             .fixed_pt => |v| .{ .fixed_pt = try self.alloc.dupe(u8, v) },
@@ -1623,6 +1625,7 @@ const Builder = struct {
 
     fn copyConstValue(self: *Builder, cv: scope_mod.ConstValue) !scope_mod.ConstValue {
         return switch (cv) {
+            .enumerator => |name| .{ .enumerator = try self.alloc.dupe(u8, name) },
             .fixed_pt => |s| .{ .fixed_pt = try self.alloc.dupe(u8, s) },
             .string => |s| .{ .string = try self.alloc.dupe(u8, s) },
             .wide_string => |s| .{ .wide_string = try self.alloc.dupe(u32, s) },

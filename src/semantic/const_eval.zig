@@ -151,15 +151,7 @@ fn evalBinary(
     const rv = try evaluate(right, lookup_scope, alloc, diags);
 
     switch (op) {
-        .add => return intOrFloat(lv, rv, std.math.add(i64, intVal(lv) catch return EvalError.Overflow, intVal(rv) catch return EvalError.Overflow) catch return EvalError.Overflow, floatBinop(lv, rv, '+') catch return EvalError.Overflow),
-        .sub => return intOrFloat(lv, rv, std.math.sub(i64, intVal(lv) catch return EvalError.Overflow, intVal(rv) catch return EvalError.Overflow) catch return EvalError.Overflow, floatBinop(lv, rv, '-') catch return EvalError.Overflow),
-        .mul => return intOrFloat(lv, rv, std.math.mul(i64, intVal(lv) catch return EvalError.Overflow, intVal(rv) catch return EvalError.Overflow) catch return EvalError.Overflow, floatBinop(lv, rv, '*') catch return EvalError.Overflow),
-        .div => {
-            const r = intVal(rv) catch return EvalError.Overflow;
-            if (r == 0) return EvalError.DivByZero;
-            const quotient = std.math.divTrunc(i64, intVal(lv) catch return EvalError.Overflow, r) catch return EvalError.Overflow;
-            return intOrFloat(lv, rv, quotient, floatBinop(lv, rv, '/') catch return EvalError.Overflow);
-        },
+        .add, .sub, .mul, .div => return evalArithmetic(op, lv, rv),
         .mod => {
             const r = intVal(rv) catch return EvalError.Overflow;
             if (r == 0) return EvalError.DivByZero;
@@ -195,28 +187,36 @@ fn intVal(v: ConstValue) error{NotInt}!i64 {
     };
 }
 
-fn intOrFloat(lv: ConstValue, rv: ConstValue, int_result: i64, float_result: f64) ConstValue {
-    const either_float = (lv == .float or rv == .float);
-    return if (either_float) .{ .float = float_result } else .{ .integer = int_result };
+fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue) EvalError!ConstValue {
+    if (lv == .float or rv == .float) {
+        const l = try floatVal(lv);
+        const r = try floatVal(rv);
+        if (op == .div and r == 0) return error.DivByZero;
+        return .{ .float = switch (op) {
+            .add => l + r,
+            .sub => l - r,
+            .mul => l * r,
+            .div => l / r,
+            else => unreachable,
+        } };
+    }
+    const l = intVal(lv) catch return error.Overflow;
+    const r = intVal(rv) catch return error.Overflow;
+    if (op == .div and r == 0) return error.DivByZero;
+    return .{ .integer = switch (op) {
+        .add => std.math.add(i64, l, r),
+        .sub => std.math.sub(i64, l, r),
+        .mul => std.math.mul(i64, l, r),
+        .div => std.math.divTrunc(i64, l, r),
+        else => unreachable,
+    } catch return error.Overflow };
 }
 
-fn floatBinop(lv: ConstValue, rv: ConstValue, comptime op: u8) error{NotFloat}!f64 {
-    const l: f64 = switch (lv) {
+fn floatVal(v: ConstValue) error{Overflow}!f64 {
+    return switch (v) {
         .float => |f| f,
         .integer => |i| @floatFromInt(i),
-        else => return error.NotFloat,
-    };
-    const r: f64 = switch (rv) {
-        .float => |f| f,
-        .integer => |i| @floatFromInt(i),
-        else => return error.NotFloat,
-    };
-    return switch (op) {
-        '+' => l + r,
-        '-' => l - r,
-        '*' => l * r,
-        '/' => l / r,
-        else => unreachable,
+        else => error.Overflow,
     };
 }
 
@@ -338,4 +338,15 @@ test "const_eval: bitwise ops" {
     } };
     const val = try testEval(&or_expr);
     try testing.expectEqual(@as(i64, 0b1110), val.integer);
+}
+
+test "constant arithmetic selects the operand domain before evaluating" {
+    try testing.expectEqual(@as(i64, 98), (try evalArithmetic(.add, .{ .character = 'a' }, .{ .integer = 1 })).integer);
+    const half: ConstValue = .{ .float = 0.5 };
+    const two: ConstValue = .{ .integer = 2 };
+    try testing.expectEqual(@as(f64, 2.5), (try evalArithmetic(.add, half, two)).float);
+    try testing.expectEqual(@as(f64, 1.5), (try evalArithmetic(.sub, two, half)).float);
+    try testing.expectEqual(@as(f64, 1), (try evalArithmetic(.mul, half, two)).float);
+    try testing.expectEqual(@as(f64, 4), (try evalArithmetic(.div, two, half)).float);
+    try testing.expectError(error.DivByZero, evalArithmetic(.div, half, .{ .integer = 0 }));
 }

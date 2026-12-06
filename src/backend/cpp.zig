@@ -1514,6 +1514,7 @@ const Generator = struct {
         defer self.alloc.free(cpp_type);
 
         switch (c.value) {
+            .enumerator => |name| try self.print("constexpr {s} {s}{{{s}::{s}}};\n", .{ cpp_type, c.name, cpp_type, name }),
             .integer => |v| try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) }),
             .float => |v| try self.print("constexpr {s} {s}{{{d}}};\n", .{ cpp_type, c.name, v }),
             .boolean => |v| try self.print(

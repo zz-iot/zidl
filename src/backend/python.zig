@@ -635,7 +635,7 @@ const Generator = struct {
         defer self.alloc.free(name);
         const py_ty = try self.pyTypeAnnotation(c.type_ref, &.{});
         defer self.alloc.free(py_ty);
-        const lit = try self.constValueLiteral(c.value);
+        const lit = try self.constValueLiteral(c.value, c.type_ref);
         defer self.alloc.free(lit);
         try self.write("\n");
         try self.printI("{s}: Final[{s}] = {s}\n", .{ name, py_ty, lit });
@@ -3339,8 +3339,16 @@ const Generator = struct {
         };
     }
 
-    fn constValueLiteral(self: *Generator, v: scope_types.ConstValue) ![]u8 {
+    fn constValueLiteral(self: *Generator, v: scope_types.ConstValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (v) {
+            .enumerator => |name| blk: {
+                const e = cdr_skip.resolveAlias(type_ref).named.enum_;
+                const enum_type = try classHeaderRef(self.alloc, e.qualified_name, self.current_module_qname, self.opts.type_prefix);
+                defer self.alloc.free(enum_type);
+                const member = try escapeIdent(self.alloc, name);
+                defer self.alloc.free(member);
+                break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_type, member });
+            },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
             .float => |f| std.fmt.allocPrint(self.alloc, "{d}", .{f}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),

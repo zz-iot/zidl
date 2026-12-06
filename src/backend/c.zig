@@ -1510,6 +1510,12 @@ const Generator = struct {
         defer self.alloc.free(c_type);
 
         switch (c.value) {
+            .enumerator => |name| {
+                const e = resolveTypeRef(c.type_ref).named.enum_;
+                const enum_name = try self.prefixedCName(e.qualified_name);
+                defer self.alloc.free(enum_name);
+                try self.print("#define {s} ({s}_{s})\n", .{ c_name, enum_name, name });
+            },
             .integer => |v| try self.print(
                 "#define {s} (({s}){f})\n",
                 .{ c_name, c_type, interface.cIntegerLiteral(v) },
