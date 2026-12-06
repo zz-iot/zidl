@@ -3357,10 +3357,12 @@ test "rust backend: --generate-interfaces rejects union, map, bitset, and fixed_
         try testing.expectError(error.UnsupportedRustCAbiType, res);
     }
 
-    // Pure-data union/map/bitset in the same file NOT referenced by an interface must still succeed.
+    // Pure-data union/map/bitset/callback-holder in the same file NOT referenced by an interface must still succeed.
     const mixed =
         \\union PureU switch (long) { case 1: long a; };
         \\struct PureS { PureU u; map<long, long> m; };
+        \\@callback interface UnusedCb { void ping(); };
+        \\struct CbHolder { UnusedCb cb; };
         \\struct CleanData { string name; long n; };
         \\interface CleanI { long ping(in long x); };
     ;
@@ -3375,6 +3377,7 @@ test "rust backend: --generate-interfaces rejects union, map, bitset, and fixed_
     try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct C_CleanData") != null);
     try testing.expect(std.mem.indexOf(u8, ok_code, "pub unsafe fn to_c_CleanData(") != null);
     try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct C_PureS") == null);
+    try testing.expect(std.mem.indexOf(u8, ok_code, "pub struct C_CbHolder") == null);
 }
 
 test "rust backend: --split-files with --rust-module exports unions, interfaces, and zzdds wrappers" {
@@ -3651,4 +3654,7 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
     try testing.expect(std.mem.indexOf(u8, code, "pub fn get_cb(&self)") != null);
     try testing.expect(std.mem.indexOf(u8, code, "recover_c_Full_ChildListener") != null);
     try testing.expect(std.mem.indexOf(u8, code, "free_c_Full_BaseCfg(&mut val._base)") != null);
+    // Cross-module `inout` entity parameter must use public Handle trait, never private `.handle`.
+    try testing.expect(std.mem.indexOf(u8, code, "<crate::dep::DepBase as crate::dep::DepBaseHandle>::enter_Dep_DepBase_call(e)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "e.handle.enter_call_owned()") == null);
 }

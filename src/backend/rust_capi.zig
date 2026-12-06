@@ -332,7 +332,8 @@ const FfiGen = struct {
             .named => |td| switch (td) {
                 .struct_ => |s| isCAbiStructSupported(s, depth + 1),
                 .typedef => |t| isCAbiTypeSupported(t.type_ref, depth + 1),
-                .interface, .enum_, .bitmask, .native => true,
+                .interface => |iface| !ir.isCallbackInterface(iface),
+                .enum_, .bitmask, .native => true,
                 .union_, .bitset, .exception => false,
             },
         };
@@ -2396,7 +2397,11 @@ const Writer = struct {
                 switch (p.mode) {
                     .in_ => try self.printI("let (_cp{d}, _cg{d}) = match {s}.enter_{s}_call() {{ ::core::option::Option::Some((p, g)) => (p, ::core::option::Option::Some(g)), ::core::option::Option::None => (::core::ptr::null_mut(), ::core::option::Option::None) }};\n", .{ idx, idx, pname, target_cn }),
                     .out => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = ::core::ptr::null_mut();\n", .{idx}),
-                    .inout => try self.printI("let (mut _cp{d}, _cg{d}) = match {s}.as_ref().and_then(|e| e.handle.enter_call_owned()) {{ ::core::option::Option::Some(g) => (g.raw(), ::core::option::Option::Some(g)), ::core::option::Option::None => (::core::ptr::null_mut(), ::core::option::Option::None) }};\n", .{ idx, idx, pname }),
+                    .inout => {
+                        const target_rust = try self.qualifiedRustPath(target_iface.qualified_name);
+                        defer self.alloc.free(target_rust);
+                        try self.printI("let (mut _cp{d}, _cg{d}) = match {s}.as_ref().and_then(|e| <{s} as {s}Handle>::enter_{s}_call(e)) {{ ::core::option::Option::Some((p, g)) => (p, ::core::option::Option::Some(g)), ::core::option::Option::None => (::core::ptr::null_mut(), ::core::option::Option::None) }};\n", .{ idx, idx, pname, target_rust, target_rust, target_cn });
+                    },
                 }
             } else if (isCallbackRef(p.type_ref)) {
                 const cb_iface = resolved.named.interface;
