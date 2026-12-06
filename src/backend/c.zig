@@ -1511,8 +1511,8 @@ const Generator = struct {
 
         switch (c.value) {
             .integer => |v| try self.print(
-                "#define {s} (({s}){d})\n",
-                .{ c_name, c_type, v },
+                "#define {s} (({s}){f})\n",
+                .{ c_name, c_type, interface.cIntegerLiteral(v) },
             ),
             .float => |v| try self.print(
                 "#define {s} (({s}){d})\n",
@@ -4426,7 +4426,7 @@ const CdrGenerator = struct {
         for (cas.labels) |lbl| {
             switch (lbl) {
                 .default => try self.writeI("default:\n"),
-                .integer => |v| try self.printI("case {d}:\n", .{v}),
+                .integer => |v| try self.printI("case {f}:\n", .{interface.cIntegerLiteral(v)}),
                 .boolean => |b| try self.printI("case {d}:\n", .{@intFromBool(b)}),
                 .enumerator => |name| switch (resolveTypeRef(disc)) {
                     .named => |td| switch (td) {
@@ -5724,7 +5724,7 @@ const CdrGenerator = struct {
     /// Format an `AnnotationParamValue` as a C literal expression.
     fn defaultValueToC(self: *CdrGenerator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
-            .integer => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
             .float => |v| switch (type_ref) {
                 .base => |b| switch (b) {
                     .float => std.fmt.allocPrint(self.alloc, "{d}f", .{v}),

@@ -177,6 +177,33 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             union Choice switch(octet) { case 18446744073709551616: long value; };
         """)
         fails(generate(oversized, out="fail"), "invalid or oversized integer literal")
+        write(oversized, """
+            union Choice switch(octet) { case 0x8000000000000000: long value; };
+        """)
+        fails(generate(oversized, out="fail"), "exceeds the supported signed 64-bit range")
+
+
+        signed_minimum = write("signed_minimum.idl", """
+            const long long Min = -9223372036854775808;
+            union Extreme switch(long long) { case Min: long value; };
+        """)
+        for backend, extension, compiler, standard in (
+            ("c", "c", cc, "c11"),
+            ("cpp", "cpp", cxx, "c++20"),
+        ):
+            out = f"minimum_{backend}"
+            succeeds(generate(signed_minimum, backend, out))
+            source = root / out / f"signed_minimum_cdr.{extension}"
+            assert "case (-9223372036854775807LL - 1):" in source.read_text()
+            header_extension = "h" if backend == "c" else "hpp"
+            header = root / out / f"signed_minimum.{header_extension}"
+            assert "(-9223372036854775807LL - 1)" in header.read_text()
+            if compiler:
+                subprocess.run(
+                    [compiler, f"-std={standard}", "-Werror", "-pedantic-errors",
+                     "-fsyntax-only", "-I", cdr_include, source],
+                    cwd=root, check=True,
+                )
 
 
 if __name__ == "__main__":

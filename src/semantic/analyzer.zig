@@ -1923,3 +1923,21 @@ test "analyzer: union case values match the discriminant type and range" {
     try testing.expectEqual(@as(usize, 9), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.invalid_union_label, d.kind);
 }
+
+test "analyzer: union case bounds for wide and unsigned discriminants" {
+    var a = try parseAndAnalyze(
+        \\enum Colour { red };
+        \\union EnumCase switch(Colour) { case 0: long invalid; };
+        \\union Letter switch(wchar) { case L'a': long valid; case -1: long invalid; };
+        \\union SignedShort switch(short) { case 32768: long invalid; };
+        \\union SignedLong switch(long) { case 2147483648: long invalid; };
+        \\union UnsignedShort switch(unsigned short) { case 65536: long invalid; };
+        \\union UnsignedLong switch(unsigned long) { case 4294967296: long invalid; };
+        \\union UnsignedWide switch(unsigned long long) { case -1: long invalid; };
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 7), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.invalid_union_label, d.kind);
+}
