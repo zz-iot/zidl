@@ -92,7 +92,7 @@ pub const ConstValue = union(enum) {
 
 pub const Discriminant = union(enum) {
     base: ast.BaseTypeSpec,
-    enumeration: [*]const u8,
+    enumeration: *const ast.EnumDcl,
     invalid,
 };
 
@@ -111,8 +111,8 @@ pub const Symbol = struct {
     /// Discriminant kind resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
     typedef_discriminant: ?Discriminant = null,
-    /// Declaration identity of the enum that introduced this enumerator.
-    enum_owner: ?[*]const u8 = null,
+    /// Enum declaration for the enum itself and each of its enumerators.
+    enum_decl: ?*const ast.EnumDcl = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an
     /// imported file rather than declared in the current source file.  Used by
     /// the IR builder to avoid re-emitting imported types.

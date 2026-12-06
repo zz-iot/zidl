@@ -519,8 +519,10 @@ pub const Analyzer = struct {
                 var labels: std.AutoHashMapUnmanaged(UnionLabelKey, void) = .empty;
                 const alloc = self.arena.allocator();
                 defer labels.deinit(alloc);
+                var default_span: ?ast.Span = null;
                 for (def.cases) |*case| {
                     for (case.labels) |label| {
+                        if (label == .default and default_span == null) default_span = case.span;
                         const key: UnionLabelKey = switch (label) {
                             .default => .{ .kind = .default, .value = 0 },
                             .value => |expr| (try self.unionLabelKey(expr, discriminant)) orelse continue,
@@ -540,6 +542,15 @@ pub const Analyzer = struct {
                     const name = declaratorName(&case.declarator);
                     _ = try self.defineSymbol(union_scope, .state_member, name, case.span, null);
                 }
+                if (default_span) |span| {
+                    if (discriminant) |target| {
+                        if (unionDiscriminantSize(target)) |size| {
+                            if (labels.count() - 1 == size) {
+                                try self.addDiag(.unreachable_union_default, span, "union default label is unreachable because case labels cover every discriminant value", .{});
+                            }
+                        }
+                    }
+                }
             },
             .forward => |*fwd| {
                 _ = try self.defineSymbol(self.currentScope(), .union_fwd, fwd.name, fwd.span, null);
@@ -558,7 +569,7 @@ pub const Analyzer = struct {
             if (sym.tag == .enumerator) {
                 if (discriminant) |target| {
                     if (target != .invalid and
-                        (target != .enumeration or target.enumeration != sym.enum_owner))
+                        (target != .enumeration or target.enumeration != sym.enum_decl))
                     {
                         try self.addDiag(.invalid_union_label, expr.scoped_name.span, "union case enumerator '{s}' must belong to the discriminant enum", .{sym.name});
                         return null;
@@ -650,13 +661,16 @@ pub const Analyzer = struct {
     fn analyzeEnumDcl(self: *Analyzer, e: *const ast.EnumDcl) !void {
         const parent = self.currentScope();
         // enum itself is visible as a type in the enclosing scope.
+        const enum_key = try self.toLower(e.name);
+        const enum_already_declared = parent.symbols.contains(enum_key);
         _ = try self.defineSymbol(parent, .enum_dcl, e.name, e.span, null);
+        if (!enum_already_declared) parent.symbols.getPtr(enum_key).?.enum_decl = e;
         // Enumerators are introduced into the *enclosing* scope (§7.5.2 rule 5).
         for (e.enumerators) |*en| {
             const lower = try self.toLower(en.name);
             const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .enumerator, en.name, en.span, null);
-            if (!already_declared) parent.symbols.getPtr(lower).?.enum_owner = e.name.ptr;
+            if (!already_declared) parent.symbols.getPtr(lower).?.enum_decl = e;
         }
     }
 
@@ -1269,7 +1283,7 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
 /// Null means an earlier resolution error or a dependent template type.
 fn discriminantForSymbol(sym: Symbol) ?Discriminant {
     return switch (sym.tag) {
-        .enum_dcl => .{ .enumeration = sym.name.ptr },
+        .enum_dcl => .{ .enumeration = sym.enum_decl orelse return null },
         .typedef_dcl => sym.typedef_discriminant,
         else => .invalid,
     };
@@ -1298,6 +1312,21 @@ fn discriminantForBase(bt: ast.BaseTypeSpec) Discriminant {
         .boolean,
         => .{ .base = bt },
         else => .invalid,
+    };
+}
+
+fn unionDiscriminantSize(discriminant: Discriminant) ?u128 {
+    return switch (discriminant) {
+        .invalid => null,
+        .enumeration => |e| e.enumerators.len,
+        .base => |bt| switch (bt) {
+            .boolean => 2,
+            .int8, .uint8, .octet, .char => 1 << 8,
+            .short, .unsigned_short, .int16, .uint16 => 1 << 16,
+            .long, .unsigned_long, .int32, .uint32, .wchar => 1 << 32,
+            .long_long, .unsigned_long_long, .int64, .uint64 => 1 << 64,
+            else => unreachable,
+        },
     };
 }
 
@@ -1940,4 +1969,57 @@ test "analyzer: union case bounds for wide and unsigned discriminants" {
     defer a.deinit();
     try testing.expectEqual(@as(usize, 7), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.invalid_union_label, d.kind);
+}
+
+test "analyzer: default requires an otherwise unhandled discriminant value" {
+    var a = try parseAndAnalyze(
+        \\enum Colour { red, green, blue };
+        \\typedef boolean Flag;
+        \\typedef Flag FlagAlias;
+        \\const boolean On = TRUE & TRUE;
+        \\union FullBool switch(FlagAlias) {
+        \\    default: long fallback;
+        \\    case On: case FALSE: long values;
+        \\};
+        \\union FullEnum switch(Colour) {
+        \\    case red: case green: long warm;
+        \\    case blue: default: long cool;
+        \\};
+        \\union PartialBool switch(Flag) { case FALSE: long off; default: long otherwise; };
+        \\union PartialEnum switch(Colour) { case red: long warm; default: long otherwise; };
+        \\union WithoutDefault switch(boolean) { case TRUE: long yes; case FALSE: long no; };
+        \\union DefaultOnly switch(boolean) { default: long value; };
+        \\union PartialShort switch(short) { case 0: long first; default: long other; };
+        \\union PartialLong switch(long) { case 0: long first; default: long other; };
+        \\union PartialWide switch(long long) { case 0: long first; default: long other; };
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 2), a.diagnostics.items.len);
+    for (a.diagnostics.items) |diag| {
+        try testing.expectEqual(DiagnosticKind.unreachable_union_default, diag.kind);
+    }
+}
+
+test "analyzer: octet default requires all 256 distinct values to be unreachable" {
+    const alloc = testing.allocator;
+    var source: std.Io.Writer.Allocating = .init(alloc);
+    defer source.deinit();
+    try source.writer.writeAll("union U switch(octet) {\n");
+    for (0..255) |value| try source.writer.print("case {d}:\n", .{value});
+    try source.writer.writeAll("long values;\n");
+    const before_last_case = source.written().len;
+
+    try source.writer.writeAll("default: long fallback; };");
+    var partial = try parseAndAnalyze(source.written(), alloc);
+    defer partial.deinit();
+    try testing.expectEqual(@as(usize, 0), partial.diagnostics.items.len);
+
+    source.writer.end = before_last_case;
+    try source.writer.writeAll("case 255: long last; default: long fallback; };");
+    var full = try parseAndAnalyze(source.written(), alloc);
+    defer full.deinit();
+    try testing.expectEqual(@as(usize, 1), full.diagnostics.items.len);
+    try testing.expectEqual(DiagnosticKind.unreachable_union_default, full.diagnostics.items[0].kind);
 }

@@ -1501,6 +1501,10 @@ pub const Parser = struct {
         _ = try self.expect(.rparen);
         _ = try self.expect(.lbrace);
 
+        if (self.peek().kind == .rbrace) {
+            return self.fail(self.peek().span, "union definition requires at least one case", .{});
+        }
+
         var cases = std.ArrayListUnmanaged(ast.UnionCase).empty;
         while (self.peek().kind != .rbrace and self.peek().kind != .eof) {
             const uc = try self.parseCase();

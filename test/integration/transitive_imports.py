@@ -173,6 +173,21 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(enum_union, out="fail"), "must belong to the discriminant enum")
 
 
+        write(enum_union, """
+            import "branch/colour_aliases.idl";
+            module Consumer {
+                union Choice switch(Aliases::Tag) {
+                    case Palette::red: long first;
+                    case Palette::blue: long second;
+                    default: long fallback;
+                };
+            };
+        """)
+        fails(generate(enum_union, out="fail"), "union default label is unreachable")
+
+        empty_union = write("empty_union.idl", "union Empty switch(long) {};")
+        fails(generate(empty_union, out="fail"), "union definition requires at least one case")
+
         oversized = write("oversized.idl", """
             union Choice switch(octet) { case 18446744073709551616: long value; };
         """)
