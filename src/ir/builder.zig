@@ -263,7 +263,7 @@ const Builder = struct {
                 .enum_dcl => {
                     const qname = try qualifyName(self.alloc, qpath, sym.name);
                     const node = try self.alloc.create(ir.Enum);
-                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .enumerators = &.{}, .annotations = .{} };
+                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .enumerators = &.{}, .annotations = .{}, .is_imported = is_imported };
                     try self.type_map.put(self.alloc, try toLower(self.alloc, qname), .{ .enum_ = node });
                 },
                 .typedef_dcl => {

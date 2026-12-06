@@ -54,7 +54,7 @@ pub fn evaluate(
 fn evalLiteral(lit: *const ast.Literal) EvalError!ConstValue {
     return switch (lit.value) {
         .integer => |v| .{ .integer = v },
-        .floating_pt => |v| .{ .float = v },
+        .floating_pt => |v| if (std.math.isFinite(v)) .{ .float = v } else error.Overflow,
         .fixed_pt => |v| .{ .fixed_pt = v },
         .character => |v| .{ .character = v },
         .wide_character => |v| .{ .wide_character = v },
@@ -192,13 +192,15 @@ fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue) EvalError!Co
         const l = try floatVal(lv);
         const r = try floatVal(rv);
         if (op == .div and r == 0) return error.DivByZero;
-        return .{ .float = switch (op) {
+        const value = switch (op) {
             .add => l + r,
             .sub => l - r,
             .mul => l * r,
             .div => l / r,
             else => unreachable,
-        } };
+        };
+        if (!std.math.isFinite(value)) return error.Overflow;
+        return .{ .float = value };
     }
     const l = intVal(lv) catch return error.Overflow;
     const r = intVal(rv) catch return error.Overflow;
@@ -348,5 +350,6 @@ test "constant arithmetic selects the operand domain before evaluating" {
     try testing.expectEqual(@as(f64, 1.5), (try evalArithmetic(.sub, two, half)).float);
     try testing.expectEqual(@as(f64, 1), (try evalArithmetic(.mul, half, two)).float);
     try testing.expectEqual(@as(f64, 4), (try evalArithmetic(.div, two, half)).float);
+    try testing.expectError(error.Overflow, evalArithmetic(.mul, .{ .float = 1e308 }, .{ .float = 1e308 }));
     try testing.expectError(error.DivByZero, evalArithmetic(.div, half, .{ .integer = 0 }));
 }

@@ -233,6 +233,22 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             succeeds(generate(constants, backend, f"const_{backend}", ("--no-typesupport",)))
         succeeds(generate(constants, "zig", "const_zig_idiomatic",
                           ("--no-typesupport", "--zig-idiomatic-enums")))
+        reopened = write("reopened.idl", """
+            import "values.idl";
+            module Values { const Colour Backup = blue; };
+        """)
+        succeeds(generate(reopened, "python", "const_python", ("--no-typesupport",)))
+        subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import reopened, values; from typing import get_type_hints; "
+             "assert reopened.Values.Backup is values.Values.Colour.blue; "
+             "assert get_type_hints(reopened.Values)['Backup'].__args__ == (values.Values.Colour,)"],
+            cwd=root / "const_python", check=True,
+        )
+
+        overflow = write("overflow.idl", "const double Huge = 1e308 * 1e308;")
+        fails(generate(overflow, out="fail"), "cannot evaluate const initializer (Overflow)")
+
         aliases = write("branch/value_aliases.idl", """
             import "values.idl";
             module Aliases {
