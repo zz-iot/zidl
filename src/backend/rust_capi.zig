@@ -230,9 +230,12 @@ pub fn emitEntityStruct(
     const ffi = try w.ffiPrefix();
     defer alloc.free(ffi);
 
-    // Handle trait for ergonomic subtype passing (`&gear` accepted where `&impl PartHandle` expected)
+    // Handle trait for ergonomic subtype passing (`&gear` accepted where `&impl PartHandle` expected).
+    // Marked `unsafe` because returning an invalid non-null pointer causes UB in the C provider.
     try w.write("\n");
-    try w.printI("pub trait {s}Handle {{\n", .{name});
+    try w.writeI("/// # Safety\n");
+    try w.writeI("/// Implementors must only return null or a live native handle pointer of this interface type.\n");
+    try w.printI("pub unsafe trait {s}Handle {{\n", .{name});
     w.depth += 1;
     try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void;\n", .{cn});
     w.depth -= 1;
@@ -259,7 +262,7 @@ pub fn emitEntityStruct(
     try w.printI("impl ::core::cmp::Eq for {s} {{}}\n\n", .{name});
 
     // Own handle trait impl
-    try w.printI("impl {s}Handle for {s} {{\n", .{ name, name });
+    try w.printI("unsafe impl {s}Handle for {s} {{\n", .{ name, name });
     w.depth += 1;
     try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{ self.raw_handle() }}\n", .{cn});
     w.depth -= 1;
@@ -281,12 +284,12 @@ pub fn emitEntityStruct(
         const base_cn = try cName(alloc, opts, up.target.qualified_name);
         defer alloc.free(base_cn);
 
-        try w.printI("impl {s}Handle for {s} {{\n", .{ base_rust, name });
+        try w.printI("unsafe impl {s}Handle for {s} {{\n", .{ base_rust, name });
         w.depth += 1;
         try w.printI("fn as_{s}_raw(&self) -> *mut ::core::ffi::c_void {{\n", .{base_cn});
         w.depth += 1;
-        try w.writeI("let mut _h = self.raw_handle();\n");
-        try w.writeI("if _h.is_null() { return ::core::ptr::null_mut(); }\n");
+        try w.writeI("let ::core::option::Option::Some(_guard) = self.handle.enter_call() else { return ::core::ptr::null_mut(); };\n");
+        try w.writeI("let mut _h = _guard.raw();\n");
         for (up.steps) |step| {
             const from_cn = try cName(alloc, opts, step.from.qualified_name);
             defer alloc.free(from_cn);
@@ -312,7 +315,9 @@ pub fn emitEntityStruct(
     try w.writeI("pub fn is_retired(&self) -> bool { self.handle.is_retired() }\n");
     try w.writeI("pub fn raw_handle(&self) -> *mut ::core::ffi::c_void { self.handle.raw() }\n");
     try w.writeI("pub fn retire(&self) { self.handle.retire(); }\n");
-    try w.printI("pub fn from_raw_handle(raw: *mut ::core::ffi::c_void) -> ::core::option::Option<Self> {{\n", .{});
+    try w.writeI("/// # Safety\n");
+    try w.writeI("/// `raw` must be null or a valid, live native handle pointer for this interface.\n");
+    try w.printI("pub unsafe fn from_raw_handle(raw: *mut ::core::ffi::c_void) -> ::core::option::Option<Self> {{\n", .{});
     w.depth += 1;
     try w.printI("{s}::box_handle(raw).map(|handle| Self {{ handle }})\n", .{ffi});
     w.depth -= 1;
@@ -329,7 +334,7 @@ pub fn emitEntityStruct(
         try w.printI("pub fn as_{s}(&self) -> ::core::option::Option<{s}> {{\n", .{ up.target.name, base_rust });
         w.depth += 1;
         try w.printI("let _raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ base_rust, base_cn });
-        try w.printI("{s}::from_raw_handle(_raw)\n", .{base_rust});
+        try w.printI("unsafe {{ {s}::from_raw_handle(_raw) }}\n", .{base_rust});
         w.depth -= 1;
         try w.writeI("}\n");
     }
@@ -367,6 +372,21 @@ pub fn emitEntityStruct(
     try w.writeI("}\n");
 }
 
+// ── Interface C-ABI validation (rejects unsupported C-ABI layouts before emit) ─
+
+pub fn validateInterfaces(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
+    var dummy = std.ArrayList(u8).empty;
+    defer dummy.deinit(alloc);
+    var gen = FfiGen{
+        .alloc = alloc,
+        .spec = spec,
+        .opts = .{ .input_stem = "" },
+        .out = &dummy,
+    };
+    defer gen.deinit();
+    try gen.collectAll(spec.items, false);
+}
+
 // ── File-level __zidl_ffi module emitter ──────────────────────────────────────
 
 pub fn emitFfiModule(
@@ -391,6 +411,8 @@ const FfiGen = struct {
     spec: *const ir.Spec,
     opts: interface.Options,
     out: *std.ArrayList(u8),
+    ffi_prefix: []const u8 = "",
+    mod_depth: usize = 1,
     structs: std.ArrayListUnmanaged(*const ir.Struct) = .empty,
     interfaces: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
     callbacks: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
@@ -430,10 +452,9 @@ const FfiGen = struct {
         for (items) |item| switch (item) {
             .module => |m| try self.collectAll(m.items, imported or m.is_imported),
             .type_decl => |td| switch (td) {
-                .struct_ => |s| try self.addStruct(s),
                 .interface => |iface| {
                     if (ir.isCallbackInterface(iface)) {
-                        try self.addCallback(iface);
+                        if (!imported) try self.addCallback(iface);
                     } else if (!imported) {
                         try self.interfaces.append(self.alloc, iface);
                         try self.collectInterfaceDeps(iface);
@@ -482,18 +503,19 @@ const FfiGen = struct {
 
     fn collectTypeRefDeps(self: *FfiGen, tr: ir.TypeRef) anyerror!void {
         switch (tr) {
-            .sequence => |seq| try self.collectTypeRefDeps(seq.element.*),
-            .map => |mp| {
-                try self.collectTypeRefDeps(mp.key.*);
-                try self.collectTypeRefDeps(mp.value.*);
+            .base => |b| {
+                if (b == .long_double) return error.UnsupportedRustCAbiType;
             },
+            .string, .wstring => {},
+            .fixed_pt, .map => return error.UnsupportedRustCAbiType,
+            .sequence => |seq| try self.collectTypeRefDeps(seq.element.*),
             .named => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
                 .typedef => |t| try self.collectTypeRefDeps(t.type_ref),
                 .interface => |iface| if (ir.isCallbackInterface(iface)) try self.addCallback(iface),
-                else => {},
+                .enum_, .bitmask, .native => {},
+                .union_, .bitset, .exception => return error.UnsupportedRustCAbiType,
             },
-            else => {},
         }
     }
 
@@ -502,7 +524,7 @@ const FfiGen = struct {
             .alloc = self.alloc,
             .out = self.out,
             .opts = self.opts,
-            .mod_depth = 1, // __zidl_ffi is depth 1 beneath generated file root
+            .mod_depth = self.mod_depth,
             .depth = 0,
         };
         return w.qualifiedRustPath(qname);
@@ -538,7 +560,10 @@ const FfiGen = struct {
 
     fn cTypeNoDims(self: *const FfiGen, tr: ir.TypeRef) anyerror![]u8 {
         return switch (tr) {
-            .base => |b| self.alloc.dupe(u8, rustBaseCType(b)),
+            .base => |b| if (b == .long_double)
+                error.UnsupportedRustCAbiType
+            else
+                self.alloc.dupe(u8, rustBaseCType(b)),
             .string => |bound| if (bound) |n|
                 std.fmt.allocPrint(self.alloc, "[::core::ffi::c_char; {d}]", .{n + 1})
             else
@@ -547,29 +572,28 @@ const FfiGen = struct {
                 std.fmt.allocPrint(self.alloc, "[u16; {d}]", .{n + 1})
             else
                 self.alloc.dupe(u8, "*mut u16"),
-            .fixed_pt => self.alloc.dupe(u8, "f64"),
+            .fixed_pt, .map => error.UnsupportedRustCAbiType,
             .sequence => |seq| blk: {
                 const elem = try self.cTypeForTypeRef(seq.element.*, &.{});
                 defer self.alloc.free(elem);
-                break :blk std.fmt.allocPrint(self.alloc, "CSeq<{s}>", .{elem});
+                break :blk std.fmt.allocPrint(self.alloc, "{s}CSeq<{s}>", .{ self.ffi_prefix, elem });
             },
-            .map => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
             .named => |td| switch (td) {
                 .typedef => |t| self.cTypeForTypeRef(t.type_ref, t.dimensions),
                 .enum_ => self.alloc.dupe(u8, "i32"),
                 .bitmask => |bm| self.alloc.dupe(u8, bitmaskCType(bm.annotations.bit_bound)),
-                .bitset => self.alloc.dupe(u8, "u64"),
                 .struct_ => |s| blk: {
                     const cn = try cName(self.alloc, self.opts, s.qualified_name);
                     defer self.alloc.free(cn);
-                    break :blk std.fmt.allocPrint(self.alloc, "C_{s}", .{cn});
+                    break :blk std.fmt.allocPrint(self.alloc, "{s}C_{s}", .{ self.ffi_prefix, cn });
                 },
                 .interface => |iface| if (ir.isCallbackInterface(iface)) blk: {
                     const cn = try cName(self.alloc, self.opts, iface.qualified_name);
                     defer self.alloc.free(cn);
-                    break :blk std.fmt.allocPrint(self.alloc, "C_{s}", .{cn});
+                    break :blk std.fmt.allocPrint(self.alloc, "{s}C_{s}", .{ self.ffi_prefix, cn });
                 } else self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
-                else => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+                .native => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
+                .union_, .bitset, .exception => error.UnsupportedRustCAbiType,
             },
         };
     }
@@ -615,9 +639,9 @@ const FfiGen = struct {
             \\#[doc(hidden)]
             \\pub mod __zidl_ffi {
             \\    use ::core::ffi::{c_char, c_int, c_void};
-            \\    use ::core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            \\    use ::core::sync::atomic::{AtomicUsize, Ordering};
             \\    use ::std::collections::HashMap;
-            \\    use ::std::sync::{Arc, Mutex, Once, OnceLock, Weak};
+            \\    use ::std::sync::{Arc, Condvar, Mutex, Once, OnceLock, Weak};
             \\
             \\    struct ListenerReg<T: ?Sized> {
             \\        refcount: AtomicUsize,
@@ -690,14 +714,19 @@ const FfiGen = struct {
 
         // String & wstring marshaling helpers
         try self.write(
-            \\    pub unsafe fn string_to_c(s: &str) -> *mut c_char {
+            \\    pub unsafe fn string_to_c_checked(s: &str) -> ::core::result::Result<*mut c_char, ()> {
             \\        let bytes = s.as_bytes();
             \\        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-            \\        let ptr = c_alloc(len + 1) as *mut u8;
-            \\        if ptr.is_null() { return ::core::ptr::null_mut(); }
+            \\        let Some(alloc_len) = len.checked_add(1) else { return Err(()); };
+            \\        let ptr = c_alloc(alloc_len) as *mut u8;
+            \\        if ptr.is_null() { return Err(()); }
             \\        if len > 0 { ::core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len); }
             \\        *ptr.add(len) = 0;
-            \\        ptr as *mut c_char
+            \\        Ok(ptr as *mut c_char)
+            \\    }
+            \\
+            \\    pub unsafe fn string_to_c(s: &str) -> *mut c_char {
+            \\        string_to_c_checked(s).unwrap_or(::core::ptr::null_mut())
             \\    }
             \\
             \\    pub unsafe fn c_to_string(p: *const c_char) -> ::std::string::String {
@@ -727,15 +756,22 @@ const FfiGen = struct {
             \\        ::std::string::String::from_utf8_lossy(&bytes).into_owned()
             \\    }
             \\
-            \\    pub unsafe fn wstring_to_c(s: &str) -> *mut u16 {
+            \\    pub unsafe fn wstring_to_c_checked(s: &str) -> ::core::result::Result<*mut u16, ()> {
             \\        let units: ::std::vec::Vec<u16> = s.encode_utf16().take_while(|&u| u != 0).collect();
-            \\        let ptr = c_alloc((units.len() + 1) * 2) as *mut u16;
-            \\        if ptr.is_null() { return ::core::ptr::null_mut(); }
+            \\        let Some(alloc_bytes) = units.len().checked_add(1).and_then(|n| n.checked_mul(2)) else {
+            \\            return Err(());
+            \\        };
+            \\        let ptr = c_alloc(alloc_bytes) as *mut u16;
+            \\        if ptr.is_null() { return Err(()); }
             \\        if !units.is_empty() {
             \\            ::core::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
             \\        }
             \\        *ptr.add(units.len()) = 0;
-            \\        ptr
+            \\        Ok(ptr)
+            \\    }
+            \\
+            \\    pub unsafe fn wstring_to_c(s: &str) -> *mut u16 {
+            \\        wstring_to_c_checked(s).unwrap_or(::core::ptr::null_mut())
             \\    }
             \\
             \\    pub unsafe fn c_to_wstring(p: *const u16) -> ::std::string::String {
@@ -799,9 +835,70 @@ const FfiGen = struct {
 
         try self.write(
             \\    #[derive(Debug)]
+            \\    struct HandleState {
+            \\        retired: bool,
+            \\        destroying: bool,
+            \\        active_calls: usize,
+            \\    }
+            \\
+            \\    #[derive(Debug)]
             \\    struct HandleInner {
             \\        raw: usize,
-            \\        retired: AtomicBool,
+            \\        state: Mutex<HandleState>,
+            \\        cv: Condvar,
+            \\    }
+            \\
+            \\    pub struct CallGuard<'a> {
+            \\        inner: &'a HandleInner,
+            \\        raw: *mut c_void,
+            \\    }
+            \\
+            \\    impl<'a> CallGuard<'a> {
+            \\        pub fn raw(&self) -> *mut c_void { self.raw }
+            \\    }
+            \\
+            \\    impl<'a> Drop for CallGuard<'a> {
+            \\        fn drop(&mut self) {
+            \\            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            st.active_calls -= 1;
+            \\            if st.active_calls == 0 && st.destroying {
+            \\                self.inner.cv.notify_all();
+            \\            }
+            \\        }
+            \\    }
+            \\
+            \\    pub struct DestroyGuard<'a> {
+            \\        inner: &'a HandleInner,
+            \\        raw: *mut c_void,
+            \\        finished: bool,
+            \\    }
+            \\
+            \\    impl<'a> DestroyGuard<'a> {
+            \\        pub fn raw(&self) -> *mut c_void { self.raw }
+            \\        pub fn finish_retire(mut self) {
+            \\            let need_notify = {
+            \\                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\                let was_retired = st.retired;
+            \\                st.retired = true;
+            \\                st.destroying = false;
+            \\                self.inner.cv.notify_all();
+            \\                !was_retired
+            \\            };
+            \\            self.finished = true;
+            \\            if need_notify {
+            \\                on_handle_retired(::core::ptr::null_mut(), self.raw);
+            \\            }
+            \\        }
+            \\    }
+            \\
+            \\    impl<'a> Drop for DestroyGuard<'a> {
+            \\        fn drop(&mut self) {
+            \\            if !self.finished {
+            \\                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\                st.destroying = false;
+            \\                self.inner.cv.notify_all();
+            \\            }
+            \\        }
             \\    }
             \\
             \\    #[derive(Clone, Debug)]
@@ -817,14 +914,19 @@ const FfiGen = struct {
             \\    extern "C" fn on_handle_retired(_ctx: *mut c_void, handle: *mut c_void) {
             \\        let key = handle as usize;
             \\        if key == 0 { return; }
-            \\        if let Ok(mut map) = retire_table().lock() {
+            \\        let arcs: ::std::vec::Vec<Arc<HandleInner>> = if let Ok(mut map) = retire_table().lock() {
             \\            if let Some(entries) = map.remove(&key) {
-            \\                for w in entries {
-            \\                    if let Some(arc) = w.upgrade() {
-            \\                        arc.retired.store(true, Ordering::Release);
-            \\                    }
-            \\                }
+            \\                entries.into_iter().filter_map(|w| w.upgrade()).collect()
+            \\            } else {
+            \\                ::std::vec::Vec::new()
             \\            }
+            \\        } else {
+            \\            ::std::vec::Vec::new()
+            \\        };
+            \\        for arc in arcs {
+            \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            st.retired = true;
+            \\            arc.cv.notify_all();
             \\        }
             \\    }
             \\
@@ -843,28 +945,52 @@ const FfiGen = struct {
             \\        });
             \\    }
             \\
-            \\    pub fn box_handle(raw: *mut c_void) -> Option<EntityHandle> {
+            \\    pub unsafe fn box_handle(raw: *mut c_void) -> Option<EntityHandle> {
             \\        if raw.is_null() { return None; }
             \\        ensure_retire_observer();
             \\
         );
         if (self.opts.handle_retire_query.len > 0) {
             try self.print(
-                \\        if unsafe {{ {s}(raw) }} != 0 {{ return None; }}
+                \\        if {s}(raw) != 0 {{ return None; }}
                 \\
             , .{self.opts.handle_retire_query});
         }
         try self.write(
             \\        let key = raw as usize;
-            \\        let inner = Arc::new(HandleInner {
-            \\            raw: key,
-            \\            retired: AtomicBool::new(false),
-            \\        });
             \\        if let Ok(mut map) = retire_table().lock() {
             \\            let slot = map.entry(key).or_default();
             \\            slot.retain(|w| w.strong_count() > 0);
+            \\            for w in slot.iter() {
+            \\                if let Some(existing) = w.upgrade() {
+            \\                    let st = existing.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\                    if !st.retired && !st.destroying {
+            \\                        drop(st);
+            \\                        return Some(EntityHandle { inner: Some(existing) });
+            \\                    }
+            \\                }
+            \\            }
+            \\            let inner = Arc::new(HandleInner {
+            \\                raw: key,
+            \\                state: Mutex::new(HandleState {
+            \\                    retired: false,
+            \\                    destroying: false,
+            \\                    active_calls: 0,
+            \\                }),
+            \\                cv: Condvar::new(),
+            \\            });
             \\            slot.push(Arc::downgrade(&inner));
+            \\            return Some(EntityHandle { inner: Some(inner) });
             \\        }
+            \\        let inner = Arc::new(HandleInner {
+            \\            raw: key,
+            \\            state: Mutex::new(HandleState {
+            \\                retired: false,
+            \\                destroying: false,
+            \\                active_calls: 0,
+            \\            }),
+            \\            cv: Condvar::new(),
+            \\        });
             \\        Some(EntityHandle { inner: Some(inner) })
             \\    }
             \\
@@ -874,13 +1000,15 @@ const FfiGen = struct {
             \\            match &self.inner {
             \\                None => false,
             \\                Some(arc) => {
-            \\                    if arc.retired.load(Ordering::Acquire) { return true; }
+            \\                    let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\                    if st.retired { return true; }
             \\
         );
         if (self.opts.handle_retire_query.len > 0) {
             try self.print(
                 \\                    if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
-                \\                        arc.retired.store(true, Ordering::Release);
+                \\                        st.retired = true;
+                \\                        arc.cv.notify_all();
                 \\                        return true;
                 \\                    }}
                 \\
@@ -892,15 +1020,82 @@ const FfiGen = struct {
             \\            }
             \\        }
             \\        pub fn raw(&self) -> *mut c_void {
-            \\            if self.is_retired() { return ::core::ptr::null_mut(); }
-            \\            match &self.inner {
-            \\                None => ::core::ptr::null_mut(),
-            \\                Some(arc) => arc.raw as *mut c_void,
+            \\            let Some(arc) = &self.inner else { return ::core::ptr::null_mut(); };
+            \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            if st.retired || st.destroying { return ::core::ptr::null_mut(); }
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\            if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
+                \\                st.retired = true;
+                \\                arc.cv.notify_all();
+                \\                return ::core::ptr::null_mut();
+                \\            }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\            arc.raw as *mut c_void
+            \\        }
+            \\        pub fn enter_call(&self) -> Option<CallGuard<'_>> {
+            \\            let arc = self.inner.as_ref()?;
+            \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            if st.retired || st.destroying { return None; }
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\            if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
+                \\                st.retired = true;
+                \\                arc.cv.notify_all();
+                \\                return None;
+                \\            }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\            st.active_calls += 1;
+            \\            Some(CallGuard { inner: arc, raw: arc.raw as *mut c_void })
+            \\        }
+            \\        pub fn begin_destroy(&self) -> Option<DestroyGuard<'_>> {
+            \\            let arc = self.inner.as_ref()?;
+            \\            let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\            if st.retired || st.destroying { return None; }
+            \\
+        );
+        if (self.opts.handle_retire_query.len > 0) {
+            try self.print(
+                \\            if unsafe {{ {s}(arc.raw as *mut c_void) }} != 0 {{
+                \\                st.retired = true;
+                \\                arc.cv.notify_all();
+                \\                return None;
+                \\            }}
+                \\
+            , .{self.opts.handle_retire_query});
+        }
+        try self.write(
+            \\            st.destroying = true;
+            \\            while st.active_calls > 0 {
+            \\                st = arc.cv.wait(st).unwrap_or_else(|e| e.into_inner());
             \\            }
+            \\            if st.retired {
+            \\                st.destroying = false;
+            \\                arc.cv.notify_all();
+            \\                return None;
+            \\            }
+            \\            Some(DestroyGuard { inner: arc, raw: arc.raw as *mut c_void, finished: false })
             \\        }
             \\        pub fn retire(&self) {
             \\            if let Some(arc) = &self.inner {
-            \\                if !arc.retired.swap(true, Ordering::AcqRel) {
+            \\                let need_notify = {
+            \\                    let mut st = arc.state.lock().unwrap_or_else(|e| e.into_inner());
+            \\                    let was_retired = st.retired;
+            \\                    st.retired = true;
+            \\                    arc.cv.notify_all();
+            \\                    !was_retired
+            \\                };
+            \\                if need_notify {
             \\                    on_handle_retired(::core::ptr::null_mut(), arc.raw as *mut c_void);
             \\                }
             \\            }
@@ -988,9 +1183,10 @@ const FfiGen = struct {
         const all_fields = try @import("canonical_key.zig").wireFields(self.alloc, s, false);
         defer self.alloc.free(all_fields);
 
-        // to_c_<cn>
-        try self.print("\n    pub unsafe fn to_c_{s}(src: &{s}) -> C_{s} {{\n", .{ cn, rty, cn });
+        // to_c_<cn> (checked allocation with full cleanup on failure)
+        try self.print("\n    pub unsafe fn to_c_{s}(src: &{s}) -> ::core::result::Result<C_{s}, ()> {{\n", .{ cn, rty, cn });
         try self.print("        let mut dst: C_{s} = ::core::mem::zeroed();\n", .{cn});
+        try self.write("        let _res: ::core::result::Result<(), ()> = (|| {\n");
         if (s.base) |b| {
             if (b == .struct_) {
                 try self.emitToCBase(b.struct_, "dst._base", "src");
@@ -1001,22 +1197,27 @@ const FfiGen = struct {
             const fname = try rust.escapeIdentPub(self.alloc, m.name);
             defer self.alloc.free(fname);
             if (m.annotations.is_optional) {
-                try self.print("        if let Some(ref _opt) = src.{s} {{\n", .{fname});
-                try self.print("            dst._present |= 1u64 << {d};\n", .{opt_bit});
+                try self.print("            if let Some(ref _opt) = src.{s} {{\n", .{fname});
+                try self.print("                dst._present |= 1u64 << {d};\n", .{opt_bit});
                 const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
                 defer self.alloc.free(dst_expr);
-                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, "(*_opt)", "            ");
-                try self.write("        }\n");
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, "(*_opt)", "                ");
+                try self.write("            }\n");
                 opt_bit += 1;
             } else {
                 const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
                 defer self.alloc.free(dst_expr);
                 const src_expr = try std.fmt.allocPrint(self.alloc, "src.{s}", .{fname});
                 defer self.alloc.free(src_expr);
-                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "        ");
+                try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "            ");
             }
         }
-        try self.write("        dst\n    }\n");
+        try self.write("            Ok(())\n        })();\n");
+        try self.write("        if _res.is_err() {\n");
+        try self.print("            free_c_{s}(&mut dst);\n", .{cn});
+        try self.write("            return Err(());\n");
+        try self.write("        }\n");
+        try self.write("        Ok(dst)\n    }\n");
 
         // from_c_<cn>
         try self.print("\n    pub unsafe fn from_c_{s}(src: &C_{s}) -> {s} {{\n", .{ cn, cn, rty });
@@ -1134,6 +1335,7 @@ const FfiGen = struct {
             return;
         }
         const resolved = cdr_skip.resolveAlias(tr);
+        const fp = self.ffi_prefix;
         switch (resolved) {
             .base => |b| {
                 if (b == .char) {
@@ -1144,16 +1346,16 @@ const FfiGen = struct {
             },
             .string => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{s} = copy_bounded_str_to_c::<{d}>(&{s});\n", .{ pad, dst, n + 1, src });
+                    try self.print("{s}{s} = {s}copy_bounded_str_to_c::<{d}>(&{s});\n", .{ pad, dst, fp, n + 1, src });
                 } else {
-                    try self.print("{s}{s} = string_to_c(&{s});\n", .{ pad, dst, src });
+                    try self.print("{s}{s} = {s}string_to_c_checked(&{s})?;\n", .{ pad, dst, fp, src });
                 }
             },
             .wstring => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{s} = copy_bounded_wstr_to_c::<{d}>(&{s});\n", .{ pad, dst, n + 1, src });
+                    try self.print("{s}{s} = {s}copy_bounded_wstr_to_c::<{d}>(&{s});\n", .{ pad, dst, fp, n + 1, src });
                 } else {
-                    try self.print("{s}{s} = wstring_to_c(&{s});\n", .{ pad, dst, src });
+                    try self.print("{s}{s} = {s}wstring_to_c_checked(&{s})?;\n", .{ pad, dst, fp, src });
                 }
             },
             .sequence => |seq| {
@@ -1164,22 +1366,25 @@ const FfiGen = struct {
                 defer self.alloc.free(inner_pad);
                 try self.print("{s}{{\n", .{pad});
                 try self.print("{s}let _n = {s}.len();\n", .{ inner_pad, src });
-                try self.print("{s}let _buf = if _n > 0 {{ c_alloc(_n * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ inner_pad, elem_cty, elem_cty });
-                try self.print("{s}if !_buf.is_null() {{\n", .{inner_pad});
-                const loop_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
-                defer self.alloc.free(loop_pad);
+                try self.print("{s}if _n > (u32::MAX as usize) {{ return ::core::result::Result::Err(()); }}\n", .{inner_pad});
+                try self.print("{s}let _bytes = _n.checked_mul(::core::mem::size_of::<{s}>()).ok_or(())?;\n", .{ inner_pad, elem_cty });
+                try self.print("{s}let _buf = if _n > 0 {{\n", .{inner_pad});
+                try self.print("{s}    let _p = {s}c_alloc(_bytes) as *mut {s};\n", .{ inner_pad, fp, elem_cty });
+                try self.print("{s}    if _p.is_null() {{ return ::core::result::Result::Err(()); }}\n", .{inner_pad});
+                try self.print("{s}    _p\n", .{inner_pad});
+                try self.print("{s}}} else {{ ::core::ptr::null_mut() }};\n", .{inner_pad});
+                try self.print("{s}{s} = {s}CSeq {{ _maximum: _n as u32, _length: 0, _buffer: _buf, _release: _n > 0 }};\n", .{ inner_pad, dst, fp });
+                try self.print("{s}for _si{d} in 0.._n {{\n", .{ inner_pad, id });
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(body_pad);
                 const sub_dst = try std.fmt.allocPrint(self.alloc, "(*_buf.add(_si{d}))", .{id});
                 defer self.alloc.free(sub_dst);
                 const sub_src = try std.fmt.allocPrint(self.alloc, "{s}[_si{d}]", .{ src, id });
                 defer self.alloc.free(sub_src);
-                try self.print("{s}for _si{d} in 0.._n {{\n", .{ loop_pad, id });
-                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{loop_pad});
-                defer self.alloc.free(body_pad);
                 try self.print("{s}::core::ptr::write(_buf.add(_si{d}), ::core::mem::zeroed());\n", .{ body_pad, id });
+                try self.print("{s}{s}._length = (_si{d} + 1) as u32;\n", .{ body_pad, dst, id });
                 try self.emitAssignToC(seq.element.*, &.{}, sub_dst, sub_src, body_pad);
-                try self.print("{s}}}\n", .{loop_pad});
                 try self.print("{s}}}\n", .{inner_pad});
-                try self.print("{s}{s} = CSeq {{ _maximum: _n as u32, _length: _n as u32, _buffer: _buf, _release: _n > 0 }};\n", .{ inner_pad, dst });
                 try self.print("{s}}}\n", .{pad});
             },
             .named => |td| switch (td) {
@@ -1189,14 +1394,15 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     const cn = try cName(self.alloc, self.opts, s.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s} = to_c_{s}(&{s});\n", .{ pad, dst, cn, src });
+                    try self.print("{s}{s} = {s}to_c_{s}(&{s})?;\n", .{ pad, dst, fp, cn, src });
                 },
                 .interface => |iface| if (!ir.isCallbackInterface(iface)) {
                     try self.print("{s}{s} = {s}.raw_handle();\n", .{ pad, dst, src });
-                },
-                else => {},
+                } else return error.UnsupportedRustCAbiType,
+                .native => try self.print("{s}{s} = {s};\n", .{ pad, dst, src }),
+                else => return error.UnsupportedRustCAbiType,
             },
-            else => {},
+            else => return error.UnsupportedRustCAbiType,
         }
     }
 
@@ -1232,6 +1438,7 @@ const FfiGen = struct {
             return;
         }
         const resolved = cdr_skip.resolveAlias(tr);
+        const fp = self.ffi_prefix;
         switch (resolved) {
             .base => |b| {
                 if (b == .char) {
@@ -1242,16 +1449,16 @@ const FfiGen = struct {
             },
             .string => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{s}{s} = bounded_str_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, n + 1, src });
+                    try self.print("{s}{s}{s} = {s}bounded_str_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, fp, n + 1, src });
                 } else {
-                    try self.print("{s}{s}{s} = c_to_string({s});\n", .{ pad, kw, dst, src });
+                    try self.print("{s}{s}{s} = {s}c_to_string({s});\n", .{ pad, kw, dst, fp, src });
                 }
             },
             .wstring => |bound| {
                 if (bound) |n| {
-                    try self.print("{s}{s}{s} = bounded_wstr_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, n + 1, src });
+                    try self.print("{s}{s}{s} = {s}bounded_wstr_from_c::<{d}>(&{s});\n", .{ pad, kw, dst, fp, n + 1, src });
                 } else {
-                    try self.print("{s}{s}{s} = c_to_wstring({s});\n", .{ pad, kw, dst, src });
+                    try self.print("{s}{s}{s} = {s}c_to_wstring({s});\n", .{ pad, kw, dst, fp, src });
                 }
             },
             .sequence => |seq| {
@@ -1291,16 +1498,17 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     const cn = try cName(self.alloc, self.opts, s.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s}{s} = from_c_{s}(&{s});\n", .{ pad, kw, dst, cn, src });
+                    try self.print("{s}{s}{s} = {s}from_c_{s}(&{s});\n", .{ pad, kw, dst, fp, cn, src });
                 },
                 .interface => |iface| if (!ir.isCallbackInterface(iface)) {
                     const iq = try self.rustPathFromFfi(iface.qualified_name);
                     defer self.alloc.free(iq);
                     try self.print("{s}{s}{s} = {s}::from_raw_handle({s}).unwrap_or_else({s}::nil);\n", .{ pad, kw, dst, iq, src, iq });
-                },
-                else => {},
+                } else return error.UnsupportedRustCAbiType,
+                .native => try self.print("{s}{s}{s} = {s};\n", .{ pad, kw, dst, src }),
+                else => return error.UnsupportedRustCAbiType,
             },
-            else => {},
+            else => return error.UnsupportedRustCAbiType,
         }
     }
 
@@ -1324,13 +1532,14 @@ const FfiGen = struct {
             return;
         }
         const resolved = cdr_skip.resolveAlias(tr);
+        const fp = self.ffi_prefix;
         switch (resolved) {
             .string => |bound| if (bound == null) {
-                try self.print("{s}c_free_str({s});\n", .{ pad, expr });
+                try self.print("{s}{s}c_free_str({s});\n", .{ pad, fp, expr });
                 try self.print("{s}{s} = ::core::ptr::null_mut();\n", .{ pad, expr });
             },
             .wstring => |bound| if (bound == null) {
-                try self.print("{s}c_free_wstr({s});\n", .{ pad, expr });
+                try self.print("{s}{s}c_free_wstr({s});\n", .{ pad, fp, expr });
                 try self.print("{s}{s} = ::core::ptr::null_mut();\n", .{ pad, expr });
             },
             .sequence => |seq| {
@@ -1350,7 +1559,7 @@ const FfiGen = struct {
                     try self.print("{s}}}\n", .{inner_pad});
                 }
                 try self.print("{s}let _cap = ({s}._maximum as usize).max({s}._length as usize);\n", .{ inner_pad, expr, expr });
-                try self.print("{s}c_free({s}._buffer as *mut c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, expr, elem_cty });
+                try self.print("{s}{s}c_free({s}._buffer as *mut ::core::ffi::c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, fp, expr, elem_cty });
                 try self.print("{s}{s}._buffer = ::core::ptr::null_mut();\n", .{ inner_pad, expr });
                 try self.print("{s}{s}._length = 0;\n", .{ inner_pad, expr });
                 try self.print("{s}{s}._maximum = 0;\n", .{ inner_pad, expr });
@@ -1362,7 +1571,7 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     const cn = try cName(self.alloc, self.opts, s.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}free_c_{s}(&mut {s});\n", .{ pad, cn, expr });
+                    try self.print("{s}{s}free_c_{s}(&mut {s});\n", .{ pad, fp, cn, expr });
                 },
                 else => {},
             },
@@ -1393,7 +1602,7 @@ const FfiGen = struct {
             .alloc = self.alloc,
             .out = self.out,
             .opts = self.opts,
-            .mod_depth = 1,
+            .mod_depth = self.mod_depth,
             .depth = 0,
         };
         return w.rustType(tr, dims);
@@ -1430,14 +1639,21 @@ const FfiGen = struct {
         try self.write("        pub retain_listener_data: Option<unsafe extern \"C\" fn(*mut c_void)>,\n");
         try self.write("    }\n");
 
-        // Release and retain hooks for per-registration refcounted ListenerReg<dyn Trait>
+        // Release and retain hooks for per-registration refcounted ListenerReg<dyn Trait>.
+        // Dropping the listener is wrapped in catch_unwind so a panicking Drop cannot
+        // unwind across `extern "C"` and abort the process.
         try self.print(
             \\
             \\    unsafe extern "C" fn release_{s}(data: *mut c_void) {{
             \\        if !data.is_null() {{
             \\            let reg = data as *mut ListenerReg<dyn {s}>;
             \\            if (*reg).refcount.fetch_sub(1, Ordering::AcqRel) == 1 {{
-            \\                let _ = ::std::boxed::Box::from_raw(reg);
+            \\                let _res = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(move || {{
+            \\                    drop(::std::boxed::Box::from_raw(reg));
+            \\                }}));
+            \\                if _res.is_err() {{
+            \\                    report_listener_failure(1);
+            \\                }}
             \\            }}
             \\        }}
             \\    }}
@@ -1977,24 +2193,60 @@ const Writer = struct {
             self.writeI("}\n") catch {};
         }
 
-        // Retired receiver check for instance ops (upcasting self when inherited)
+        const ffi_col = try std.fmt.allocPrint(self.alloc, "{s}::", .{ffi});
+        defer self.alloc.free(ffi_col);
+        var marshal = FfiGen{
+            .alloc = self.alloc,
+            .spec = undefined,
+            .opts = self.opts,
+            .out = self.out,
+            .ffi_prefix = ffi_col,
+            .mod_depth = self.mod_depth,
+        };
+
+        // Lifetime guard + retired receiver check for instance ops (upcasting _self_guard.raw() when inherited)
+        const is_destructor_op = !is_assoc and (ir.isDestructorOp(op) or ir.isFinalizerOp(op));
         if (!is_assoc) {
             const retired_expr = try self.retiredReturnExpr(op.return_type);
             defer self.alloc.free(retired_expr);
-            if (owner == iface) {
-                try self.writeI("let _self_raw = self.raw_handle();\n");
+            if (is_destructor_op) {
+                try self.printI("let ::core::option::Option::Some(_self_guard) = self.handle.begin_destroy() else {{ return {s}; }};\n", .{retired_expr});
             } else {
-                const owner_rust = try self.qualifiedRustPath(owner.qualified_name);
-                defer self.alloc.free(owner_rust);
-                try self.printI("let _self_raw = <Self as {s}Handle>::as_{s}_raw(self);\n", .{ owner_rust, cn });
+                try self.printI("let ::core::option::Option::Some(_self_guard) = self.handle.enter_call() else {{ return {s}; }};\n", .{retired_expr});
             }
-            try self.printI("if _self_raw.is_null() {{ return {s}; }}\n", .{retired_expr});
+            if (owner == iface) {
+                try self.writeI("let _self_raw = _self_guard.raw();\n");
+            } else {
+                var upcasts = std.ArrayListUnmanaged(UpcastPath).empty;
+                defer {
+                    for (upcasts.items) |u| self.alloc.free(u.steps);
+                    upcasts.deinit(self.alloc);
+                }
+                var seen_bases = std.StringHashMapUnmanaged(void).empty;
+                defer seen_bases.deinit(self.alloc);
+                try collectUpcastPaths(self.alloc, iface, &.{}, &upcasts, &seen_bases);
+                try self.writeI("let mut _self_raw = _self_guard.raw();\n");
+                for (upcasts.items) |up| {
+                    if (up.target == owner) {
+                        for (up.steps) |step| {
+                            const from_cn = try cName(self.alloc, self.opts, step.from.qualified_name);
+                            defer self.alloc.free(from_cn);
+                            const to_cn = try cName(self.alloc, self.opts, step.to.qualified_name);
+                            defer self.alloc.free(to_cn);
+                            try self.printI("_self_raw = unsafe {{ {s}::{s}_as_{s}(_self_raw) }};\n", .{ ffi, from_cn, to_cn });
+                            try self.printI("if _self_raw.is_null() {{ return {s}; }}\n", .{retired_expr});
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
-        // Prepare each parameter for C FFI
+        // Pre-declare parameter C locals (zeroed/empty/null) so OOM cleanup is always safe.
         var cb_reg_idx: ?usize = null;
         var cb_reg_cn: ?[]u8 = null;
         defer if (cb_reg_cn) |s| self.alloc.free(s);
+        var needs_prep_closure = false;
 
         for (op.params, 0..) |p, idx| {
             const pname = try paramRustName(self.alloc, p.name, idx);
@@ -2005,8 +2257,6 @@ const Writer = struct {
                 const target_iface = resolved.named.interface;
                 const target_cn = try cName(self.alloc, self.opts, target_iface.qualified_name);
                 defer self.alloc.free(target_cn);
-                const target_rust = try self.qualifiedRustPath(target_iface.qualified_name);
-                defer self.alloc.free(target_rust);
                 switch (p.mode) {
                     .in_ => try self.printI("let _cp{d} = {s}.as_{s}_raw();\n", .{ idx, pname, target_cn }),
                     .out => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = ::core::ptr::null_mut();\n", .{idx}),
@@ -2047,8 +2297,8 @@ const Writer = struct {
                 },
                 .string => |bound| switch (p.mode) {
                     .in_ => {
-                        try self.printI("let _cs{d} = unsafe {{ {s}::string_to_c({s}) }};\n", .{ idx, ffi, pname });
-                        try self.printI("let _cp{d} = _cs{d} as *const ::core::ffi::c_char;\n", .{ idx, idx });
+                        needs_prep_closure = true;
+                        try self.printI("let mut _cs{d}: *mut ::core::ffi::c_char = ::core::ptr::null_mut();\n", .{idx});
                     },
                     .out => {
                         if (bound) |n| {
@@ -2061,14 +2311,15 @@ const Writer = struct {
                         if (bound) |n| {
                             try self.printI("let mut _cp{d} = unsafe {{ {s}::copy_bounded_str_to_c::<{d}>({s}) }};\n", .{ idx, ffi, n + 1, pname });
                         } else {
-                            try self.printI("let mut _cp{d} = unsafe {{ {s}::string_to_c({s}) }};\n", .{ idx, ffi, pname });
+                            needs_prep_closure = true;
+                            try self.printI("let mut _cp{d}: *mut ::core::ffi::c_char = ::core::ptr::null_mut();\n", .{idx});
                         }
                     },
                 },
                 .wstring => |bound| switch (p.mode) {
                     .in_ => {
-                        try self.printI("let _cws{d} = unsafe {{ {s}::wstring_to_c({s}) }};\n", .{ idx, ffi, pname });
-                        try self.printI("let _cp{d} = _cws{d} as *const u16;\n", .{ idx, idx });
+                        needs_prep_closure = true;
+                        try self.printI("let mut _cws{d}: *mut u16 = ::core::ptr::null_mut();\n", .{idx});
                     },
                     .out => {
                         if (bound) |n| {
@@ -2081,27 +2332,16 @@ const Writer = struct {
                         if (bound) |n| {
                             try self.printI("let mut _cp{d} = unsafe {{ {s}::copy_bounded_wstr_to_c::<{d}>({s}) }};\n", .{ idx, ffi, n + 1, pname });
                         } else {
-                            try self.printI("let mut _cp{d} = unsafe {{ {s}::wstring_to_c({s}) }};\n", .{ idx, ffi, pname });
+                            needs_prep_closure = true;
+                            try self.printI("let mut _cp{d}: *mut u16 = ::core::ptr::null_mut();\n", .{idx});
                         }
                     },
                 },
-                .sequence => |seq| {
-                    var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
-                    const elem_cty = try helper_gen.cTypeForTypeRef(seq.element.*, &.{});
-                    defer self.alloc.free(elem_cty);
-                    const qualified_elem = try qualifyFfiCType(self.alloc, ffi, elem_cty);
-                    defer self.alloc.free(qualified_elem);
-                    switch (p.mode) {
-                        .out => try self.printI("let mut _cp{d}: {s}::CSeq<{s}> = {s}::CSeq::empty();\n", .{ idx, ffi, qualified_elem, ffi }),
-                        .in_, .inout => {
-                            try self.printI("let mut _cp{d}: {s}::CSeq<{s}> = {s}::CSeq::empty();\n", .{ idx, ffi, qualified_elem, ffi });
-                            try self.writeI("unsafe {\n");
-                            self.depth += 1;
-                            try self.emitSeqToCInMethod(seq.element.*, idx, pname, ffi, qualified_elem);
-                            self.depth -= 1;
-                            try self.writeI("}\n");
-                        },
-                    }
+                .sequence => {
+                    const cty = try marshal.cTypeForTypeRef(p.type_ref, &.{});
+                    defer self.alloc.free(cty);
+                    try self.printI("let mut _cp{d}: {s} = {s}::CSeq::empty();\n", .{ idx, cty, ffi });
+                    if (p.mode != .out) needs_prep_closure = true;
                 },
                 .named => |td| switch (td) {
                     .enum_ => switch (p.mode) {
@@ -2114,29 +2354,131 @@ const Writer = struct {
                         .out => try self.printI("let mut _cp{d}: {s} = 0;\n", .{ idx, bitmaskCType(bm.annotations.bit_bound) }),
                         .inout => try self.printI("let mut _cp{d} = {s}.bits();\n", .{ idx, pname }),
                     },
-                    .struct_ => |s| {
-                        const scn = try cName(self.alloc, self.opts, s.qualified_name);
-                        defer self.alloc.free(scn);
-                        switch (p.mode) {
-                            .in_, .inout => try self.printI("let mut _cp{d} = unsafe {{ {s}::to_c_{s}({s}) }};\n", .{ idx, ffi, scn, pname }),
-                            .out => try self.printI("let mut _cp{d}: {s}::C_{s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, ffi, scn }),
-                        }
-                    },
-                    .typedef => |t| {
-                        // Array typedef param
-                        var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
-                        const cty = try helper_gen.cTypeForTypeRef(t.type_ref, t.dimensions);
+                    .struct_, .typedef => {
+                        const cty = try marshal.cTypeForTypeRef(p.type_ref, &.{});
                         defer self.alloc.free(cty);
-                        const qcty = try qualifyFfiCType(self.alloc, ffi, cty);
-                        defer self.alloc.free(qcty);
-                        try self.printI("let mut _cp{d}: {s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, qcty });
-                        if (p.mode != .out) {
-                            try self.printI("let _ = {s};\n", .{pname});
+                        try self.printI("let mut _cp{d}: {s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, cty });
+                        if (p.mode != .out) needs_prep_closure = true;
+                    },
+                    .native => switch (p.mode) {
+                        .in_ => try self.printI("let _cp{d} = {s};\n", .{ idx, pname }),
+                        .out => try self.printI("let mut _cp{d}: *mut ::core::ffi::c_void = ::core::ptr::null_mut();\n", .{idx}),
+                        .inout => try self.printI("let mut _cp{d} = *{s};\n", .{ idx, pname }),
+                    },
+                    else => return error.UnsupportedRustCAbiType,
+                },
+                else => return error.UnsupportedRustCAbiType,
+            }
+        }
+
+        // Convert allocating / composite input parameters with checked allocation and cleanup on failure.
+        if (needs_prep_closure) {
+            try self.writeI("let _prep_res: ::core::result::Result<(), ()> = (|| unsafe {\n");
+            self.depth += 1;
+            const body_pad = try self.indentString();
+            defer self.alloc.free(body_pad);
+            for (op.params, 0..) |p, idx| {
+                if (p.mode == .out or isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) continue;
+                const pname = try paramRustName(self.alloc, p.name, idx);
+                defer self.alloc.free(pname);
+                const resolved = cdr_skip.resolveAlias(p.type_ref);
+                switch (resolved) {
+                    .string => |bound| {
+                        if (p.mode == .in_) {
+                            try self.printI("_cs{d} = {s}::string_to_c_checked({s})?;\n", .{ idx, ffi, pname });
+                        } else if (bound == null) {
+                            try self.printI("_cp{d} = {s}::string_to_c_checked({s})?;\n", .{ idx, ffi, pname });
                         }
                     },
-                    else => try self.printI("let _cp{d} = ::core::ptr::null_mut();\n", .{idx}),
-                },
-                else => try self.printI("let _cp{d} = ::core::ptr::null_mut();\n", .{idx}),
+                    .wstring => |bound| {
+                        if (p.mode == .in_) {
+                            try self.printI("_cws{d} = {s}::wstring_to_c_checked({s})?;\n", .{ idx, ffi, pname });
+                        } else if (bound == null) {
+                            try self.printI("_cp{d} = {s}::wstring_to_c_checked({s})?;\n", .{ idx, ffi, pname });
+                        }
+                    },
+                    .sequence => {
+                        const dst = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                        defer self.alloc.free(dst);
+                        const src = try std.fmt.allocPrint(self.alloc, "(*{s})", .{pname});
+                        defer self.alloc.free(src);
+                        try marshal.emitAssignToC(p.type_ref, &.{}, dst, src, body_pad);
+                    },
+                    .named => |td| switch (td) {
+                        .struct_, .typedef => {
+                            const dst = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                            defer self.alloc.free(dst);
+                            const src = try std.fmt.allocPrint(self.alloc, "(*{s})", .{pname});
+                            defer self.alloc.free(src);
+                            try marshal.emitAssignToC(p.type_ref, &.{}, dst, src, body_pad);
+                        },
+                        else => {},
+                    },
+                    else => {},
+                }
+            }
+            try self.writeI("Ok(())\n");
+            self.depth -= 1;
+            try self.writeI("})();\n");
+
+            try self.writeI("if _prep_res.is_err() {\n");
+            self.depth += 1;
+            try self.writeI("unsafe {\n");
+            self.depth += 1;
+            const err_pad = try self.indentString();
+            defer self.alloc.free(err_pad);
+            for (op.params, 0..) |p, idx| {
+                if (p.mode == .out or isEntityRef(p.type_ref) or isCallbackRef(p.type_ref)) continue;
+                const resolved = cdr_skip.resolveAlias(p.type_ref);
+                switch (resolved) {
+                    .string => |bound| {
+                        if (p.mode == .in_) {
+                            try self.printI("{s}::c_free_str(_cs{d});\n", .{ ffi, idx });
+                        } else if (bound == null) {
+                            try self.printI("{s}::c_free_str(_cp{d});\n", .{ ffi, idx });
+                        }
+                    },
+                    .wstring => |bound| {
+                        if (p.mode == .in_) {
+                            try self.printI("{s}::c_free_wstr(_cws{d});\n", .{ ffi, idx });
+                        } else if (bound == null) {
+                            try self.printI("{s}::c_free_wstr(_cp{d});\n", .{ ffi, idx });
+                        }
+                    },
+                    .sequence => {
+                        const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                        defer self.alloc.free(expr);
+                        try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
+                    },
+                    .named => |td| switch (td) {
+                        .struct_, .typedef => {
+                            const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                            defer self.alloc.free(expr);
+                            try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
+                        },
+                        else => {},
+                    },
+                    else => {},
+                }
+            }
+            if (cb_reg_idx) |cidx| {
+                try self.printI("if !_cb_reg_{d}.is_null() {{ {s}::drop_failed_{s}(_cb_reg_{d}); }}\n", .{ cidx, ffi, cb_reg_cn.?, cidx });
+            }
+            self.depth -= 1;
+            try self.writeI("}\n");
+            try self.writeI("panic!(\"zidl: C-ABI allocation failed\");\n");
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+
+        // Bind const pointer views for `in` string/wstring parameters
+        for (op.params, 0..) |p, idx| {
+            if (p.mode != .in_) continue;
+            const resolved = cdr_skip.resolveAlias(p.type_ref);
+            switch (resolved) {
+                .string => try self.printI("let _cp{d} = _cs{d} as *const ::core::ffi::c_char;\n", .{ idx, idx }),
+                .wstring => try self.printI("let _cp{d} = _cws{d} as *const u16;\n", .{ idx, idx }),
+                else => {},
             }
         }
 
@@ -2150,7 +2492,6 @@ const Writer = struct {
         }
         for (op.params, 0..) |p, idx| {
             if (call_argc > 0) try self.write(", ");
-            const resolved = cdr_skip.resolveAlias(p.type_ref);
             switch (p.mode) {
                 .in_ => {
                     if (isCPrimitive(p.type_ref) or isCallbackRef(p.type_ref)) {
@@ -2159,10 +2500,7 @@ const Writer = struct {
                         try self.print("&_cp{d}", .{idx});
                     }
                 },
-                .out, .inout => {
-                    _ = resolved;
-                    try self.print("&mut _cp{d}", .{idx});
-                },
+                .out, .inout => try self.print("&mut _cp{d}", .{idx}),
             }
             call_argc += 1;
         }
@@ -2197,7 +2535,7 @@ const Writer = struct {
                 if (p.mode != .in_) {
                     const target_rust = try self.qualifiedRustPath(resolved.named.interface.qualified_name);
                     defer self.alloc.free(target_rust);
-                    try self.printI("*{s} = {s}::from_raw_handle(_cp{d});\n", .{ pname, target_rust, idx });
+                    try self.printI("*{s} = unsafe {{ {s}::from_raw_handle(_cp{d}) }};\n", .{ pname, target_rust, idx });
                 }
             } else if (isCallbackRef(p.type_ref)) {
                 // Ownership transferred to provider on success (or dropped above on failure).
@@ -2231,17 +2569,25 @@ const Writer = struct {
                         }
                     },
                 },
-                .sequence => |seq| {
+                .sequence => {
+                    const src = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                    defer self.alloc.free(src);
                     if (p.mode != .in_) {
+                        const dst = try std.fmt.allocPrint(self.alloc, "*{s}", .{pname});
+                        defer self.alloc.free(dst);
                         try self.writeI("unsafe {\n");
                         self.depth += 1;
-                        try self.emitSeqFromCInMethod(seq.element.*, idx, pname, ffi);
+                        const pad = try self.indentString();
+                        defer self.alloc.free(pad);
+                        try marshal.emitAssignFromC(p.type_ref, &.{}, dst, src, pad, false);
                         self.depth -= 1;
                         try self.writeI("}\n");
                     }
                     try self.writeI("unsafe {\n");
                     self.depth += 1;
-                    try self.emitSeqFreeInMethod(seq.element.*, idx, ffi);
+                    const pad = try self.indentString();
+                    defer self.alloc.free(pad);
+                    try marshal.emitFreeCValue(p.type_ref, &.{}, src, pad);
                     self.depth -= 1;
                     try self.writeI("}\n");
                 },
@@ -2256,13 +2602,32 @@ const Writer = struct {
                         defer self.alloc.free(bq);
                         try self.printI("*{s} = {s}::from_bits(_cp{d});\n", .{ pname, bq, idx });
                     },
-                    .struct_ => |s| {
-                        const scn = try cName(self.alloc, self.opts, s.qualified_name);
-                        defer self.alloc.free(scn);
+                    .struct_, .typedef => {
+                        const src = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
+                        defer self.alloc.free(src);
                         if (p.mode != .in_) {
-                            try self.printI("*{s} = unsafe {{ {s}::from_c_{s}(&_cp{d}) }};\n", .{ pname, ffi, scn, idx });
+                            const dst = try std.fmt.allocPrint(self.alloc, "*{s}", .{pname});
+                            defer self.alloc.free(dst);
+                            try self.writeI("unsafe {\n");
+                            self.depth += 1;
+                            const pad = try self.indentString();
+                            defer self.alloc.free(pad);
+                            try marshal.emitAssignFromC(p.type_ref, &.{}, dst, src, pad, false);
+                            self.depth -= 1;
+                            try self.writeI("}\n");
                         }
-                        try self.printI("unsafe {{ {s}::free_c_{s}(&mut _cp{d}); }}\n", .{ ffi, scn, idx });
+                        if (FfiGen.cValueNeedsFree(p.type_ref)) {
+                            try self.writeI("unsafe {\n");
+                            self.depth += 1;
+                            const pad = try self.indentString();
+                            defer self.alloc.free(pad);
+                            try marshal.emitFreeCValue(p.type_ref, &.{}, src, pad);
+                            self.depth -= 1;
+                            try self.writeI("}\n");
+                        }
+                    },
+                    .native => if (p.mode != .in_) {
+                        try self.printI("*{s} = _cp{d};\n", .{ pname, idx });
                     },
                     else => {},
                 },
@@ -2270,26 +2635,26 @@ const Writer = struct {
             }
         }
 
-        // @destructor / @finalizer retirement
-        if (!is_assoc) {
+        // @destructor / @finalizer retirement (atomically completes DestroyGuard)
+        if (is_destructor_op) {
             if (ir.isFinalizerOp(op)) {
-                try self.writeI("self.retire();\n");
+                try self.writeI("_self_guard.finish_retire();\n");
             } else if (ir.isDestructorOp(op)) {
                 if (op.return_type) |rt| {
                     if (ir.successResult(rt)) |ok| {
-                        try self.printI("if (_raw_ret as i64) == {d} {{ self.retire(); }}\n", .{ok});
+                        try self.printI("if (_raw_ret as i64) == {d} {{ _self_guard.finish_retire(); }}\n", .{ok});
                     } else {
-                        try self.writeI("self.retire();\n");
+                        try self.writeI("_self_guard.finish_retire();\n");
                     }
                 } else {
-                    try self.writeI("self.retire();\n");
+                    try self.writeI("_self_guard.finish_retire();\n");
                 }
             }
         }
 
         // Convert return value
         if (is_constructor) {
-            try self.writeI("Self::from_raw_handle(_raw_ret)\n");
+            try self.writeI("unsafe { Self::from_raw_handle(_raw_ret) }\n");
             return;
         }
         const rt = op.return_type orelse return;
@@ -2297,7 +2662,7 @@ const Writer = struct {
         if (isEntityRef(rt)) {
             const rq = try self.qualifiedRustPath(resolved_rt.named.interface.qualified_name);
             defer self.alloc.free(rq);
-            try self.printI("{s}::from_raw_handle(_raw_ret)\n", .{rq});
+            try self.printI("unsafe {{ {s}::from_raw_handle(_raw_ret) }}\n", .{rq});
         } else if (isCallbackRef(rt)) {
             const rcn = try cName(self.alloc, self.opts, resolved_rt.named.interface.qualified_name);
             defer self.alloc.free(rcn);
@@ -2309,6 +2674,25 @@ const Writer = struct {
                 try self.writeI("_raw_ret as u8\n");
             } else {
                 try self.writeI("_raw_ret\n");
+            },
+            .sequence => {
+                try self.writeI("let mut _ret_c = _raw_ret;\n");
+                try self.writeI("let _ret_rs = unsafe {\n");
+                self.depth += 1;
+                const pad = try self.indentString();
+                defer self.alloc.free(pad);
+                try marshal.emitAssignFromC(rt, &.{}, "_ret_val", "_ret_c", pad, true);
+                try self.writeI("_ret_val\n");
+                self.depth -= 1;
+                try self.writeI("};\n");
+                try self.writeI("unsafe {\n");
+                self.depth += 1;
+                const fpad = try self.indentString();
+                defer self.alloc.free(fpad);
+                try marshal.emitFreeCValue(rt, &.{}, "_ret_c", fpad);
+                self.depth -= 1;
+                try self.writeI("}\n");
+                try self.writeI("_ret_rs\n");
             },
             .named => |td| switch (td) {
                 .enum_ => |e| {
@@ -2329,10 +2713,17 @@ const Writer = struct {
                     try self.printI("unsafe {{ {s}::free_c_{s}(&mut _ret_c); }}\n", .{ ffi, scn });
                     try self.writeI("_ret_rs\n");
                 },
-                else => try self.writeI("_raw_ret\n"),
+                .native => try self.writeI("_raw_ret\n"),
+                else => return error.UnsupportedRustCAbiType,
             },
-            else => try self.writeI("_raw_ret\n"),
+            else => return error.UnsupportedRustCAbiType,
         }
+    }
+
+    fn indentString(self: *const Writer) ![]u8 {
+        const buf = try self.alloc.alloc(u8, self.depth * 4);
+        @memset(buf, ' ');
+        return buf;
     }
 
     fn emitEntityAttr(self: *Writer, iface: *const ir.Interface, owner: *const ir.Interface, attr: ir.Attribute) !void {
@@ -2369,211 +2760,4 @@ const Writer = struct {
             try self.emitEntityMethod(iface, owner, &set_op, false, false);
         }
     }
-
-    fn emitSeqToCInMethod(
-        self: *Writer,
-        elem: ir.TypeRef,
-        idx: usize,
-        pname: []const u8,
-        ffi: []const u8,
-        qualified_elem: []const u8,
-    ) anyerror!void {
-        const elem_r = cdr_skip.resolveAlias(elem);
-        try self.printI("let _n = {s}.len();\n", .{pname});
-        try self.printI("let _buf = if _n > 0 {{ {s}::c_alloc(_n * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ ffi, qualified_elem, qualified_elem });
-        try self.writeI("if !_buf.is_null() {\n");
-        self.depth += 1;
-        try self.writeI("for _i in 0.._n {\n");
-        self.depth += 1;
-        switch (elem_r) {
-            .base => |b| {
-                if (b == .char) {
-                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i] as ::core::ffi::c_char);\n", .{pname});
-                } else {
-                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i]);\n", .{pname});
-                }
-            },
-            .string => |bound| if (bound) |n| {
-                try self.printI("::core::ptr::write(_buf.add(_i), {s}::copy_bounded_str_to_c::<{d}>(&{s}[_i]));\n", .{ ffi, n + 1, pname });
-            } else {
-                try self.printI("::core::ptr::write(_buf.add(_i), {s}::string_to_c(&{s}[_i]));\n", .{ ffi, pname });
-            },
-            .wstring => |bound| if (bound) |n| {
-                try self.printI("::core::ptr::write(_buf.add(_i), {s}::copy_bounded_wstr_to_c::<{d}>(&{s}[_i]));\n", .{ ffi, n + 1, pname });
-            } else {
-                try self.printI("::core::ptr::write(_buf.add(_i), {s}::wstring_to_c(&{s}[_i]));\n", .{ ffi, pname });
-            },
-            .sequence => |inner_seq| {
-                // Nested sequence (e.g. OctetSeqSeq)
-                var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
-                const inner_cty = try helper_gen.cTypeForTypeRef(inner_seq.element.*, &.{});
-                defer self.alloc.free(inner_cty);
-                const q_inner = try qualifyFfiCType(self.alloc, ffi, inner_cty);
-                defer self.alloc.free(q_inner);
-                try self.printI("let _in = {s}[_i].len();\n", .{pname});
-                try self.printI("let _ibuf = if _in > 0 {{ {s}::c_alloc(_in * ::core::mem::size_of::<{s}>()) as *mut {s} }} else {{ ::core::ptr::null_mut() }};\n", .{ ffi, q_inner, q_inner });
-                try self.printI("if !_ibuf.is_null() {{ ::core::ptr::copy_nonoverlapping({s}[_i].as_ptr() as *const {s}, _ibuf, _in); }}\n", .{ pname, q_inner });
-                try self.printI("::core::ptr::write(_buf.add(_i), {s}::CSeq {{ _maximum: _in as u32, _length: _in as u32, _buffer: _ibuf, _release: _in > 0 }});\n", .{ffi});
-            },
-            .named => |td| switch (td) {
-                .enum_ => try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].as_raw());\n", .{pname}),
-                .bitmask => try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].bits());\n", .{pname}),
-                .struct_ => |s| {
-                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
-                    defer self.alloc.free(scn);
-                    try self.printI("::core::ptr::write(_buf.add(_i), {s}::to_c_{s}(&{s}[_i]));\n", .{ ffi, scn, pname });
-                },
-                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
-                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i].raw_handle());\n", .{pname});
-                },
-                .typedef => |t| {
-                    _ = t;
-                    try self.printI("::core::ptr::write(_buf.add(_i), {s}[_i]);\n", .{pname});
-                },
-                else => {},
-            },
-            else => {},
-        }
-        self.depth -= 1;
-        try self.writeI("}\n");
-        self.depth -= 1;
-        try self.writeI("}\n");
-        try self.printI("_cp{d} = {s}::CSeq {{ _maximum: _n as u32, _length: _n as u32, _buffer: _buf, _release: _n > 0 }};\n", .{ idx, ffi });
-    }
-
-    fn emitSeqFromCInMethod(
-        self: *Writer,
-        elem: ir.TypeRef,
-        idx: usize,
-        pname: []const u8,
-        ffi: []const u8,
-    ) anyerror!void {
-        const elem_r = cdr_skip.resolveAlias(elem);
-        try self.printI("{s}.clear();\n", .{pname});
-        try self.printI("if !_cp{d}._buffer.is_null() && _cp{d}._length > 0 {{\n", .{ idx, idx });
-        self.depth += 1;
-        try self.printI("let _n = _cp{d}._length as usize;\n", .{idx});
-        try self.printI("{s}.reserve(_n);\n", .{pname});
-        try self.writeI("for _i in 0.._n {\n");
-        self.depth += 1;
-        switch (elem_r) {
-            .base => |b| {
-                if (b == .char) {
-                    try self.printI("{s}.push((*_cp{d}._buffer.add(_i)) as u8);\n", .{ pname, idx });
-                } else {
-                    try self.printI("{s}.push(*_cp{d}._buffer.add(_i));\n", .{ pname, idx });
-                }
-            },
-            .string => |bound| if (bound) |n| {
-                try self.printI("{s}.push({s}::bounded_str_from_c::<{d}>(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, n + 1, idx });
-            } else {
-                try self.printI("{s}.push({s}::c_to_string(*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, idx });
-            },
-            .wstring => |bound| if (bound) |n| {
-                try self.printI("{s}.push({s}::bounded_wstr_from_c::<{d}>(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, n + 1, idx });
-            } else {
-                try self.printI("{s}.push({s}::c_to_wstring(*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, idx });
-            },
-            .sequence => {
-                try self.printI("let _sub = &*_cp{d}._buffer.add(_i);\n", .{idx});
-                try self.printI("let _v = if !_sub._buffer.is_null() && _sub._length > 0 {{ ::core::slice::from_raw_parts(_sub._buffer, _sub._length as usize).to_vec() }} else {{ ::std::vec::Vec::new() }};\n", .{});
-                try self.printI("{s}.push(_v);\n", .{pname});
-            },
-            .named => |td| switch (td) {
-                .enum_ => |e| {
-                    const eq = try self.qualifiedRustPath(e.qualified_name);
-                    defer self.alloc.free(eq);
-                    try self.printI("{s}.push({s}::from_raw(*_cp{d}._buffer.add(_i)));\n", .{ pname, eq, idx });
-                },
-                .bitmask => |bm| {
-                    const bq = try self.qualifiedRustPath(bm.qualified_name);
-                    defer self.alloc.free(bq);
-                    try self.printI("{s}.push({s}::from_bits(*_cp{d}._buffer.add(_i)));\n", .{ pname, bq, idx });
-                },
-                .struct_ => |s| {
-                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
-                    defer self.alloc.free(scn);
-                    try self.printI("{s}.push({s}::from_c_{s}(&*_cp{d}._buffer.add(_i)));\n", .{ pname, ffi, scn, idx });
-                },
-                .interface => |iface| if (!ir.isCallbackInterface(iface)) {
-                    const iq = try self.qualifiedRustPath(iface.qualified_name);
-                    defer self.alloc.free(iq);
-                    try self.printI("{s}.push({s}::from_raw_handle(*_cp{d}._buffer.add(_i)).unwrap_or_else({s}::nil));\n", .{ pname, iq, idx, iq });
-                },
-                .typedef => {
-                    try self.printI("{s}.push(*_cp{d}._buffer.add(_i));\n", .{ pname, idx });
-                },
-                else => {},
-            },
-            else => {},
-        }
-        self.depth -= 1;
-        try self.writeI("}\n");
-        self.depth -= 1;
-        try self.writeI("}\n");
-    }
-
-    fn emitSeqFreeInMethod(self: *Writer, elem: ir.TypeRef, idx: usize, ffi: []const u8) anyerror!void {
-        const elem_r = cdr_skip.resolveAlias(elem);
-        var helper_gen = FfiGen{ .alloc = self.alloc, .spec = undefined, .opts = self.opts, .out = self.out };
-        const elem_cty = try helper_gen.cTypeForTypeRef(elem, &.{});
-        defer self.alloc.free(elem_cty);
-        const q_elem = try qualifyFfiCType(self.alloc, ffi, elem_cty);
-        defer self.alloc.free(q_elem);
-
-        try self.printI("if !_cp{d}._buffer.is_null() && _cp{d}._release {{\n", .{ idx, idx });
-        self.depth += 1;
-        if (FfiGen.cValueNeedsFree(elem)) {
-            try self.printI("for _i in 0..(_cp{d}._length as usize) {{\n", .{idx});
-            self.depth += 1;
-            switch (elem_r) {
-                .string => |b| if (b == null) try self.printI("{s}::c_free_str(*_cp{d}._buffer.add(_i));\n", .{ ffi, idx }),
-                .wstring => |b| if (b == null) try self.printI("{s}::c_free_wstr(*_cp{d}._buffer.add(_i));\n", .{ ffi, idx }),
-                .sequence => |inner_seq| {
-                    const inner_cty = try helper_gen.cTypeForTypeRef(inner_seq.element.*, &.{});
-                    defer self.alloc.free(inner_cty);
-                    const q_inner = try qualifyFfiCType(self.alloc, ffi, inner_cty);
-                    defer self.alloc.free(q_inner);
-                    try self.printI("let _sub = &mut *_cp{d}._buffer.add(_i);\n", .{idx});
-                    try self.printI("if !_sub._buffer.is_null() && _sub._release {{\n", .{});
-                    self.depth += 1;
-                    try self.printI("let _scap = (_sub._maximum as usize).max(_sub._length as usize);\n", .{});
-                    try self.printI("{s}::c_free(_sub._buffer as *mut ::core::ffi::c_void, _scap * ::core::mem::size_of::<{s}>());\n", .{ ffi, q_inner });
-                    self.depth -= 1;
-                    try self.writeI("}\n");
-                },
-                .named => |td| if (td == .struct_) {
-                    const scn = try cName(self.alloc, self.opts, td.struct_.qualified_name);
-                    defer self.alloc.free(scn);
-                    try self.printI("{s}::free_c_{s}(&mut *_cp{d}._buffer.add(_i));\n", .{ ffi, scn, idx });
-                },
-                else => {},
-            }
-            self.depth -= 1;
-            try self.writeI("}\n");
-        }
-        try self.printI("let _cap = (_cp{d}._maximum as usize).max(_cp{d}._length as usize);\n", .{ idx, idx });
-        try self.printI("{s}::c_free(_cp{d}._buffer as *mut ::core::ffi::c_void, _cap * ::core::mem::size_of::<{s}>());\n", .{ ffi, idx, q_elem });
-        self.depth -= 1;
-        try self.writeI("}\n");
-    }
 };
-
-fn qualifyFfiCType(alloc: std.mem.Allocator, ffi: []const u8, cty: []const u8) ![]u8 {
-    if (std.mem.startsWith(u8, cty, "C_")) {
-        return std.fmt.allocPrint(alloc, "{s}::{s}", .{ ffi, cty });
-    }
-    if (std.mem.startsWith(u8, cty, "CSeq<") and cty[cty.len - 1] == '>') {
-        const inner = try qualifyFfiCType(alloc, ffi, cty[5 .. cty.len - 1]);
-        defer alloc.free(inner);
-        return std.fmt.allocPrint(alloc, "{s}::CSeq<{s}>", .{ ffi, inner });
-    }
-    if (cty.len > 2 and cty[0] == '[') {
-        if (std.mem.lastIndexOf(u8, cty, "; ")) |semi| {
-            const inner = try qualifyFfiCType(alloc, ffi, cty[1..semi]);
-            defer alloc.free(inner);
-            return std.fmt.allocPrint(alloc, "[{s}{s}", .{ inner, cty[semi..] });
-        }
-    }
-    return alloc.dupe(u8, cty);
-}

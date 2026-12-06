@@ -181,5 +181,17 @@ fn main() {
     }
     check_type!(&vectors, "Mut", KA::Mut, &mut_val, XcdrVersion::Xcdr2, false);
 
+    // Malformed tiny sample claiming 0xffffffff elements in sequence<Named> must fail
+    // immediately with CdrError::Truncated instead of attempting a multi-GiB allocation.
+    let mut malformed = vec![0x00, 0x01, 0x00, 0x00]; // CDR_LE XCDR1 encap
+    // s_str count=0, s_enum count=0, s_struct count=0xffffffff (with 0 remaining bytes)
+    malformed.extend_from_slice(&0u32.to_le_bytes());
+    malformed.extend_from_slice(&0u32.to_le_bytes());
+    malformed.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        KA::NonPrims::from_cdr(&malformed),
+        Err(zidl_cdr::CdrError::Truncated)
+    );
+
     println!("xcdr_known_answer Rust: all checks passed");
 }

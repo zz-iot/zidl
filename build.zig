@@ -451,7 +451,7 @@ pub fn build(b: *std.Build) void {
                 gen_ent_rs.addFileArg(b.path("test/integration/java/entity.idl"));
 
                 const ent_native_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-                ent_native_mod.addCSourceFile(.{ .file = b.path("test/integration/rust/entity_native.c"), .flags = &.{ "-std=c11", "-fno-sanitize=undefined" } });
+                ent_native_mod.addCSourceFile(.{ .file = b.path("test/integration/rust/entity_native.c"), .flags = &.{ "-std=c11", "-fno-sanitize=undefined", "-fno-stack-protector" } });
                 ent_native_mod.addIncludePath(gen_ent_c_dir);
                 const ent_native_lib = b.addLibrary(.{ .name = "rust_entity_native", .linkage = .static, .root_module = ent_native_mod });
 
@@ -467,8 +467,9 @@ pub fn build(b: *std.Build) void {
 
                 const build_ent_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
                 build_ent_bin.addPrefixedFileArg("--extern=entity=", ent_rlib);
-                build_ent_bin.addArg("-C");
-                build_ent_bin.addPrefixedFileArg("link-arg=", ent_native_lib.getEmittedBin());
+                build_ent_bin.addPrefixedDirectoryArg("-Lnative=", ent_native_lib.getEmittedBinDirectory());
+                build_ent_bin.addArg("-lstatic:+whole-archive=rust_entity_native");
+                build_ent_bin.step.dependOn(&ent_native_lib.step);
                 build_ent_bin.addFileArg(b.path("test/integration/rust/test_entity.rs"));
                 build_ent_bin.addArg("-o");
                 const ent_bin = build_ent_bin.addOutputFileArg("test_rust_entity");
@@ -501,7 +502,7 @@ pub fn build(b: *std.Build) void {
                         "test/integration/python/rich_native.c",
                         "test/integration/rust/rich_layout_probe.c",
                     },
-                    .flags = &.{ "-std=c11", "-fno-sanitize=undefined" },
+                    .flags = &.{ "-std=c11", "-fno-sanitize=undefined", "-fno-stack-protector" },
                 });
                 rich_native_mod.addIncludePath(gen_rich_c_dir);
                 rich_native_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
@@ -519,8 +520,9 @@ pub fn build(b: *std.Build) void {
 
                 const build_rich_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
                 build_rich_bin.addPrefixedFileArg("--extern=rich=", rich_rlib);
-                build_rich_bin.addArg("-C");
-                build_rich_bin.addPrefixedFileArg("link-arg=", rich_native_lib.getEmittedBin());
+                build_rich_bin.addPrefixedDirectoryArg("-Lnative=", rich_native_lib.getEmittedBinDirectory());
+                build_rich_bin.addArg("-lstatic:+whole-archive=rust_rich_native");
+                build_rich_bin.step.dependOn(&rich_native_lib.step);
                 build_rich_bin.addFileArg(b.path("test/integration/rust/test_rich.rs"));
                 build_rich_bin.addArg("-o");
                 const rich_bin = build_rich_bin.addOutputFileArg("test_rust_rich");

@@ -18,11 +18,15 @@ struct RecordingListener {
     seen_teeth: Arc<AtomicI32>,
     dropped: Arc<AtomicBool>,
     should_panic: bool,
+    panic_on_drop: bool,
 }
 
 impl Drop for RecordingListener {
     fn drop(&mut self) {
         self.dropped.store(true, Ordering::SeqCst);
+        if self.panic_on_drop {
+            panic!("intentional Rust listener Drop panic");
+        }
     }
 }
 
@@ -37,7 +41,7 @@ impl PartListener for RecordingListener {
 }
 
 fn main() {
-    let factory = Factory::from_raw_handle(unsafe { test_get_factory() }).expect("factory");
+    let factory = unsafe { Factory::from_raw_handle(test_get_factory()) }.expect("factory");
 
     // 1. Widget creation, boxing, unboxing, and method dispatch
     let w = factory.create_widget(42).expect("widget");
@@ -62,6 +66,7 @@ fn main() {
         seen_teeth: Arc::clone(&seen),
         dropped: Arc::clone(&dropped),
         should_panic: false,
+        panic_on_drop: false,
     });
     factory.set_listener(Some(listener));
     assert_eq!(unsafe { test_fire_part_from_thread() }, 0);
@@ -75,6 +80,7 @@ fn main() {
         seen_teeth: Arc::clone(&seen),
         dropped: Arc::clone(&panic_dropped),
         should_panic: true,
+        panic_on_drop: false,
     });
     factory.set_listener(Some(panic_listener));
     assert!(dropped.load(Ordering::SeqCst), "old listener registration must be released");
@@ -86,6 +92,19 @@ fn main() {
     // Clearing listener releases the registration cleanly
     factory.set_listener(None);
     assert!(panic_dropped.load(Ordering::SeqCst));
+
+    // Listener whose Drop panics must also be contained inside release_* without aborting.
+    let drop_panic_dropped = Arc::new(AtomicBool::new(false));
+    let drop_panic_listener = Arc::new(RecordingListener {
+        seen_teeth: Arc::clone(&seen),
+        dropped: Arc::clone(&drop_panic_dropped),
+        should_panic: false,
+        panic_on_drop: true,
+    });
+    factory.set_listener(Some(drop_panic_listener));
+    factory.set_listener(None);
+    assert!(drop_panic_dropped.load(Ordering::SeqCst));
+    assert_eq!(unsafe { test_get_listener_failures(1) }, 2);
 
     // 4. Handle retirement & address-reuse safety:
     // delete_part(&gear) retires gear; create_spring() reuses the EXACT same C address.

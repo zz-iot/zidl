@@ -191,6 +191,25 @@ fn main() {
     // @finalizer releases the second session
     cloned.release();
     assert!(cloned.is_retired());
+    // 9. Concurrent destroy() vs live calls across threads must never race/UAF.
+    for _ in 0..8 {
+        let s_race = Session::create(&cfg).expect("race session");
+        let s_worker = s_race.clone();
+        let handle = std::thread::spawn(move || {
+            let mut out = Config::default();
+            loop {
+                let rc = s_worker.get_config(&mut out);
+                if rc == RC_ALREADY_DELETED {
+                    break;
+                }
+                assert_eq!(rc, RC_OK);
+            }
+        });
+        std::thread::yield_now();
+        assert_eq!(s_race.destroy(), RC_OK);
+        handle.join().expect("worker thread");
+        assert!(s_race.is_retired());
+    }
     assert_eq!(Session::active_count(), 0);
 
     println!("Rust C-ABI rich integration test: all checks passed");
