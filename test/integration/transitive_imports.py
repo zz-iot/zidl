@@ -126,5 +126,28 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(self_import, out="fail"), "import cycle: self.idl -> ")
 
 
+        write("shared/tags.idl", """
+            module Base { typedef long Scalar; typedef float Fraction; };
+        """)
+        write("branch/tag_aliases.idl", """
+            import "tags.idl";
+            module Aliases { typedef Base::Scalar Tag; typedef Base::Fraction BadTag; };
+        """)
+        valid_union = write("valid_union.idl", """
+            import "branch/tag_aliases.idl";
+            module Consumer {
+                union Choice switch(Aliases::Tag) { case 1: long value; };
+            };
+        """)
+        succeeds(generate(valid_union))
+        invalid_union = write("invalid_union.idl", """
+            import "branch/tag_aliases.idl";
+            module Consumer {
+                union Choice switch(Aliases::BadTag) { case 1: long value; };
+            };
+        """)
+        fails(generate(invalid_union, out="fail"), "union discriminant 'BadTag' must be")
+
+
 if __name__ == "__main__":
     main(*sys.argv[1:])

@@ -453,15 +453,30 @@ pub const Analyzer = struct {
 
     fn analyzeTypedefDcl(self: *Analyzer, td: *const ast.TypedefDcl) !void {
         const d = &td.declarator;
-        try self.resolveTypeSpec(&d.type_spec);
+        // Resolve at the declaration so aliases retain their meaning when
+        // imported or used in a scope with a different name binding.
+        const valid_discriminant: ?bool = switch (d.type_spec) {
+            .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym|
+                isValidDiscriminantSymbol(sym)
+            else
+                null,
+            else => blk: {
+                try self.resolveTypeSpec(&d.type_spec);
+                break :blk switch (d.type_spec) {
+                    .base => |bt| isValidDiscriminantBase(bt),
+                    else => false,
+                };
+            },
+        };
         const parent = self.currentScope();
         for (d.declarators) |*decl| {
             const name = declaratorName(decl);
-            _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
-            // Patch typedef_type so resolveSwitchTypeSpec can validate discriminants.
             const lower = try self.toLower(name);
-            if (parent.symbols.getPtr(lower)) |sym_ptr| {
-                sym_ptr.typedef_type = &d.type_spec;
+            const already_declared = parent.symbols.contains(lower);
+            _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
+            if (!already_declared) {
+                parent.symbols.getPtr(lower).?.typedef_discriminant_valid =
+                    if (decl.* == .array) false else valid_discriminant;
             }
         }
     }
@@ -500,10 +515,26 @@ pub const Analyzer = struct {
                 try self.resolveSwitchTypeSpec(&def.switch_type, def.span);
                 try self.pushScope(union_scope);
                 defer self.popScope();
+                var labels: std.AutoHashMapUnmanaged(UnionLabelKey, void) = .empty;
+                const alloc = self.arena.allocator();
+                defer labels.deinit(alloc);
                 for (def.cases) |*case| {
-                    for (case.labels) |*lbl| {
-                        if (lbl.* == .value) {
-                            try self.resolveConstExpr(lbl.value);
+                    for (case.labels) |label| {
+                        const key: UnionLabelKey = switch (label) {
+                            .default => .{ .kind = .default, .value = 0 },
+                            .value => |expr| (try self.unionLabelKey(expr)) orelse continue,
+                        };
+                        if ((try labels.getOrPut(alloc, key)).found_existing) {
+                            const span = switch (label) {
+                                .default => case.span,
+                                .value => |expr| switch (expr.*) {
+                                    inline else => |node| node.span,
+                                },
+                            };
+                            try self.addDiag(.duplicate_union_label, span, "{s}", .{switch (label) {
+                                .default => "union has more than one default label",
+                                .value => "duplicate union case label",
+                            }});
                         }
                     }
                     try self.resolveTypeSpec(&case.type_spec);
@@ -515,6 +546,35 @@ pub const Analyzer = struct {
                 _ = try self.defineSymbol(self.currentScope(), .union_fwd, fwd.name, fwd.span, null);
             },
         }
+    }
+
+    const UnionLabelKey = struct {
+        kind: enum { default, integer, boolean, character, wide_character, enumerator },
+        value: u64,
+    };
+
+    fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr) !?UnionLabelKey {
+        if (expr.* == .scoped_name) {
+            const sym = (try self.resolveScopedName(&expr.scoped_name)) orelse return null;
+            if (sym.tag == .enumerator) {
+                // The declared name's AST storage identifies the same enumerator
+                // through both qualified and unqualified references.
+                return .{ .kind = .enumerator, .value = @intFromPtr(sym.name.ptr) };
+            }
+        } else {
+            try self.resolveConstExpr(expr);
+        }
+        const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return null;
+        };
+        return switch (value) {
+            .integer => |v| .{ .kind = .integer, .value = @bitCast(v) },
+            .boolean => |v| .{ .kind = .boolean, .value = @intFromBool(v) },
+            .character => |v| .{ .kind = .character, .value = v },
+            .wide_character => |v| .{ .kind = .wide_character, .value = v },
+            else => null,
+        };
     }
 
     fn resolveSwitchTypeSpec(self: *Analyzer, st: *const ast.SwitchTypeSpec, span: ast.Span) !void {
@@ -531,7 +591,7 @@ pub const Analyzer = struct {
             },
             .scoped_name => |*sn| {
                 if (try self.resolveScopedName(sn)) |sym| {
-                    if (!isValidDiscriminantSymbol(sym)) {
+                    if (!(isValidDiscriminantSymbol(sym) orelse true)) {
                         try self.addDiag(
                             .invalid_discriminant_type,
                             sn.span,
@@ -1160,29 +1220,11 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
     };
 }
 
-/// True when a resolved symbol is a valid union discriminant type (§7.4.8).
-/// Accepts enums directly, and typedef-aliased types whose underlying
-/// TypeSpec is a valid discriminant base.  Typedef-of-typedef (scoped_name
-/// alias) is accepted conservatively — further resolution would require a
-/// full typedef-chain walk which is deferred to a later phase.
-fn isValidDiscriminantSymbol(sym: Symbol) bool {
+/// Null means an earlier resolution error or a dependent template type.
+fn isValidDiscriminantSymbol(sym: Symbol) ?bool {
     return switch (sym.tag) {
         .enum_dcl => true,
-        .typedef_dcl => blk: {
-            const ts = sym.typedef_type orelse break :blk true; // can't verify
-            break :blk isValidDiscriminantTypeSpec(ts);
-        },
-        else => false,
-    };
-}
-
-fn isValidDiscriminantTypeSpec(ts: *const ast.TypeSpec) bool {
-    return switch (ts.*) {
-        .base => |bt| isValidDiscriminantBase(bt),
-        // typedef of a scoped name (e.g. typedef MyEnum T) — accept conservatively;
-        // the referenced type will be validated when its own declaration is processed.
-        .scoped_name => true,
-        // template types (string, sequence, array, …) are never valid discriminants.
+        .typedef_dcl => sym.typedef_discriminant_valid,
         else => false,
     };
 }
@@ -1709,4 +1751,59 @@ test "analyzer: typedef float discriminant is invalid" {
         if (d.kind == .invalid_discriminant_type) break true;
     } else false;
     try testing.expect(found);
+}
+
+test "analyzer: union discriminant eligibility follows typedef chains" {
+    var a = try parseAndAnalyze(
+        \\module Source {
+        \\    typedef string Text;
+        \\    typedef Text Invalid;
+        \\    typedef long Number, Array[2];
+        \\    typedef Array InvalidArray;
+        \\    enum Colour { red, blue };
+        \\    typedef Colour ValidEnum;
+        \\};
+        \\module Consumer {
+        \\    typedef long Text;
+        \\    typedef Source::Invalid Bad;
+        \\    typedef Source::InvalidArray BadArray;
+        \\    typedef Source::Number Good;
+        \\    typedef Source::ValidEnum GoodEnum;
+        \\    union First switch(Bad) { case 1: long value; };
+        \\    union Second switch(BadArray) { case 1: long value; };
+        \\    union Third switch(Good) { case 1: long value; };
+        \\    union Fourth switch(GoodEnum) { case Source::red: long value; };
+        \\};
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 2), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expect(d.kind == .invalid_discriminant_type);
+}
+
+test "analyzer: duplicate union labels compare values and enumerator identity" {
+    var a = try parseAndAnalyze(
+        \\module M {
+        \\    const long Two = 2;
+        \\    enum Colour { red, blue };
+        \\    union Numeric switch(long) {
+        \\        case 2: case 2: long first;
+        \\        case Two: case 1 + 1: long second;
+        \\        default: long third;
+        \\        default: long fourth;
+        \\    };
+        \\    union Symbolic switch(Colour) {
+        \\        case red: long first;
+        \\        case ::M::red: long second;
+        \\        case blue: long third;
+        \\    };
+        \\    union Distinct switch(long) { case 2: long first; default: long second; };
+        \\};
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.duplicate_union_label, d.kind);
 }

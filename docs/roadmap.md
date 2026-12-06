@@ -49,10 +49,7 @@ Features*.
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
   stay outside zidl; plugin extraction remains the separate later project below.
 
-- **Union discriminant of a complex type** (`wstring` / `fixed_pt` / named-non-enum /
-  typedef-of-complex) emits `/* TODO: unsupported discriminant */` in every backend.
-  `c.zig:3316`, `cpp.zig:2947`, `zig.zig:969`; Boolean union switch also unhandled in Java
-  (`java.zig:1052`). `features.md` Known Limitations.
+- **Boolean union switch in Java** remains a backend limitation (`java.zig:1052`).
 - **`--generate-interfaces` without `--generate-c-api` / an impl override** — richer-than-
   scalar/string/entity operation signatures are emitted as `/* TODO: adapt … */` stubs
   (C++ `ImplGenerator`, `cpp.zig`) or opaque-handle typedefs + free-function decls only
@@ -80,10 +77,8 @@ Features*.
   Scoped-name imports (`import ::Foo;`) are rejected with a diagnostic to use a
   quoted file import. Cross-module *entity*-interface flattening remains backend-specific
   (see `decisions.md`).
-- **Semantic validation gaps** — no type-checking of const assignments
-  (`const long x = "hello"` is not caught); union-discriminant *type* validation accepts
-  typedef-of-typedef conservatively (full typedef-chain walk deferred).
-  `semantic/analyzer.zig:1154`.
+- **Scoped-name constant types** — initializer compatibility is unchecked, including
+  enum membership (`constValueFitsType` in `semantic/analyzer.zig`).
 
 ### C backend
 
