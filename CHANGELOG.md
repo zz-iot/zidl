@@ -26,8 +26,12 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   its own flag. **Behavior change:** code naming `{Struct}CAbi` or its converters for such
   a struct uses the struct itself. A struct with an `@optional` member, directly or in a
   member struct, now always gets a mirror: its `?T` never matched the header's `_present`
-  bit, which the flag had hidden under toml config and nothing covered without it. A
-  union's string case no longer names a `_toml_applied` the union never has.
+  bit, which the flag had hidden under toml config and nothing covered without it; an
+  array of such structs counts too. A mirror converts an array of unbounded strings or
+  of mirrored structs element by element, where it used to copy the internal array
+  (slices, or the internal struct), and an `@optional` scalar array honours its
+  `_present` bit; an `@optional` array of non-scalars is a compile error in the mirror.
+  A union's string case no longer names a `_toml_applied` the union never has.
 
 - **Zig `@callback` operations take mirrored struct params.** A struct needing a C-ABI
   mirror (every struct under `--zig-generate-toml-config`, and any with an unbounded
