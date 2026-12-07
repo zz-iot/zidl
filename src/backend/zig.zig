@@ -378,9 +378,8 @@ const Generator = struct {
             else => return,
         };
         if ((try self.callback_structs.getOrPut(self.alloc, s)).found_existing) return;
-        for (s.members) |m| {
-            if (m.dimensions.len == 0) try self.collectCallbackStruct(m.type_ref);
-        }
+        // An array member's type is its element's.
+        for (s.members) |m| try self.collectCallbackStruct(m.type_ref);
     }
 
     fn itemsNeedLifecycleRuntime(self: *Generator, items: []const ir.ModuleItem) bool {
@@ -456,7 +455,7 @@ const Generator = struct {
     fn callbackMirrorsNeeded(self: *Generator) bool {
         var it = self.callback_structs.keyIterator();
         while (it.next()) |s| {
-            if (self.opts.zig_generate_toml_config or structHasUnboundedString(s.*)) return true;
+            if (self.structHasTomlApplied(s.*) or structCApiLayoutDiffers(s.*)) return true;
         }
         return false;
     }
@@ -612,11 +611,11 @@ const Generator = struct {
             try self.ind();
             try self.print("    _base: {s} = .{{}},\n", .{base_zig});
         }
-        if (self.opts.zig_generate_toml_config) {
-            // Record that *this* struct (not just "this invocation has the
-            // flag on") actually got `_toml_applied` — see the field's own
-            // doc comment on why `structNeedsCApiMirror` needs this instead
-            // of checking `self.opts.zig_generate_toml_config` directly.
+        if (self.structHasTomlApplied(s)) {
+            // Record that *this* struct actually got `_toml_applied` — see
+            // the field's own doc comment on why `structNeedsCApiMirror`
+            // needs this instead of checking `structHasTomlApplied` (an
+            // imported struct may come from a file generated without it).
             self.toml_applied_structs.put(self.alloc, s, {}) catch {};
             // Set true only by applyToml's own last statement — reached only
             // if every field's statement above it succeeded. Lets deinit tell
@@ -1349,7 +1348,7 @@ const Generator = struct {
             if (self.caseNeedsCleanup(cas)) {
                 const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{cas.name});
                 defer self.alloc.free(field_name);
-                try self.emitFieldSeqDeinit(field_name, cas.type_ref, cas.dimensions, "                ");
+                try self.emitFieldSeqDeinit(field_name, cas.type_ref, cas.dimensions, "                ", false);
             }
             try self.ind();
             try self.write("            },\n");
@@ -1361,7 +1360,7 @@ const Generator = struct {
                 if (self.caseNeedsCleanup(dc)) {
                     const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{dc.name});
                     defer self.alloc.free(field_name);
-                    try self.emitFieldSeqDeinit(field_name, dc.type_ref, dc.dimensions, "                ");
+                    try self.emitFieldSeqDeinit(field_name, dc.type_ref, dc.dimensions, "                ", false);
                 }
             }
             try self.ind();
@@ -2375,14 +2374,16 @@ const Generator = struct {
     // struct:
     //
     //   1. `--zig-generate-toml-config` prepends a `_toml_applied: bool` field
-    //      (see `emitStruct`) to *every* struct in this invocation, including
-    //      ones the C backend's own struct declaration has no matching field
-    //      for at all.
+    //      (see `emitStruct`) to each struct with an unbounded string member
+    //      (`structHasTomlApplied`), which the C backend's own struct
+    //      declaration has no matching field for at all.
     //   2. A plain unbounded `string` member is `[]const u8` (a 16-byte slice)
     //      here vs. `char *` (an 8-byte pointer) in the C header — true
     //      regardless of `--zig-generate-toml-config`.
+    //   3. An `@optional` member is `?T` here vs. the bare value gated by a
+    //      `_present` bit in the C header.
     //
-    // Either one, alone, means a C/C++/Java caller building a value against
+    // Any one, alone, means a C/C++/Java caller building a value against
     // the public header and a `pub export fn` reading it as this type read
     // every field at the wrong offset. Confirmed as a real, live bug (not just
     // by inspection) via zzdds's own `create_participant_ex`/
@@ -2408,9 +2409,22 @@ const Generator = struct {
     /// doc comment — *not* just "this invocation has the flag on", which
     /// would incorrectly also claim a cross-file-imported struct like
     /// `dcps.idl`'s `DDS::DomainParticipantQos` needs one), or `s`
-    /// (transitively) contains an unbounded string.
+    /// (transitively) contains an unbounded string or an `@optional` member
+    /// (`structCApiLayoutDiffers`).
     fn structNeedsCApiMirror(self: *Generator, s: *const ir.Struct) bool {
-        return self.toml_applied_structs.contains(s) or structHasUnboundedString(s);
+        return self.toml_applied_structs.contains(s) or structCApiLayoutDiffers(s);
+    }
+
+    /// Whether `s` gets `_toml_applied`: under --zig-generate-toml-config,
+    /// only a struct with a member that is itself an unbounded string
+    /// (through typedefs), whose `deinit`/`applyToml` must tell a copy it
+    /// owns from a literal. A nested struct carries its own flag.
+    fn structHasTomlApplied(self: *const Generator, s: *const ir.Struct) bool {
+        if (!self.opts.zig_generate_toml_config) return false;
+        for (s.members) |m| {
+            if (m.dimensions.len == 0 and typeRefIsDirectPlainString(m.type_ref)) return true;
+        }
+        return false;
     }
 
     /// Sequential index of `s.members[target_idx]` among `@optional` members
@@ -2510,9 +2524,32 @@ const Generator = struct {
     /// value gated by `_present` instead of a Zig optional).
     fn emitCApiMirrorField(self: *Generator, m: ir.StructMember) !void {
         if (m.dimensions.len > 0) {
-            // Arrays (including bounded string/wstring arrays) are already
-            // extern-compatible in the internal type -- reuse it verbatim.
-            return self.emitField(m.name, m.type_ref, m.dimensions, false, m.annotations.default_value);
+            if (!try self.cApiArrayElemDiffers(m.type_ref)) {
+                // Elements already extern-compatible in the internal type
+                // (including bounded strings): reuse it verbatim, an
+                // `@optional` one as its bare value under `_present`.
+                return self.emitField(m.name, m.type_ref, m.dimensions, false, m.annotations.default_value);
+            }
+            try self.ind();
+            if (m.annotations.is_optional) {
+                try self.print(
+                    "    @compileError(\"C-ABI mirror: @optional array of non-scalar elements ('{s}') not supported\"),\n",
+                    .{m.name},
+                );
+                return;
+            }
+            // Each element in its C layout: a C string, or its mirror.
+            const elem = try self.cApiMirrorFieldType(m.type_ref);
+            defer self.alloc.free(elem);
+            const elem_default: []const u8 = if (isUnboundedString(m.type_ref)) "null" else ".{}";
+            try self.print("    {s}: ", .{m.name});
+            for (m.dimensions) |d| try self.print("[{d}]", .{d});
+            try self.print("{s} = ", .{elem});
+            for (m.dimensions) |_| try self.write("@splat(");
+            try self.write(elem_default);
+            for (m.dimensions) |_| try self.write(")");
+            try self.write(",\n");
+            return;
         }
         if (m.annotations.is_optional) {
             switch (m.type_ref) {
@@ -2555,8 +2592,27 @@ const Generator = struct {
     /// into the internal-typed `out.{m.name}`.
     fn emitCApiMirrorFromCAbiField(self: *Generator, s: *const ir.Struct, m: ir.StructMember, idx: usize) !void {
         if (m.dimensions.len > 0) {
+            if (try self.cApiArrayElemDiffers(m.type_ref)) {
+                // An optional one is a compile error in the mirror type.
+                if (m.annotations.is_optional) return;
+                if (isUnboundedString(m.type_ref)) {
+                    return self.emitCApiMirrorArrayLoop(m, "out", "c", "_o.* = if (_i.*) |_p| (zidlCAbiFreeAllocator().dupe(u8, std.mem.span(_p)) catch \"\") else \"\";");
+                }
+                const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+                defer self.alloc.free(mirror_name);
+                const stmt = try std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi(_i);", .{cApiMirrorConvName(mirror_name)});
+                defer self.alloc.free(stmt);
+                return self.emitCApiMirrorArrayLoop(m, "out", "c", stmt);
+            }
             try self.ind();
-            try self.print("    out.{s} = c.{s};\n", .{ m.name, m.name });
+            if (m.annotations.is_optional) {
+                try self.print(
+                    "    if (c._present & (@as(u64, 1) << {d}) != 0) out.{s} = c.{s};\n",
+                    .{ cApiMirrorOptBitIdx(s, idx), m.name, m.name },
+                );
+            } else {
+                try self.print("    out.{s} = c.{s};\n", .{ m.name, m.name });
+            }
             return;
         }
         if (m.annotations.is_optional) {
@@ -2605,9 +2661,23 @@ const Generator = struct {
     /// mirror field `out.{m.name}`.
     fn emitCApiMirrorToCAbiField(self: *Generator, s: *const ir.Struct, m: ir.StructMember, idx: usize) !void {
         if (m.dimensions.len > 0) {
-            try self.ind();
-            try self.print("    out.{s} = v.{s};\n", .{ m.name, m.name });
-            return;
+            if (try self.cApiArrayElemDiffers(m.type_ref)) {
+                if (m.annotations.is_optional) return;
+                if (isUnboundedString(m.type_ref)) {
+                    return self.emitCApiMirrorArrayLoop(m, "out", "v", "_o.* = zidlCAbiDupeCStr(_i.*);");
+                }
+                const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+                defer self.alloc.free(mirror_name);
+                const stmt = try std.fmt.allocPrint(self.alloc, "{s}ToCAbi(_i, _o);", .{cApiMirrorConvName(mirror_name)});
+                defer self.alloc.free(stmt);
+                return self.emitCApiMirrorArrayLoop(m, "out", "v", stmt);
+            }
+            if (!m.annotations.is_optional) {
+                try self.ind();
+                try self.print("    out.{s} = v.{s};\n", .{ m.name, m.name });
+                return;
+            }
+            // An optional array of scalars: as an optional scalar, below.
         }
         if (m.annotations.is_optional) {
             try self.ind();
@@ -2648,7 +2718,18 @@ const Generator = struct {
     /// field `m` currently owns before it's overwritten (or the mirror
     /// itself is done with).
     fn emitCApiMirrorFreeField(self: *Generator, m: ir.StructMember) !void {
-        if (m.dimensions.len > 0 or m.annotations.is_optional) return;
+        if (m.annotations.is_optional) return;
+        if (m.dimensions.len > 0) {
+            if (!try self.cApiArrayElemDiffers(m.type_ref)) return;
+            if (isUnboundedString(m.type_ref)) {
+                return self.emitCApiMirrorArrayLoop(m, "out", null, "zidlCAbiFreeCStr(_o.*);");
+            }
+            const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+            defer self.alloc.free(mirror_name);
+            const stmt = try std.fmt.allocPrint(self.alloc, "{s}CAbiFree(_o);", .{cApiMirrorConvName(mirror_name)});
+            defer self.alloc.free(stmt);
+            return self.emitCApiMirrorArrayLoop(m, "out", null, stmt);
+        }
         switch (m.type_ref) {
             .string => |bound| if (bound == null) {
                 try self.ind();
@@ -2666,6 +2747,52 @@ const Generator = struct {
         if (typeRefNeedsSeqDeinit(m.type_ref)) {
             try self.ind();
             try self.print("    out.{s}.deinit(zidlCAbiFreeAllocator());\n", .{m.name});
+        }
+    }
+
+    /// Whether an array member's elements, of type `tr`, have a different
+    /// C layout: an unbounded string (`char *` there) or a struct with a
+    /// mirror. Such an array is mirrored element by element.
+    fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
+        return isUnboundedString(tr) or try self.cApiMirrorWanted(tr);
+    }
+
+    /// Runs `stmt` for each element of array member `m`, across all its
+    /// dimensions, with `_o` pointing at `dst`'s element and `_i` at
+    /// `src`'s (no `_i` when `src` is null).
+    fn emitCApiMirrorArrayLoop(self: *Generator, m: ir.StructMember, dst: []const u8, src: ?[]const u8, stmt: []const u8) !void {
+        const n = m.dimensions.len;
+        for (0..n) |k| {
+            try self.ind();
+            for (0..k + 1) |_| try self.write("    ");
+            if (k == 0) {
+                if (src) |sv| {
+                    try self.print("for (&{s}.{s}, &{s}.{s}) |*_o0, *_i0| {{\n", .{ dst, m.name, sv, m.name });
+                } else {
+                    try self.print("for (&{s}.{s}) |*_o0| {{\n", .{ dst, m.name });
+                }
+            } else if (src != null) {
+                try self.print("for (_o{d}, _i{d}) |*_o{d}, *_i{d}| {{\n", .{ k - 1, k - 1, k, k });
+            } else {
+                try self.print("for (_o{d}) |*_o{d}| {{\n", .{ k - 1, k });
+            }
+        }
+        try self.ind();
+        for (0..n + 1) |_| try self.write("    ");
+        try self.print("const _o = _o{d};\n", .{n - 1});
+        if (src != null) {
+            try self.ind();
+            for (0..n + 1) |_| try self.write("    ");
+            try self.print("const _i = _i{d};\n", .{n - 1});
+        }
+        try self.ind();
+        for (0..n + 1) |_| try self.write("    ");
+        try self.print("{s}\n", .{stmt});
+        var k = n;
+        while (k > 0) : (k -= 1) {
+            try self.ind();
+            for (0..k) |_| try self.write("    ");
+            try self.write("}\n");
         }
     }
 
@@ -2696,7 +2823,7 @@ const Generator = struct {
         try self.ind();
         try self.print("    var out: {s} = .{{}};\n", .{s.name});
         for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
-        if (self.opts.zig_generate_toml_config) {
+        if (self.structHasTomlApplied(s)) {
             try self.ind();
             try self.write("    out._toml_applied = true;\n");
         }
@@ -4143,11 +4270,11 @@ const Generator = struct {
                         defer self.alloc.free(fa);
                         try self.ind();
                         try self.print("        if (self.{s} != null) {{\n", .{m.name});
-                        try self.emitFieldSeqDeinit(fa, m.type_ref, m.dimensions, "            ");
+                        try self.emitFieldSeqDeinit(fa, m.type_ref, m.dimensions, "            ", self.structHasTomlApplied(s));
                         try self.ind();
                         try self.write("        }\n");
                     } else {
-                        try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "        ");
+                        try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "        ", self.structHasTomlApplied(s));
                     }
                     frees = true;
                 },
@@ -5935,7 +6062,7 @@ const Generator = struct {
                 } else if (m.annotations.is_optional) {
                     try self.ind();
                     try self.print("            zidl_bindings.deinitOwned(&self.{s}, alloc);\n", .{m.name});
-                } else try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "            ");
+                } else try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "            ", self.structHasTomlApplied(s));
                 try self.ind();
                 try self.write("        }\n");
             }
@@ -6807,11 +6934,11 @@ const Generator = struct {
                 defer self.alloc.free(fa);
                 try self.ind();
                 try self.print("        if (self.{s} != null) {{\n", .{m.name});
-                try self.emitFieldSeqDeinit(fa, m.type_ref, m.dimensions, "            ");
+                try self.emitFieldSeqDeinit(fa, m.type_ref, m.dimensions, "            ", self.structHasTomlApplied(s));
                 try self.ind();
                 try self.write("        }\n");
             } else {
-                try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "        ");
+                try self.emitFieldSeqDeinit(m.name, m.type_ref, m.dimensions, "        ", self.structHasTomlApplied(s));
             }
         }
         if (self.plRetainsUnknown(s)) {
@@ -6857,9 +6984,9 @@ const Generator = struct {
 
     /// Release an ordinary owned string and empty it for idempotent cleanup.
     /// Literal-default fields use their separate identity guard in struct deinit.
-    fn emitPlainStringFreeStmt(self: *Generator, field_name: []const u8, indent: []const u8) !void {
+    fn emitPlainStringFreeStmt(self: *Generator, field_name: []const u8, indent: []const u8, toml_applied: bool) !void {
         try self.ind();
-        if (self.opts.zig_generate_toml_config) {
+        if (toml_applied) {
             try self.print("{s}if (self._toml_applied and self.{s}.len != 0) alloc.free(self.{s});\n", .{ indent, field_name, field_name });
         } else {
             try self.print("{s}if (self.{s}.len != 0) alloc.free(self.{s});\n", .{ indent, field_name, field_name });
@@ -6870,7 +6997,9 @@ const Generator = struct {
 
     /// Emit the cleanup snippet for a single struct field whose type is or
     /// contains an unbounded sequence, or an unbounded string.
-    fn emitFieldSeqDeinit(self: *Generator, field_name: []const u8, tr: ir.TypeRef, dims: []const u64, indent: []const u8) !void {
+    /// `toml_applied`: the owner has `_toml_applied` (`structHasTomlApplied`),
+    /// which gates freeing a plain string.
+    fn emitFieldSeqDeinit(self: *Generator, field_name: []const u8, tr: ir.TypeRef, dims: []const u64, indent: []const u8, toml_applied: bool) !void {
         if (self.usesGenericOwnership(tr, dims)) {
             try self.ind();
             try self.print("{s}zidl_bindings.deinitOwned(&self.{s}, alloc);\n", .{ indent, field_name });
@@ -6890,7 +7019,7 @@ const Generator = struct {
         };
         switch (tr) {
             .string => |bound| if (bound == null) {
-                try self.emitPlainStringFreeStmt(field_name, indent);
+                try self.emitPlainStringFreeStmt(field_name, indent, toml_applied);
             },
             .sequence => |seq| {
                 // Anonymous extern struct field — inline the _release-guarded cleanup.
@@ -6926,7 +7055,7 @@ const Generator = struct {
                 .typedef => |t| if (typedefTargetsPlainString(t)) {
                     // A type alias for []const u8 has no .deinit() to delegate
                     // to — handle it exactly like a direct string field.
-                    try self.emitPlainStringFreeStmt(field_name, indent);
+                    try self.emitPlainStringFreeStmt(field_name, indent, toml_applied);
                 } else {
                     // Named sequence typedef — has its own generated .deinit().
                     try self.ind();
@@ -6951,7 +7080,7 @@ const Generator = struct {
         try self.write("    pub fn clone(self: @This(), alloc: std.mem.Allocator) !@This() {\n");
         try self.ind();
         try self.write("        var result = self;\n");
-        if (self.opts.zig_generate_toml_config) {
+        if (self.structHasTomlApplied(s)) {
             // `var result = self;` above also shallow-copied `_toml_applied` —
             // but the string-cloning statements below run unconditionally on
             // every non-empty string field regardless of that flag, so
@@ -7386,8 +7515,10 @@ const Generator = struct {
             // failing returns early) — see the `_toml_applied` field's own
             // doc comment in emitStruct for why this specifically has to be
             // the *last* statement, not set unconditionally up front.
-            try self.ind();
-            try self.write("        self._toml_applied = true;\n");
+            if (self.structHasTomlApplied(s)) {
+                try self.ind();
+                try self.write("        self._toml_applied = true;\n");
+            }
         }
         try self.ind();
         try self.write("    }\n");
@@ -9695,6 +9826,29 @@ fn typeRefHasUnboundedString(tr: ir.TypeRef) bool {
 fn structHasUnboundedString(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (typeRefHasUnboundedString(m.type_ref)) return true;
+    }
+    return false;
+}
+
+/// Whether `s`'s Zig layout differs from the C header's apart from
+/// `_toml_applied`: an unbounded string (a slice here, `char *` there) or an
+/// `@optional` member (`?T` here, a `_present` bit there), in it or in a
+/// struct member, transitively.
+fn structCApiLayoutDiffers(s: *const ir.Struct) bool {
+    return structHasUnboundedString(s) or structHasOptionalDeep(s);
+}
+
+fn structHasOptionalDeep(s: *const ir.Struct) bool {
+    for (s.members) |m| {
+        if (m.annotations.is_optional) return true;
+        // An array member's type is its element's.
+        switch (resolveAlias(m.type_ref)) {
+            .named => |td| switch (td) {
+                .struct_ => |inner| if (structHasOptionalDeep(inner)) return true,
+                else => {},
+            },
+            else => {},
+        }
     }
     return false;
 }
@@ -12898,10 +13052,9 @@ test "zig_backend: interface with no bases gets no as_Base slot" {
 // genuinely extern-compatible `{Name}CAbi` mirror type + conversion functions
 // so the exported signature matches what a real C/C++/Java caller builds.
 
-test "zig_backend: C-ABI mirror generated for a toml-applied struct with no strings" {
-    // Any struct this invocation adds `_toml_applied` to needs a mirror even
-    // with nothing else unsafe in it -- the extra bool field alone makes the
-    // internal layout disagree with the public header's.
+test "zig_backend: a toml-config struct without strings gets no flag and no C-ABI mirror" {
+    // `_toml_applied` only tells a struct's owned strings from literals, so a
+    // struct without one keeps the C header's layout.
     var out = try testGenOpts(
         \\struct Cfg { long x; };
     , "t", .{
@@ -12912,11 +13065,98 @@ test "zig_backend: C-ABI mirror generated for a toml-applied struct with no stri
     });
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "pub const CfgCAbi = extern struct {"));
+    try testing.expect(has(s, "pub const Cfg = extern struct {"));
+    try testing.expect(!has(s, "_toml_applied"));
+    try testing.expect(!has(s, "CfgCAbi"));
+    try testing.expect(has(s, "pub fn applyToml("));
+}
+
+test "zig_backend: a toml-config struct with a string gets the flag, and its mirror sets it" {
+    var out = try testGenOpts(
+        \\struct Cfg { long x; string name; };
+    , "t", .{
+        .zig_generate_c_api = true,
+        .zig_generate_toml_config = true,
+        .no_typesupport = true,
+        .no_typeobject_support = true,
+    });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "_toml_applied: bool = false,"));
     try testing.expect(has(s, "pub fn CfgFromCAbi(c: *const CfgCAbi) Cfg {"));
     try testing.expect(has(s, "out._toml_applied = true;"));
-    try testing.expect(has(s, "pub fn CfgToCAbi(v: *const Cfg, out: *CfgCAbi) void {"));
-    try testing.expect(has(s, "pub fn CfgCAbiFree(out: *CfgCAbi) void {"));
+}
+
+test "zig_backend: an @optional member, directly or in a member struct, gets a C-ABI mirror" {
+    // `?T` against the header's `_present` bit: the layouts differ with or
+    // without toml config, and without a string to add the flag.
+    for ([_]bool{ false, true }) |toml| {
+        var out = try testGenOpts(
+            \\struct Limits { @optional unsigned long max; };
+            \\struct Outer { Limits limits; long n; };
+        , "t", .{
+            .zig_generate_c_api = true,
+            .zig_generate_toml_config = toml,
+            .no_typesupport = true,
+            .no_typeobject_support = true,
+        });
+        defer out.deinit(testing.allocator);
+        const s = out.items;
+        try testing.expect(!has(s, "_toml_applied"));
+        try testing.expect(has(s, "pub const LimitsCAbi = extern struct {"));
+        try testing.expect(has(s, "_present: u64 = 0,"));
+        try testing.expect(has(s, "pub const OuterCAbi = extern struct {"));
+        try testing.expect(has(s, "limits: LimitsCAbi"));
+    }
+}
+
+test "zig_backend: an array of a struct with an @optional member gets a mirror converted per element" {
+    var out = try testGenOpts(
+        \\struct Limits { @optional long max; };
+        \\struct Outer { Limits limits[2][3]; };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "limits: [2][3]LimitsCAbi = @splat(@splat(.{})),"));
+    try testing.expect(has(s, "for (&out.limits, &c.limits) |*_o0, *_i0| {"));
+    try testing.expect(has(s, "for (_o0, _i0) |*_o1, *_i1| {"));
+    try testing.expect(has(s, "_o.* = LimitsFromCAbi(_i);"));
+    try testing.expect(has(s, "LimitsToCAbi(_i, _o);"));
+    try testing.expect(has(s, "LimitsCAbiFree(_o);"));
+}
+
+test "zig_backend: an @optional array of non-scalars is a compile error in its mirror" {
+    var out = try testGenOpts(
+        \\struct Cfg { @optional string names[2]; };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "@compileError(\"C-ABI mirror: @optional array of non-scalar elements ('names') not supported\"),"));
+}
+
+test "zig_backend: only the struct owning a string gets the flag, not one holding it" {
+    var out = try testGenOpts(
+        \\struct Inner { string label; };
+        \\struct Outer { Inner inner; long n; };
+    , "t", .{ .zig_generate_toml_config = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    const outer = s[std.mem.indexOf(u8, s, "pub const Outer = ").?..];
+    const inner = s[std.mem.indexOf(u8, s, "pub const Inner = ").?..std.mem.indexOf(u8, s, "pub const Outer = ").?];
+    try testing.expect(has(inner, "_toml_applied: bool = false,"));
+    try testing.expect(!has(outer, "_toml_applied"));
+    // Outer's deinit and clone delegate to Inner's.
+    try testing.expect(has(outer, "self.inner.deinit(alloc);"));
+}
+
+test "zig_backend: a union's string case is freed without a toml flag" {
+    var out = try testGenOpts(
+        \\union U switch (long) { case 1: string text; case 2: long n; };
+        \\struct Holder { U u; };
+    , "t", .{ .zig_generate_toml_config = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(!has(s, "_toml_applied"));
+    try testing.expect(has(s, "if (self._u.text.len != 0) alloc.free(self._u.text);"));
 }
 
 test "zig_backend: C-ABI mirror generated for an unbounded-string struct without toml config" {

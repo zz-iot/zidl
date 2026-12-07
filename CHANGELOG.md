@@ -18,6 +18,21 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Zig `_toml_applied` only on structs that own a string.** `--zig-generate-toml-config`
+  added the flag to every struct, though it only tells a struct's own string copies from
+  its literal defaults. A struct without a direct unbounded `string` member (through
+  typedefs) now has none, so one holding only scalars, enums, arrays and such structs is an
+  `extern struct` matching the C header and needs no C-ABI mirror. A nested struct carries
+  its own flag. **Behavior change:** code naming `{Struct}CAbi` or its converters for such
+  a struct uses the struct itself. A struct with an `@optional` member, directly or in a
+  member struct, now always gets a mirror: its `?T` never matched the header's `_present`
+  bit, which the flag had hidden under toml config and nothing covered without it; an
+  array of such structs counts too. A mirror converts an array of unbounded strings or
+  of mirrored structs element by element, where it used to copy the internal array
+  (slices, or the internal struct), and an `@optional` scalar array honours its
+  `_present` bit; an `@optional` array of non-scalars is a compile error in the mirror.
+  A union's string case no longer names a `_toml_applied` the union never has.
+
 - **Zig `@callback` operations take mirrored struct params.** A struct needing a C-ABI
   mirror (every struct under `--zig-generate-toml-config`, and any with an unbounded
   string) as a callback parameter left the generated Zig unbuildable: the callback struct
