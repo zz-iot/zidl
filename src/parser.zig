@@ -727,17 +727,6 @@ pub const Parser = struct {
                 .tilde => .bitwise_not,
                 else => unreachable,
             };
-            if (op == .negate and self.peek().kind == .integer_literal) {
-                const literal = self.peek();
-                const magnitude = decodeIntMagnitude(literal.source) catch 0;
-                if (magnitude == @as(u64, 1) << 63) {
-                    _ = self.advance();
-                    return .{ .literal = .{
-                        .value = .{ .integer = std.math.minInt(i64) },
-                        .span = ast.Span.merge(op_tok.span, literal.span),
-                    } };
-                }
-            }
             const operand_expr = try self.parsePrimaryExpr();
             const operand_ptr = try self.create(ast.ConstExpr, operand_expr);
             const span = ast.Span.merge(op_tok.span, constExprSpan(operand_ptr.*));
@@ -814,10 +803,8 @@ pub const Parser = struct {
             .integer_literal => {
                 const magnitude = decodeIntMagnitude(tok.source) catch
                     return self.fail(tok.span, "invalid or oversized integer literal '{s}'", .{tok.source});
-                const val = std.math.cast(i64, magnitude) orelse
-                    return self.fail(tok.span, "integer literal '{s}' exceeds the supported signed 64-bit range", .{tok.source});
                 return ast.ConstExpr{ .literal = .{
-                    .value = .{ .integer = val },
+                    .value = .{ .integer = magnitude },
                     .span = tok.span,
                 } };
             },

@@ -26,6 +26,8 @@ pub const DiagnosticKind = enum {
     not_a_const,
     /// A `const` initializer value is incompatible with the declared type (§7.4.3).
     const_type_mismatch,
+    /// An integer initializer falls outside the declared constant type’s range.
+    const_value_out_of_range,
     /// A union discriminant type is not an integer, char, boolean, wchar, octet, or enum (§7.4.8).
     invalid_discriminant_type,
     /// A union repeats a case value or declares more than one default label.

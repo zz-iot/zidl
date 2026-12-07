@@ -20,7 +20,7 @@ const ast = @import("../ast.zig");
 /// A value stored in an annotation parameter.
 /// Mirrors `scope.ConstValue` but lives in the IR arena — owned by `Spec`.
 pub const AnnotationParamValue = union(enum) {
-    integer: i64,
+    integer: i128,
     float: f64,
     fixed_pt: []const u8,
     boolean: bool,
@@ -228,7 +228,7 @@ pub const UnionCase = struct {
 };
 
 pub const UnionLabel = union(enum) {
-    integer: i64,
+    integer: i128,
     boolean: bool,
     /// Enumerator name (simple, unqualified).
     enumerator: []const u8,
@@ -489,7 +489,7 @@ fn typedefResult(type_ref: TypeRef, name: []const u8) ?i64 {
         for (td.raw) |ann| {
             if (!std.mem.eql(u8, ann.name, name) or ann.params.len != 1) continue;
             switch (ann.params[0].value) {
-                .integer => |v| return v,
+                .integer => |v| return std.math.cast(i64, v),
                 else => return null,
             }
         }

@@ -195,7 +195,7 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         write(oversized, """
             union Choice switch(octet) { case 0x8000000000000000: long value; };
         """)
-        fails(generate(oversized, out="fail"), "exceeds the supported signed 64-bit range")
+        fails(generate(oversized, out="fail"), "out of range for discriminant type 'octet'")
 
 
         signed_minimum = write("signed_minimum.idl", """
@@ -226,6 +226,7 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 enum Colour { red, blue };
                 typedef Colour Shade;
                 typedef long Number;
+                typedef octet Byte;
                 const Shade Favourite = red;
             };
         """)
@@ -253,6 +254,7 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             import "values.idl";
             module Aliases {
                 typedef Values::Number Count;
+                typedef Values::Byte LimitType;
                 typedef Values::Shade Tag;
             };
         """)
@@ -260,6 +262,7 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             import "branch/value_aliases.idl";
             module Consumer {
                 const Aliases::Count Limit = 42;
+                const Aliases::LimitType Last = 255;
                 const Aliases::Tag Chosen = Values::Favourite;
                 union Selection switch(Aliases::Tag) { case Chosen: long pick; };
             };
@@ -289,6 +292,63 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             };
         """)
         fails(generate(consumer, out="fail"), "const initializer value is not compatible")
+
+
+        write(consumer, """
+            import "branch/value_aliases.idl";
+            module Consumer { const Aliases::LimitType TooLarge = 255 + 1; };
+        """)
+        fails(generate(consumer, out="fail"), "const initializer 256 is out of range for declared type 'octet'")
+
+
+        write(consumer, """
+            import "branch/value_aliases.idl";
+            module Consumer { const Aliases::LimitType Wrapped = 2 << 63; };
+        """)
+        fails(generate(consumer, out="fail"), "cannot evaluate const initializer (Overflow)")
+
+
+        unsigned = write("wide_values.idl", """
+            module Wide {
+                typedef unsigned long long Counter;
+                const Counter Maximum = 18446744073709551615;
+                const Counter HexMaximum = 0xffffffffffffffff;
+                const Counter OctalMaximum = 01777777777777777777777;
+                const Counter HighBit = 1 << 63;
+                const uint64 Complement = ~0;
+                const Counter Previous = Maximum - 1;
+                const Counter MostSignificant = Maximum >> 63;
+                union Choice switch(Counter) {
+                    case ~0: long highest;
+                    case HighBit: long high;
+                    default: long fallback;
+                };
+            };
+        """)
+        for backend in ("c", "cpp", "java", "python", "rust", "zig"):
+            succeeds(generate(unsigned, backend, f"wide_{backend}"))
+        assert "18446744073709551615ULL" in (root / "wide_c" / "wide_values.h").read_text()
+        assert "18446744073709551615ULL" in (root / "wide_cpp" / "wide_values_cdr.cpp").read_text()
+        assert "0xFFFFFFFFFFFFFFFFL" in (root / "wide_java" / "Wide_values.java").read_text()
+        for backend, extension, compiler, standard in (
+            ("c", "c", cc, "c11"),
+            ("cpp", "cpp", cxx, "c++20"),
+        ):
+            if compiler:
+                subprocess.run(
+                    [compiler, f"-std={standard}", "-Werror", "-pedantic-errors",
+                     "-fsyntax-only", "-I", cdr_include,
+                     root / f"wide_{backend}" / f"wide_values_cdr.{extension}"],
+                    cwd=root, check=True,
+                )
+
+        write(unsigned, """
+            const unsigned long long Maximum = 0xffffffffffffffff;
+            const unsigned long long Overflow = Maximum + 1;
+        """)
+        fails(generate(unsigned, out="fail"), "cannot evaluate const initializer (Overflow)")
+        write(unsigned, "const long long TooLarge = 0x8000000000000000;")
+        fails(generate(unsigned, out="fail"), "out of range for declared type 'long_long'")
 
 
 if __name__ == "__main__":

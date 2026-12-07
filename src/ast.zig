@@ -159,7 +159,7 @@ pub const BinaryOp = enum {
 /// Fixed-point literals are kept as source strings because their
 /// precision rules are complex and should be handled in semantic analysis.
 pub const LiteralValue = union(enum) {
-    integer: i64,
+    integer: i128,
     floating_pt: f64,
     /// Source text of the literal including the 'd'/'D' suffix, e.g. "3.14d".
     /// Semantic analysis is responsible for parsing the exact value.

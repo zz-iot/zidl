@@ -638,8 +638,8 @@ const Builder = struct {
                     while (discriminator == .named and discriminator.named == .typedef) {
                         discriminator = discriminator.named.typedef.type_ref;
                     }
-                    const is_boolean = discriminator == .base and discriminator.base == .boolean;
-                    p.cases = try self.buildUnionCases(udef.cases, module_qpath, scope, is_boolean);
+                    const base = if (discriminator == .base) discriminator.base else null;
+                    p.cases = try self.buildUnionCases(udef.cases, module_qpath, scope, base);
                     p.annotations = try self.interpretTypeAnnotations(annotations);
                     try out.append(self.alloc, entry);
                 },
@@ -1106,13 +1106,13 @@ const Builder = struct {
         cases: []const ast.UnionCase,
         module_qpath: []const u8,
         scope: *const Scope,
-        is_boolean: bool,
+        base: ?ast.BaseTypeSpec,
     ) anyerror![]const ir.UnionCase {
         var list: std.ArrayListUnmanaged(ir.UnionCase) = .empty;
         for (cases) |*uc| {
             var labels: std.ArrayListUnmanaged(ir.UnionLabel) = .empty;
             for (uc.labels) |*lbl| {
-                try labels.append(self.alloc, try self.buildUnionLabel(lbl, scope, is_boolean));
+                try labels.append(self.alloc, try self.buildUnionLabel(lbl, scope, base));
             }
             const raw_case_ref = try self.resolveTypeRef(&uc.type_spec, module_qpath, scope);
             try list.append(self.alloc, .{
@@ -1131,7 +1131,7 @@ const Builder = struct {
         self: *Builder,
         lbl: *const ast.CaseLabel,
         scope: *const Scope,
-        is_boolean: bool,
+        base: ?ast.BaseTypeSpec,
     ) anyerror!ir.UnionLabel {
         switch (lbl.*) {
             .default => return .{ .default = {} },
@@ -1152,9 +1152,9 @@ const Builder = struct {
                     return .{ .enumerator = try self.alloc.dupe(u8, name) };
                 }
                 var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
-                const cv = try const_eval.evaluate(expr, scope, self.alloc, &tmp);
+                const cv = try const_eval.evaluateForType(expr, scope, self.alloc, &tmp, base);
                 return switch (cv) {
-                    .integer => |v| if (is_boolean) .{ .boolean = v != 0 } else .{ .integer = v },
+                    .integer => |v| if (base == .boolean) .{ .boolean = v != 0 } else .{ .integer = v },
                     .character => |v| .{ .integer = v },
                     .wide_character => |v| .{ .integer = v },
                     .boolean => |v| .{ .boolean = v },
@@ -1618,7 +1618,7 @@ const Builder = struct {
         var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
         const cv = try const_eval.evaluate(expr, scope, self.alloc, &tmp);
         return switch (cv) {
-            .integer => |v| if (v >= 0) @intCast(v) else error.NegativeSize,
+            .integer => |v| if (v < 0) error.NegativeSize else std.math.cast(u64, v) orelse error.SizeOverflow,
             else => error.NotAnInteger,
         };
     }
@@ -1779,7 +1779,7 @@ fn extractU64Param(params: *const ast.AnnotationApplParams) ?u64 {
     switch (expr.*) {
         .literal => |*lit| switch (lit.value) {
             .integer => |v| {
-                if (v > 0) return @intCast(v);
+                if (v > 0) return std.math.cast(u64, v);
             },
             else => {},
         },

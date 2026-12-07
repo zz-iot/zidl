@@ -412,6 +412,7 @@ pub const Analyzer = struct {
         const lower = try self.toLower(c.name);
         const already_declared = parent.symbols.contains(lower);
         var initializer_enum: ?*const ast.EnumDcl = null;
+        const base = if (decl_type) |ty| if (ty == .base) ty.base else null else null;
         const value: ?ConstValue = blk: {
             if (c.value == .scoped_name) {
                 const sym = (try self.resolveScopedName(&c.value.scoped_name)) orelse break :blk null;
@@ -420,7 +421,7 @@ pub const Analyzer = struct {
                     break :blk .{ .enumerator = sym.name };
                 }
             } else try self.resolveConstExpr(&c.value);
-            break :blk const_eval.evaluate(&c.value, parent, self.arena.allocator(), &self.diagnostics) catch |err| {
+            break :blk const_eval.evaluateForType(&c.value, parent, self.arena.allocator(), &self.diagnostics, base) catch |err| {
                 if (err == error.OutOfMemory) return err;
                 if (err != error.Undeclared) {
                     try self.addDiag(.const_eval_error, c.span, "cannot evaluate const initializer ({s})", .{@errorName(err)});
@@ -433,6 +434,12 @@ pub const Analyzer = struct {
         if (decl_type) |ty| {
             if (ty == .invalid or (value != null and !constValueFitsType(value.?, ty, initializer_enum))) {
                 try self.addDiag(.const_type_mismatch, c.span, "const initializer value is not compatible with declared type (§7.4.3)", .{});
+                return;
+            }
+            if (ty == .base and value != null and value.? == .integer and
+                !integerValueFitsBase(value.?.integer, ty.base))
+            {
+                try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer {d} is out of range for declared type '{s}'", .{ value.?.integer, @tagName(ty.base) });
                 return;
             }
         }
@@ -539,7 +546,7 @@ pub const Analyzer = struct {
                         if ((try labels.getOrPut(alloc, key)).found_existing) {
                             const span = switch (label) {
                                 .default => case.span,
-                                .value => |expr| unionLabelSpan(expr),
+                                .value => |expr| constExprSpan(expr),
                             };
                             try self.addDiag(.duplicate_union_label, span, "{s}", .{switch (label) {
                                 .default => "union has more than one default label",
@@ -569,7 +576,7 @@ pub const Analyzer = struct {
 
     const UnionLabelKey = struct {
         kind: enum { default, integer, boolean, character, wide_character, enumerator },
-        value: u64,
+        value: i128,
     };
 
     fn unionLabelKey(self: *Analyzer, expr: *const ast.ConstExpr, discriminant: ?Discriminant) !?UnionLabelKey {
@@ -595,28 +602,29 @@ pub const Analyzer = struct {
         } else {
             try self.resolveConstExpr(expr);
         }
-        const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+        const expr_base = if (discriminant) |target| if (target == .base) target.base else null else null;
+        const value = const_eval.evaluateForType(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics, expr_base) catch |err| {
             if (err == error.OutOfMemory) return err;
             if (err != error.Undeclared) {
-                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "cannot evaluate union case label ({s})", .{@errorName(err)});
+                try self.addDiag(.invalid_union_label, constExprSpan(expr), "cannot evaluate union case label ({s})", .{@errorName(err)});
             }
             return null;
         };
         const base: ?ast.BaseTypeSpec = if (discriminant) |target| switch (target) {
             .base => |bt| bt,
             .enumeration => {
-                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label must be an enumerator of the discriminant enum", .{});
+                try self.addDiag(.invalid_union_label, constExprSpan(expr), "union case label must be an enumerator of the discriminant enum", .{});
                 return null;
             },
             .invalid => null,
         } else null;
         if (base) |bt| {
             if (!constValueFitsBase(value, bt)) {
-                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label is incompatible with discriminant type '{s}'", .{@tagName(bt)});
+                try self.addDiag(.invalid_union_label, constExprSpan(expr), "union case label is incompatible with discriminant type '{s}'", .{@tagName(bt)});
                 return null;
             }
-            if (value == .integer and !unionIntegerFits(value.integer, bt)) {
-                try self.addDiag(.invalid_union_label, unionLabelSpan(expr), "union case label {d} is out of range for discriminant type '{s}'", .{ value.integer, @tagName(bt) });
+            if (value == .integer and !integerValueFitsBase(value.integer, bt)) {
+                try self.addDiag(.invalid_union_label, constExprSpan(expr), "union case label {d} is out of range for discriminant type '{s}'", .{ value.integer, @tagName(bt) });
                 return null;
             }
         }
@@ -630,7 +638,7 @@ pub const Analyzer = struct {
                     .wchar => .wide_character,
                     else => .integer,
                 },
-                .value = @bitCast(v),
+                .value = v,
             },
             .boolean => |v| .{ .kind = .boolean, .value = @intFromBool(v) },
             .character => |v| .{ .kind = .character, .value = v },
@@ -1337,24 +1345,25 @@ fn unionDiscriminantSize(discriminant: Discriminant) ?u128 {
     };
 }
 
-fn unionLabelSpan(expr: *const ast.ConstExpr) ast.Span {
+fn constExprSpan(expr: *const ast.ConstExpr) ast.Span {
     return switch (expr.*) {
         inline else => |node| node.span,
     };
 }
 
-fn unionIntegerFits(value: i64, discriminant: ast.BaseTypeSpec) bool {
-    return switch (discriminant) {
+fn integerValueFitsBase(value: i128, base: ast.BaseTypeSpec) bool {
+    return switch (base) {
         .int8 => std.math.cast(i8, value) != null,
         .int16, .short => std.math.cast(i16, value) != null,
         .int32, .long => std.math.cast(i32, value) != null,
-        .int64, .long_long => true,
+        .int64, .long_long => std.math.cast(i64, value) != null,
         .uint8, .octet, .char => std.math.cast(u8, value) != null,
         .uint16, .unsigned_short => std.math.cast(u16, value) != null,
         .uint32, .unsigned_long, .wchar => std.math.cast(u32, value) != null,
-        .uint64, .unsigned_long_long => value >= 0,
+        .uint64, .unsigned_long_long => std.math.cast(u64, value) != null,
         .boolean => value == 0 or value == 1,
-        else => unreachable,
+        // Integer initializers of floating-point types are allowed.
+        else => true,
     };
 }
 
@@ -2060,4 +2069,34 @@ test "analyzer: constant typedefs retain their declaring type and enum identity"
     defer a.deinit();
     try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_type_mismatch, d.kind);
+}
+
+test "analyzer: integer constant initializers fit the resolved base type" {
+    var a = try parseAndAnalyze(
+        \\typedef octet Byte;
+        \\typedef Byte Tag;
+        \\const Tag Last = 255;
+        \\const Tag TooLarge = Last + 1;
+        \\const Tag BelowZero = -1;
+        \\const int8 Low = -128;
+        \\const int8 High = 127;
+        \\const int8 BelowLow = Low - 1;
+        \\const int8 AboveHigh = High + 1;
+        \\const unsigned short Limit = 65535;
+        \\const unsigned short AboveLimit = 65536;
+        \\const uint32 WideLimit = 4294967295;
+        \\const uint32 AboveWideLimit = WideLimit + 1;
+        \\const unsigned long long Negative = -1;
+        \\const long long Minimum = -9223372036854775808;
+        \\const double IntegralDouble = 42;
+        \\const boolean On = TRUE & TRUE;
+        \\const boolean BadFlag = 2;
+        \\const char Letter = 'a' + 1;
+        \\const char BadLetter = 256;
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 9), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_value_out_of_range, d.kind);
 }

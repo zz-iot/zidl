@@ -39,11 +39,33 @@ pub fn evaluate(
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
 ) EvalError!ConstValue {
+    return evaluateForType(expr, lookup_scope, alloc, diags, null);
+}
+
+/// Evaluate an initializer or label with its resolved primitive type.
+pub fn evaluateForType(
+    expr: *const ast.ConstExpr,
+    lookup_scope: *const Scope,
+    alloc: std.mem.Allocator,
+    diags: *std.ArrayListUnmanaged(Diagnostic),
+    base: ?ast.BaseTypeSpec,
+) EvalError!ConstValue {
+    const unsigned_64 = base == .unsigned_long_long or base == .uint64;
+    return evaluateExpr(expr, lookup_scope, alloc, diags, unsigned_64);
+}
+
+fn evaluateExpr(
+    expr: *const ast.ConstExpr,
+    lookup_scope: *const Scope,
+    alloc: std.mem.Allocator,
+    diags: *std.ArrayListUnmanaged(Diagnostic),
+    unsigned_64: bool,
+) EvalError!ConstValue {
     switch (expr.*) {
         .literal => |lit| return evalLiteral(&lit),
         .scoped_name => |sn| return evalScopedName(&sn, lookup_scope, diags),
-        .unary => |u| return evalUnary(u.op, u.operand, lookup_scope, alloc, diags),
-        .binary => |b| return evalBinary(b.op, b.left, b.right, lookup_scope, alloc, diags),
+        .unary => |u| return evalUnary(u.op, u.operand, lookup_scope, alloc, diags, unsigned_64),
+        .binary => |b| return evalBinary(b.op, b.left, b.right, lookup_scope, alloc, diags, unsigned_64),
     }
 }
 
@@ -119,17 +141,21 @@ fn evalUnary(
     lookup_scope: *const Scope,
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
+    unsigned_64: bool,
 ) EvalError!ConstValue {
-    const val = try evaluate(operand, lookup_scope, alloc, diags);
+    const val = try evaluateExpr(operand, lookup_scope, alloc, diags, unsigned_64);
     return switch (op) {
         .positive => val,
         .negate => switch (val) {
-            .integer => |v| .{ .integer = std.math.negate(v) catch return EvalError.Overflow },
+            .integer => |v| checkedInteger(-v),
             .float => |v| .{ .float = -v },
             else => EvalError.Overflow,
         },
         .bitwise_not => switch (val) {
-            .integer => |v| .{ .integer = ~v },
+            .integer => |v| if ((unsigned_64 and v >= 0) or v > std.math.maxInt(i64))
+                .{ .integer = ~@as(u64, @intCast(v)) }
+            else
+                checkedInteger(~v),
             else => EvalError.Overflow,
         },
     };
@@ -146,9 +172,10 @@ fn evalBinary(
     lookup_scope: *const Scope,
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
+    unsigned_64: bool,
 ) EvalError!ConstValue {
-    const lv = try evaluate(left, lookup_scope, alloc, diags);
-    const rv = try evaluate(right, lookup_scope, alloc, diags);
+    const lv = try evaluateExpr(left, lookup_scope, alloc, diags, unsigned_64);
+    const rv = try evaluateExpr(right, lookup_scope, alloc, diags, unsigned_64);
 
     switch (op) {
         .add, .sub, .mul, .div => return evalArithmetic(op, lv, rv),
@@ -156,15 +183,16 @@ fn evalBinary(
             const r = intVal(rv) catch return EvalError.Overflow;
             if (r == 0) return EvalError.DivByZero;
             const l = intVal(lv) catch return EvalError.Overflow;
-            return .{ .integer = if (r == -1) 0 else @rem(l, r) };
+            return checkedInteger(@rem(l, r));
         },
-        .bitwise_or => return .{ .integer = (intVal(lv) catch return EvalError.Overflow) | (intVal(rv) catch return EvalError.Overflow) },
-        .bitwise_xor => return .{ .integer = (intVal(lv) catch return EvalError.Overflow) ^ (intVal(rv) catch return EvalError.Overflow) },
-        .bitwise_and => return .{ .integer = (intVal(lv) catch return EvalError.Overflow) & (intVal(rv) catch return EvalError.Overflow) },
+        .bitwise_or => return checkedInteger((intVal(lv) catch return EvalError.Overflow) | (intVal(rv) catch return EvalError.Overflow)),
+        .bitwise_xor => return checkedInteger((intVal(lv) catch return EvalError.Overflow) ^ (intVal(rv) catch return EvalError.Overflow)),
+        .bitwise_and => return checkedInteger((intVal(lv) catch return EvalError.Overflow) & (intVal(rv) catch return EvalError.Overflow)),
         .shift_left => {
             const amount = intVal(rv) catch return EvalError.Overflow;
             if (amount < 0 or amount >= 64) return EvalError.BadShift;
-            return .{ .integer = (intVal(lv) catch return EvalError.Overflow) << @intCast(amount) };
+            const value = intVal(lv) catch return EvalError.Overflow;
+            return checkedInteger(value << @intCast(amount));
         },
         .shift_right => {
             const amount = intVal(rv) catch return EvalError.Overflow;
@@ -178,7 +206,13 @@ fn evalBinary(
 // Helpers
 // ============================================================================
 
-fn intVal(v: ConstValue) error{NotInt}!i64 {
+// Keep the signed and unsigned IDL 64-bit domains in one intermediate.
+fn checkedInteger(value: i128) EvalError!ConstValue {
+    if (value < std.math.minInt(i64) or value > std.math.maxInt(u64)) return error.Overflow;
+    return .{ .integer = value };
+}
+
+fn intVal(v: ConstValue) error{NotInt}!i128 {
     return switch (v) {
         .integer => |i| i,
         .boolean => |b| @intFromBool(b),
@@ -205,13 +239,13 @@ fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue) EvalError!Co
     const l = intVal(lv) catch return error.Overflow;
     const r = intVal(rv) catch return error.Overflow;
     if (op == .div and r == 0) return error.DivByZero;
-    return .{ .integer = switch (op) {
-        .add => std.math.add(i64, l, r),
-        .sub => std.math.sub(i64, l, r),
-        .mul => std.math.mul(i64, l, r),
-        .div => std.math.divTrunc(i64, l, r),
+    return checkedInteger(switch (op) {
+        .add => l + r,
+        .sub => l - r,
+        .mul => std.math.mul(i128, l, r) catch return error.Overflow,
+        .div => @divTrunc(l, r),
         else => unreachable,
-    } catch return error.Overflow };
+    });
 }
 
 fn floatVal(v: ConstValue) error{Overflow}!f64 {
@@ -352,4 +386,21 @@ test "constant arithmetic selects the operand domain before evaluating" {
     try testing.expectEqual(@as(f64, 4), (try evalArithmetic(.div, two, half)).float);
     try testing.expectError(error.Overflow, evalArithmetic(.mul, .{ .float = 1e308 }, .{ .float = 1e308 }));
     try testing.expectError(error.DivByZero, evalArithmetic(.div, half, .{ .integer = 0 }));
+}
+
+test "const_eval: left shifts reject overflow and invalid counts" {
+    const span = ast.Span.at(.{ .offset = 0, .line = 1, .column = 1 });
+    var left: ast.ConstExpr = .{ .literal = .{ .value = .{ .integer = 2 }, .span = span } };
+    var right: ast.ConstExpr = .{ .literal = .{ .value = .{ .integer = 61 }, .span = span } };
+    const expr: ast.ConstExpr = .{ .binary = .{ .op = .shift_left, .left = &left, .right = &right, .span = span } };
+
+    try testing.expectEqual(@as(i64, 1) << 62, (try testEval(&expr)).integer);
+    right.literal.value.integer = 62;
+    try testing.expectEqual(@as(i128, 1) << 63, (try testEval(&expr)).integer);
+    right.literal.value.integer = 63;
+    try testing.expectError(error.Overflow, testEval(&expr));
+    right.literal.value.integer = 64;
+    try testing.expectError(error.BadShift, testEval(&expr));
+    right.literal.value.integer = -1;
+    try testing.expectError(error.BadShift, testEval(&expr));
 }
