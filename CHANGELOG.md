@@ -18,6 +18,20 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Zig `@callback` operations take mirrored struct params.** A struct needing a C-ABI
+  mirror (every struct under `--zig-generate-toml-config`, and any with an unbounded
+  string) as a callback parameter left the generated Zig unbuildable: the callback struct
+  named `{Struct}CAbi`, which only `--zig-generate-c-api` emitted, and the `Handlers`
+  thunk passed the mirror where the handler takes the struct. The mirror and its
+  converters are now emitted for every struct a callback takes, directly or as a member,
+  with or without `--zig-generate-c-api`, and the thunk converts the mirror for the
+  handler and frees the copy after it returns. An `out` or `inout` struct param reaches
+  the handler as a pointer and is written back to the caller's mirror. The callback
+  struct's layout is the C header's in every build.
+- **Zig C-ABI mirror converters of a struct typedef are named by the struct.** A param,
+  return or member typed as a typedef of a mirrored struct called `{Alias}FromCAbi`,
+  which was never emitted; it now calls the struct's converters.
+
 - **Zig PL_CDR decoders match the whole parameter ID, must-understand bit included.**
   `deserializeFromPlCdr` dispatched on `pid & 0x3FFF`, so a standard PID with bit `0x4000`
   set could not be declared (`@id` above `0x3FFF` was rejected) and on the wire aliased

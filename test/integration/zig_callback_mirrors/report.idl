@@ -1,0 +1,32 @@
+// A @callback operation taking a struct that needs a C-ABI mirror: every
+// struct does with --zig-generate-toml-config, and one with an unbounded
+// string always does.
+module cbm {
+    enum Phase { IDLE, BUSY };
+
+    struct Inner {
+        string label;
+        long n;
+    };
+
+    struct Report {
+        unsigned long long revision;
+        Phase state;
+        octet epoch[4];
+        Inner detail;
+        string note;
+    };
+
+    struct Unused {
+        string text;
+    };
+
+    typedef Report ReportAlias;
+
+    @callback interface ReportListener {
+        void on_report(in Report value, in long count);
+        void on_alias(in ReportAlias value);
+        void on_fill(out Report value);
+        void on_update(inout Report value);
+    };
+};

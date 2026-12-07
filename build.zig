@@ -1746,6 +1746,25 @@ pub fn build(b: *std.Build) void {
     }
 
     {
+        const step = b.step("test-zig-callback-mirrors", "Check a generated Zig @callback takes a mirrored struct param and its handler gets the struct");
+        test_step.dependOn(step);
+        const idl = b.path("test/integration/zig_callback_mirrors/report.idl");
+        const gen_plain = gens.run();
+        gen_plain.addArgs(&.{ "-b", "zig", "--zig-generate-toml-config", "-o" });
+        const plain_out = gen_plain.addOutputDirectoryArg("zig-callback-mirrors-plain");
+        gen_plain.addFileArg(idl);
+        const gen_c_api = gens.run();
+        gen_c_api.addArgs(&.{ "-b", "zig", "--zig-generate-toml-config", "--zig-generate-c-api", "-o" });
+        const c_api_out = gen_c_api.addOutputDirectoryArg("zig-callback-mirrors-c-api");
+        gen_c_api.addFileArg(idl);
+        const imports: []const std.Build.Module.Import = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } };
+        const plain = b.createModule(.{ .root_source_file = plain_out.path(b, "report.zig"), .target = target, .imports = imports });
+        const c_api = b.createModule(.{ .root_source_file = c_api_out.path(b, "report.zig"), .target = target, .link_libc = true, .imports = imports });
+        const tests = b.addTest(.{ .name = "zig-callback-mirrors", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_callback_mirrors/test.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "plain", .module = plain }, .{ .name = "c_api", .module = c_api } } }) });
+        step.dependOn(&b.addRunArtifact(tests).step);
+    }
+
+    {
         const step = b.step("test-zig-wide-strings", "Check generated Zig structs own, clone and free wide strings");
         test_step.dependOn(step);
         const gen = gens.run();
