@@ -1822,6 +1822,12 @@ fn extractAnnotationParamValue(
             .string => |v| .{ .string = try alloc.dupe(u8, v) },
             .wide_string => |v| .{ .wide_string = try alloc.dupe(u32, v) },
         },
+        .unary => |unary| blk: {
+            if (unary.op != .negate or unary.operand.* != .literal) break :blk null;
+            const literal = unary.operand.literal.value;
+            if (literal != .integer or literal.integer > -@as(i128, std.math.minInt(i64))) break :blk null;
+            break :blk .{ .integer = -literal.integer };
+        },
         .scoped_name => |sn| .{ .scoped_name = try alloc.dupe(u8, simpleName(sn.parts)) },
         else => null,
     };

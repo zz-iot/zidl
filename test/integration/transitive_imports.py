@@ -318,6 +318,11 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 const uint64 Complement = ~0;
                 const Counter Previous = Maximum - 1;
                 const Counter MostSignificant = Maximum >> 63;
+                const double Rounded = Maximum;
+                const float RoundedSingle = Maximum;
+                struct Defaults {
+                    @default(-9223372036854775808) long long minimum;
+                };
                 union Choice switch(Counter) {
                     case ~0: long highest;
                     case HighBit: long high;
@@ -329,7 +334,11 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             succeeds(generate(unsigned, backend, f"wide_{backend}"))
         assert "18446744073709551615ULL" in (root / "wide_c" / "wide_values.h").read_text()
         assert "18446744073709551615ULL" in (root / "wide_cpp" / "wide_values_cdr.cpp").read_text()
-        assert "0xFFFFFFFFFFFFFFFFL" in (root / "wide_java" / "Wide_values.java").read_text()
+        java = (root / "wide_java" / "Wide_values.java").read_text()
+        assert "0xFFFFFFFFFFFFFFFFL" in java
+        assert "18446744073709551615.0;" in java
+        assert "18446744073709551615.0f;" in java
+        assert "-9223372036854775808L" in java
         for backend, extension, compiler, standard in (
             ("c", "c", cc, "c11"),
             ("cpp", "cpp", cxx, "c++20"),

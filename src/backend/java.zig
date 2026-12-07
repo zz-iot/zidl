@@ -1776,6 +1776,7 @@ const Generator = struct {
             .base => |b| b == .float,
             else => false,
         };
+        const is_double = type_ref == .base and (type_ref.base == .double or type_ref.base == .long_double);
 
         switch (val) {
             .enumerator => |name| {
@@ -1784,7 +1785,9 @@ const Generator = struct {
                 try self.print("{s}.{s}", .{ enum_type, name });
             },
             .integer => |v| {
-                if (is_long and v > std.math.maxInt(i64)) {
+                if (is_float or is_double) {
+                    try self.print("{d}.0{s}", .{ v, if (is_float) "f" else "" });
+                } else if (is_long and v > std.math.maxInt(i64)) {
                     try self.print("0x{X}L", .{@as(u64, @intCast(v))});
                 } else if (is_long) {
                     try self.print("{d}L", .{v});
