@@ -1,6 +1,6 @@
-// A @callback operation taking a struct that needs a C-ABI mirror: every
-// struct does with --zig-generate-toml-config, and one with an unbounded
-// string always does.
+// A @callback operation taking a struct that needs a C-ABI mirror: one with
+// an unbounded string or an @optional member, directly, in a member struct,
+// or in an array's elements.
 module cbm {
     enum Phase { IDLE, BUSY };
 
@@ -23,10 +23,26 @@ module cbm {
 
     typedef Report ReportAlias;
 
+    struct Bound {
+        @optional unsigned long max;
+    };
+
+    struct Grid {
+        Bound bounds[2];
+        Inner cells[2][2];
+        string tags[3];
+        @optional long levels[2];
+    };
+
     @callback interface ReportListener {
         void on_report(in Report value, in long count);
         void on_alias(in ReportAlias value);
         void on_fill(out Report value);
         void on_update(inout Report value);
+    };
+
+    @callback interface GridListener {
+        void on_grid(in Grid value);
+        void on_make_grid(out Grid value);
     };
 };

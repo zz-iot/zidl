@@ -378,9 +378,8 @@ const Generator = struct {
             else => return,
         };
         if ((try self.callback_structs.getOrPut(self.alloc, s)).found_existing) return;
-        for (s.members) |m| {
-            if (m.dimensions.len == 0) try self.collectCallbackStruct(m.type_ref);
-        }
+        // An array member's type is its element's.
+        for (s.members) |m| try self.collectCallbackStruct(m.type_ref);
     }
 
     fn itemsNeedLifecycleRuntime(self: *Generator, items: []const ir.ModuleItem) bool {
@@ -2525,9 +2524,32 @@ const Generator = struct {
     /// value gated by `_present` instead of a Zig optional).
     fn emitCApiMirrorField(self: *Generator, m: ir.StructMember) !void {
         if (m.dimensions.len > 0) {
-            // Arrays (including bounded string/wstring arrays) are already
-            // extern-compatible in the internal type -- reuse it verbatim.
-            return self.emitField(m.name, m.type_ref, m.dimensions, false, m.annotations.default_value);
+            if (!try self.cApiArrayElemDiffers(m.type_ref)) {
+                // Elements already extern-compatible in the internal type
+                // (including bounded strings): reuse it verbatim, an
+                // `@optional` one as its bare value under `_present`.
+                return self.emitField(m.name, m.type_ref, m.dimensions, false, m.annotations.default_value);
+            }
+            try self.ind();
+            if (m.annotations.is_optional) {
+                try self.print(
+                    "    @compileError(\"C-ABI mirror: @optional array of non-scalar elements ('{s}') not supported\"),\n",
+                    .{m.name},
+                );
+                return;
+            }
+            // Each element in its C layout: a C string, or its mirror.
+            const elem = try self.cApiMirrorFieldType(m.type_ref);
+            defer self.alloc.free(elem);
+            const elem_default: []const u8 = if (isUnboundedString(m.type_ref)) "null" else ".{}";
+            try self.print("    {s}: ", .{m.name});
+            for (m.dimensions) |d| try self.print("[{d}]", .{d});
+            try self.print("{s} = ", .{elem});
+            for (m.dimensions) |_| try self.write("@splat(");
+            try self.write(elem_default);
+            for (m.dimensions) |_| try self.write(")");
+            try self.write(",\n");
+            return;
         }
         if (m.annotations.is_optional) {
             switch (m.type_ref) {
@@ -2570,8 +2592,27 @@ const Generator = struct {
     /// into the internal-typed `out.{m.name}`.
     fn emitCApiMirrorFromCAbiField(self: *Generator, s: *const ir.Struct, m: ir.StructMember, idx: usize) !void {
         if (m.dimensions.len > 0) {
+            if (try self.cApiArrayElemDiffers(m.type_ref)) {
+                // An optional one is a compile error in the mirror type.
+                if (m.annotations.is_optional) return;
+                if (isUnboundedString(m.type_ref)) {
+                    return self.emitCApiMirrorArrayLoop(m, "out", "c", "_o.* = if (_i.*) |_p| (zidlCAbiFreeAllocator().dupe(u8, std.mem.span(_p)) catch \"\") else \"\";");
+                }
+                const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+                defer self.alloc.free(mirror_name);
+                const stmt = try std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi(_i);", .{cApiMirrorConvName(mirror_name)});
+                defer self.alloc.free(stmt);
+                return self.emitCApiMirrorArrayLoop(m, "out", "c", stmt);
+            }
             try self.ind();
-            try self.print("    out.{s} = c.{s};\n", .{ m.name, m.name });
+            if (m.annotations.is_optional) {
+                try self.print(
+                    "    if (c._present & (@as(u64, 1) << {d}) != 0) out.{s} = c.{s};\n",
+                    .{ cApiMirrorOptBitIdx(s, idx), m.name, m.name },
+                );
+            } else {
+                try self.print("    out.{s} = c.{s};\n", .{ m.name, m.name });
+            }
             return;
         }
         if (m.annotations.is_optional) {
@@ -2620,9 +2661,23 @@ const Generator = struct {
     /// mirror field `out.{m.name}`.
     fn emitCApiMirrorToCAbiField(self: *Generator, s: *const ir.Struct, m: ir.StructMember, idx: usize) !void {
         if (m.dimensions.len > 0) {
-            try self.ind();
-            try self.print("    out.{s} = v.{s};\n", .{ m.name, m.name });
-            return;
+            if (try self.cApiArrayElemDiffers(m.type_ref)) {
+                if (m.annotations.is_optional) return;
+                if (isUnboundedString(m.type_ref)) {
+                    return self.emitCApiMirrorArrayLoop(m, "out", "v", "_o.* = zidlCAbiDupeCStr(_i.*);");
+                }
+                const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+                defer self.alloc.free(mirror_name);
+                const stmt = try std.fmt.allocPrint(self.alloc, "{s}ToCAbi(_i, _o);", .{cApiMirrorConvName(mirror_name)});
+                defer self.alloc.free(stmt);
+                return self.emitCApiMirrorArrayLoop(m, "out", "v", stmt);
+            }
+            if (!m.annotations.is_optional) {
+                try self.ind();
+                try self.print("    out.{s} = v.{s};\n", .{ m.name, m.name });
+                return;
+            }
+            // An optional array of scalars: as an optional scalar, below.
         }
         if (m.annotations.is_optional) {
             try self.ind();
@@ -2663,7 +2718,18 @@ const Generator = struct {
     /// field `m` currently owns before it's overwritten (or the mirror
     /// itself is done with).
     fn emitCApiMirrorFreeField(self: *Generator, m: ir.StructMember) !void {
-        if (m.dimensions.len > 0 or m.annotations.is_optional) return;
+        if (m.annotations.is_optional) return;
+        if (m.dimensions.len > 0) {
+            if (!try self.cApiArrayElemDiffers(m.type_ref)) return;
+            if (isUnboundedString(m.type_ref)) {
+                return self.emitCApiMirrorArrayLoop(m, "out", null, "zidlCAbiFreeCStr(_o.*);");
+            }
+            const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
+            defer self.alloc.free(mirror_name);
+            const stmt = try std.fmt.allocPrint(self.alloc, "{s}CAbiFree(_o);", .{cApiMirrorConvName(mirror_name)});
+            defer self.alloc.free(stmt);
+            return self.emitCApiMirrorArrayLoop(m, "out", null, stmt);
+        }
         switch (m.type_ref) {
             .string => |bound| if (bound == null) {
                 try self.ind();
@@ -2681,6 +2747,52 @@ const Generator = struct {
         if (typeRefNeedsSeqDeinit(m.type_ref)) {
             try self.ind();
             try self.print("    out.{s}.deinit(zidlCAbiFreeAllocator());\n", .{m.name});
+        }
+    }
+
+    /// Whether an array member's elements, of type `tr`, have a different
+    /// C layout: an unbounded string (`char *` there) or a struct with a
+    /// mirror. Such an array is mirrored element by element.
+    fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
+        return isUnboundedString(tr) or try self.cApiMirrorWanted(tr);
+    }
+
+    /// Runs `stmt` for each element of array member `m`, across all its
+    /// dimensions, with `_o` pointing at `dst`'s element and `_i` at
+    /// `src`'s (no `_i` when `src` is null).
+    fn emitCApiMirrorArrayLoop(self: *Generator, m: ir.StructMember, dst: []const u8, src: ?[]const u8, stmt: []const u8) !void {
+        const n = m.dimensions.len;
+        for (0..n) |k| {
+            try self.ind();
+            for (0..k + 1) |_| try self.write("    ");
+            if (k == 0) {
+                if (src) |sv| {
+                    try self.print("for (&{s}.{s}, &{s}.{s}) |*_o0, *_i0| {{\n", .{ dst, m.name, sv, m.name });
+                } else {
+                    try self.print("for (&{s}.{s}) |*_o0| {{\n", .{ dst, m.name });
+                }
+            } else if (src != null) {
+                try self.print("for (_o{d}, _i{d}) |*_o{d}, *_i{d}| {{\n", .{ k - 1, k - 1, k, k });
+            } else {
+                try self.print("for (_o{d}) |*_o{d}| {{\n", .{ k - 1, k });
+            }
+        }
+        try self.ind();
+        for (0..n + 1) |_| try self.write("    ");
+        try self.print("const _o = _o{d};\n", .{n - 1});
+        if (src != null) {
+            try self.ind();
+            for (0..n + 1) |_| try self.write("    ");
+            try self.print("const _i = _i{d};\n", .{n - 1});
+        }
+        try self.ind();
+        for (0..n + 1) |_| try self.write("    ");
+        try self.print("{s}\n", .{stmt});
+        var k = n;
+        while (k > 0) : (k -= 1) {
+            try self.ind();
+            for (0..k) |_| try self.write("    ");
+            try self.write("}\n");
         }
     }
 
@@ -9729,7 +9841,7 @@ fn structCApiLayoutDiffers(s: *const ir.Struct) bool {
 fn structHasOptionalDeep(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_optional) return true;
-        if (m.dimensions.len != 0) continue;
+        // An array member's type is its element's.
         switch (resolveAlias(m.type_ref)) {
             .named => |td| switch (td) {
                 .struct_ => |inner| if (structHasOptionalDeep(inner)) return true,
@@ -12996,6 +13108,29 @@ test "zig_backend: an @optional member, directly or in a member struct, gets a C
         try testing.expect(has(s, "pub const OuterCAbi = extern struct {"));
         try testing.expect(has(s, "limits: LimitsCAbi"));
     }
+}
+
+test "zig_backend: an array of a struct with an @optional member gets a mirror converted per element" {
+    var out = try testGenOpts(
+        \\struct Limits { @optional long max; };
+        \\struct Outer { Limits limits[2][3]; };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "limits: [2][3]LimitsCAbi = @splat(@splat(.{})),"));
+    try testing.expect(has(s, "for (&out.limits, &c.limits) |*_o0, *_i0| {"));
+    try testing.expect(has(s, "for (_o0, _i0) |*_o1, *_i1| {"));
+    try testing.expect(has(s, "_o.* = LimitsFromCAbi(_i);"));
+    try testing.expect(has(s, "LimitsToCAbi(_i, _o);"));
+    try testing.expect(has(s, "LimitsCAbiFree(_o);"));
+}
+
+test "zig_backend: an @optional array of non-scalars is a compile error in its mirror" {
+    var out = try testGenOpts(
+        \\struct Cfg { @optional string names[2]; };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "@compileError(\"C-ABI mirror: @optional array of non-scalar elements ('names') not supported\"),"));
 }
 
 test "zig_backend: only the struct owning a string gets the flag, not one holding it" {
