@@ -318,10 +318,14 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 const uint64 Complement = ~0;
                 const Counter Previous = Maximum - 1;
                 const Counter MostSignificant = Maximum >> 63;
+                const Counter Remainder = Maximum % 2;
+                const Counter Flipped = Maximum ^ 1;
+                const Counter Product = HighBit * 1;
                 const double Rounded = Maximum;
                 const float RoundedSingle = Maximum;
                 struct Defaults {
                     @default(-9223372036854775808) long long minimum;
+                    @default(Maximum) Counter upper;
                 };
                 union Choice switch(Counter) {
                     case ~0: long highest;
@@ -339,6 +343,11 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         assert "18446744073709551615.0;" in java
         assert "18446744073709551615.0f;" in java
         assert "-9223372036854775808L" in java
+        assert "this.upper = 0xFFFFFFFFFFFFFFFFL;" in java
+        python = (root / "wide_python" / "wide_values.py").read_text()
+        assert "Remainder: Final[Wide.Counter] = 1" in python
+        assert "Flipped: Final[Wide.Counter] = 18446744073709551614" in python
+        assert "Product: Final[Wide.Counter] = 9223372036854775808" in python
         for backend, extension, compiler, standard in (
             ("c", "c", cc, "c11"),
             ("cpp", "cpp", cxx, "c++20"),
@@ -355,6 +364,8 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             const unsigned long long Maximum = 0xffffffffffffffff;
             const unsigned long long Overflow = Maximum + 1;
         """)
+        fails(generate(unsigned, out="fail"), "cannot evaluate const initializer (Overflow)")
+        write(unsigned, "const uint64 Overflow = 0xffffffffffffffff * 0xffffffffffffffff;")
         fails(generate(unsigned, out="fail"), "cannot evaluate const initializer (Overflow)")
         write(unsigned, "const long long TooLarge = 0x8000000000000000;")
         fails(generate(unsigned, out="fail"), "out of range for declared type 'long_long'")
