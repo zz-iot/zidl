@@ -23,6 +23,12 @@ module cbm {
 
     typedef Report ReportAlias;
 
+    struct Settings {
+        @default("auto") string mode;
+        string path;
+        long level;
+    };
+
     struct Bound {
         @optional unsigned long max;
     };

@@ -253,44 +253,25 @@ pub const Options = struct {
     /// duped via `alloc.dupe` on every `applyToml` call — whether or not the TOML key was
     /// present, using the field's *current* value as the fallback when absent — so that after
     /// `applyToml` returns successfully, every string field is uniformly heap-owned, never a
-    /// mix of "literal default" and "allocated." Since a plain `[]const u8` has no ownership
-    /// bit of its own (unlike a sequence's `._release`), each struct generated under this flag
-    /// also gets a real `_toml_applied: bool = false` field, so `deinit`/`clone` don't have to
-    /// *infer* whether that invariant holds — they can check it directly:
-    ///   - `applyToml` sets `self._toml_applied = true` as its own literal last statement —
-    ///     reached only if every field's statement above it succeeded (a `try` failing
-    ///     anywhere returns early and never reaches it).
-    ///   - `deinit` only frees a non-empty string field `if (self._toml_applied and ...)`. A
-    ///     bare, untouched `T{}` (flag defaults `false`) correctly skips cleanup — its fields
-    ///     are still whatever `@default` literal they started with, and freeing one would be
-    ///     undefined behavior.
+    /// mix of "literal default" and "allocated." The rule every generated struct follows
+    /// holds here too: a string field is owned unless it is empty or still the static
+    /// `@default` literal it started as, which `deinit` and `applyToml` recognize by pointer
+    /// identity. So an untouched `T{}` frees nothing, and a string a caller assigns into a
+    /// field must be one `deinit` may free with the same allocator.
     ///   - Each string field's dupe statement in `applyToml` is immediately followed by its own
     ///     `errdefer` (freeing and resetting that one field to `""`) — so if a *later* field's
-    ///     statement fails, every string `applyToml` already duped in this same call is cleaned
-    ///     up rather than leaked, and `self`'s remaining fields are left in a safe state
-    ///     (`_toml_applied` stays `false`, so `deinit` afterward is a correct no-op, not a
-    ///     double-free of what the errdefers already handled). This generalizes cleanly: Zig
-    ///     fires *every* errdefer registered so far (not just the most recently registered one)
-    ///     when a function returns an error, so calling `deinit` on a struct whose `applyToml`
-    ///     call just failed is fully safe — any field duped before the failure point already
-    ///     unwound itself, and fields never reached are untouched literals that `_toml_applied
-    ///     == false` correctly tells `deinit` to leave alone.
+    ///     statement fails, every string `applyToml` already duped in this same call is
+    ///     released rather than leaked, and `deinit` afterward is safe. Zig fires *every*
+    ///     errdefer registered so far when a function returns an error.
     ///   - A string field's dupe is itself free-before-replace: the new value is duped into a
     ///     temporary *first* (from the still-valid current value, since the TOML-key-absent
     ///     fallback `orelse self.field` reads it), and only once that dupe succeeds is the old
-    ///     buffer freed — guarded by `_toml_applied` so an untouched literal default is never
-    ///     freed. This makes calling `applyToml` a second time on an already-populated struct
-    ///     safe: the previous allocation is freed, not leaked, matching how sequence fields
-    ///     already free-before-replace keyed off their own `._release`.
-    ///   - `clone` sets `result._toml_applied = true` unconditionally — deliberately NOT
-    ///     inherited from `self` via the `var result = self;` shallow copy. Clone's own
-    ///     string-copy statements dupe every non-empty field regardless of `self`'s flag (a
-    ///     dupe is safe no matter where the source came from), so `result` is always
-    ///     genuinely, fully owned by the time `clone` returns — even when cloning an untouched
-    ///     `T{}` with a non-empty literal default. If `result._toml_applied` were left as
-    ///     whatever `self` had, cloning an untouched `T{}` would silently produce a struct that
-    ///     owns real heap memory yet is flagged as if it didn't — `result.deinit()` would then
-    ///     leak that clone's allocation.
+    ///     value freed — unless it is empty or the static default. This makes calling
+    ///     `applyToml` a second time on an already-populated struct safe: the previous
+    ///     allocation is freed, not leaked, matching how sequence fields already
+    ///     free-before-replace keyed off their own `._release`.
+    ///   - `clone` dupes every non-empty string field, so the result owns its strings and its
+    ///     `deinit` frees them.
     ///   - A `typedef` that ultimately resolves (through any chain, as long as no typedef in it
     ///     has array dimensions) to a plain unbounded string is treated exactly like a direct
     ///     string field for `deinit`/`clone` purposes, not delegated to a `.deinit()`/`.clone()`
