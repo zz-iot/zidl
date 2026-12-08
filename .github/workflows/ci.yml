@@ -33,25 +33,25 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Install Zig
-        uses: mlugg/setup-zig@v2
+        uses: zz-iot/setup-zig@v1
         with:
           version: "0.17.1"
-          # setup-zig caches both the Zig toolchain and the global Zig cache
-          # automatically; no separate actions/cache step is needed.
+          # Fetch c-api's git dependencies with retries; the action caches them.
+          fetch: packages/zidl-cdr/c-api
 
       # Format check is platform-independent; run once on Linux only.
       - name: Check formatting
@@ -171,12 +171,14 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Zig
-        uses: mlugg/setup-zig@v2
+        uses: zz-iot/setup-zig@v1
         with:
           version: "0.17.1"
+          # Fetch c-api's git dependencies with retries; the action caches them.
+          fetch: packages/zidl-cdr/c-api
 
       - name: Install Valgrind
         run: |
@@ -245,18 +247,20 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Zig
-        uses: mlugg/setup-zig@v2
+        uses: zz-iot/setup-zig@v1
         with:
           version: "0.17.1"
+          # Fetch c-api's git dependencies with retries; the action caches them.
+          fetch: packages/zidl-cdr/c-api
 
       # Ubuntu 24.04 has no kcov package. Build unmodified upstream kcov,
       # linked to the distribution's stock libdw; no elfutils patch is needed.
       - name: Cache kcov
         id: cache-kcov
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /tmp/kcov-src
@@ -375,7 +379,7 @@ jobs:
           PY
 
       - name: Upload to Codecov
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
           files: coverage/kcov-merged/cobertura.xml
           fail_ci_if_error: true
@@ -383,7 +387,7 @@ jobs:
 
       - name: Upload coverage report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kcov-coverage
           path: coverage/kcov-merged/
@@ -396,19 +400,19 @@ jobs:
       matrix:
         java: ['8', '21']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - name: Save compiler path
         id: compiler
         run: echo "path=$JAVA_HOME/bin/javac" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Test Java runtime and source package
@@ -421,8 +425,8 @@ jobs:
       matrix:
         python: ['3.10', '3.12']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Test Python runtime and wheel/source packaging
@@ -432,7 +436,7 @@ jobs:
     name: Rust runtime (zidl-cdr)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test pure-Rust zidl-cdr crate (std and no_std + alloc)
         run: |
           cargo test --offline --manifest-path packages/zidl-cdr-rust/Cargo.toml
