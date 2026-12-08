@@ -457,10 +457,19 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 const Scale Maximum = 3.4028234663852886e38;
                 const Scale Small = -1e-80;
                 const Scale Approximation = 0.1;
+                const Scale LargeInteger = 2147483647;
+                struct Defaults {
+                    @default(LargeInteger) Scale large;
+                    @default(Small) Scale small;
+                    @default(-0.0) double signedZero;
+                };
             };
         """)
         for backend in ("c", "cpp", "java", "python", "rust", "zig"):
             succeeds(generate(limits, backend, f"limits_{backend}", ("--no-typesupport",)))
+        java = (root / "limits_java" / "Float_limits.java").read_text()
+        assert "this.large = 2147483648.0f;" in java
+        assert "this.small = -0.0f;" in java
         for extension, compiler, language, standard, expression in (
             ("h", cc, "c", "c11", "Floats_Maximum"),
             ("hpp", cxx, "c++", "c++20", "Floats::Maximum"),
@@ -478,7 +487,10 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             [sys.executable, "-B", "-c",
              "import math; from float_limits import Floats; "
              "assert Floats.Maximum > 3e38 and isinstance(Floats.Maximum, float); "
-             "assert Floats.Small == 0 and math.copysign(1, Floats.Small) == -1"],
+             "assert Floats.Small == 0 and math.copysign(1, Floats.Small) == -1; "
+             "defaults = Floats.Defaults(); "
+             "assert defaults.large == 2147483648.0; "
+             "assert math.copysign(1, defaults.small) == -1"],
             cwd=root / "limits_python", check=True,
         )
 

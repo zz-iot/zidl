@@ -644,9 +644,9 @@ const Generator = struct {
                     },
                     .float => |v| {
                         if (resolved == .base and resolved.base == .float) {
-                            return std.fmt.allocPrint(self.alloc, "{d}_f32", .{v});
+                            return std.fmt.allocPrint(self.alloc, "{f}_f32", .{interface.floatLiteral(v)});
                         }
-                        return std.fmt.allocPrint(self.alloc, "{d}_f64", .{v});
+                        return std.fmt.allocPrint(self.alloc, "{f}_f64", .{interface.floatLiteral(v)});
                     },
                     .boolean => |b| return self.alloc.dupe(u8, if (b) "true" else "false"),
                     .character => |c| return std.fmt.allocPrint(self.alloc, "{d}u8", .{c}),

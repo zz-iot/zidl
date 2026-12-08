@@ -3226,7 +3226,7 @@ const Generator = struct {
                 },
                 else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
             },
-            .float => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "field(default_factory=lambda: Decimal(\"{s}\"))", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
             .character => |c| formatPyStringLiteral(self.alloc, &.{c}),

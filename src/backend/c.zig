@@ -5731,12 +5731,10 @@ const CdrGenerator = struct {
     fn defaultValueToC(self: *CdrGenerator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
-            .float => |v| switch (type_ref) {
-                .base => |b| switch (b) {
-                    .float => std.fmt.allocPrint(self.alloc, "{d}f", .{v}),
-                    else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
-                },
-                else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .float => |v| blk: {
+                const resolved = cdr_skip.resolveAlias(type_ref);
+                const suffix = if (resolved == .base and resolved.base == .float) "f" else "";
+                break :blk std.fmt.allocPrint(self.alloc, "{f}{s}", .{ interface.floatLiteral(v), suffix });
             },
             .boolean => |v| self.alloc.dupe(u8, if (v) "1" else "0"),
             .character => |v| if (std.ascii.isPrint(v) and v != '\'' and v != '\\')
