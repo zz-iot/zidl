@@ -458,15 +458,27 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 const Scale Small = -1e-80;
                 const Scale Approximation = 0.1;
                 const Scale LargeInteger = 2147483647;
+                const double SignedZero = -0.0;
                 struct Defaults {
                     @default(LargeInteger) Scale large;
                     @default(Small) Scale small;
-                    @default(-0.0) double signedZero;
+                    @default(SignedZero) double doubleZero;
                 };
             };
         """)
         for backend in ("c", "cpp", "java", "python", "rust", "zig"):
-            succeeds(generate(limits, backend, f"limits_{backend}", ("--no-typesupport",)))
+            flags = () if backend == "c" else ("--no-typesupport",)
+            succeeds(generate(limits, backend, f"limits_{backend}", flags))
+        c_defaults = root / "limits_c" / "float_limits_cdr.c"
+        c_source = c_defaults.read_text()
+        assert "_v->large = 2147483648.0f;" in c_source
+        assert "_v->small = -0.0f;" in c_source
+        assert "_v->doubleZero = -0.0;" in c_source
+        if cc:
+            subprocess.run(
+                [cc, "-std=c11", "-Werror", "-pedantic-errors", "-fsyntax-only",
+                 "-I", cdr_include, c_defaults], cwd=root, check=True,
+            )
         java = (root / "limits_java" / "Float_limits.java").read_text()
         assert "this.large = 2147483648.0f;" in java
         assert "this.small = -0.0f;" in java
