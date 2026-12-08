@@ -94,8 +94,8 @@ pub const ConstValue = union(enum) {
 pub const ConstType = union(enum) {
     base: ast.BaseTypeSpec,
     enumeration: *const ast.EnumDcl,
-    string,
-    wide_string,
+    string: ?u64,
+    wide_string: ?u64,
     fixed_pt,
     invalid,
 };
@@ -118,6 +118,8 @@ pub const Symbol = struct {
     scope: ?*Scope,
     /// Evaluated constant value.  Set only for `.const_dcl` symbols.
     const_value: ?ConstValue,
+    /// Decoded character count for string constants, including literal concatenation.
+    const_string_length: ?usize = null,
     /// Type resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
     typedef_const_type: ?ConstType = null,

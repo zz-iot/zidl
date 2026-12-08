@@ -371,5 +371,47 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(unsigned, out="fail"), "out of range for declared type 'long_long'")
 
 
+        write("shared/text_types.idl", """
+            module TextTypes {
+                const long Bound = 2;
+                typedef string<Bound> ShortText;
+                typedef wstring<Bound> ShortWideText;
+                const string Source = "é" "x";
+            };
+        """)
+        write("branch/text_aliases.idl", """
+            import "text_types.idl";
+            module TextAliases {
+                typedef TextTypes::ShortText Label;
+                typedef TextTypes::ShortWideText WideLabel;
+            };
+        """)
+        bounded = write("bounded.idl", r"""
+            import "branch/text_aliases.idl";
+            module Consumer {
+                const long Bound = 1;
+                const TextAliases::Label Exact = TextTypes::Source;
+                const TextAliases::WideLabel WideExact = L"\u03A9" L"x";
+            };
+        """)
+        succeeds(generate(bounded))
+        write(bounded, """
+            import "branch/text_aliases.idl";
+            module Consumer { const TextAliases::Label TooLong = "éxy"; };
+        """)
+        fails(generate(bounded, out="fail"), "3 characters and exceeds the string bound of 2")
+
+        write(bounded, r'const wstring<4> Bad = L"ab" L"\u0000cd";')
+        fails(generate(bounded, out="fail"), "string literal must not contain a NUL character")
+
+        for literal, diagnostic in (
+            (r'"\q"', "unknown literal escape"),
+            (r'"\x"', "needs 1 or 2 hexadecimal digits"),
+            (r'"\401"', "octal escape exceeds"),
+        ):
+            write(bounded, f"const string<1> Bad = {literal};")
+            fails(generate(bounded, out="fail"), diagnostic)
+
+
 if __name__ == "__main__":
     main(*sys.argv[1:])

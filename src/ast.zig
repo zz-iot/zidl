@@ -176,6 +176,8 @@ pub const LiteralValue = union(enum) {
 pub const Literal = struct {
     value: LiteralValue,
     span: Span,
+    /// Character count before the decoded UTF-8 bytes lose escape boundaries.
+    string_length: ?usize = null,
 };
 
 /// A node in a constant expression tree (grammar rules 7–19).
