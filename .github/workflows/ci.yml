@@ -379,7 +379,7 @@ jobs:
           PY
 
       - name: Upload to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: coverage/kcov-merged/cobertura.xml
           fail_ci_if_error: true
