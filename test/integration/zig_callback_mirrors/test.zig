@@ -1,7 +1,8 @@
 //! A @callback operation taking a struct that needs a C-ABI mirror: its C
 //! signature takes the mirror, which exists with or without
 //! --zig-generate-c-api, and the Zig handler gets the struct converted
-//! back, nested structs and strings included.
+//! back, nested structs and strings included. Built with
+//! --zig-generate-toml-config, which also covers who owns a config string.
 const std = @import("std");
 const t = std.testing;
 const plain = @import("plain").cbm;
@@ -24,9 +25,11 @@ fn Seen(comptime M: type) type {
             self.revision = r.revision;
         }
 
+        // The thunk frees what the handler leaves behind with the C
+        // allocator, so a string it fills in comes from there.
         fn onFill(_: *@This(), r: *M.Report) void {
             r.revision = 11;
-            r.note = "filled";
+            r.note = std.heap.c_allocator.dupe(u8, "filled") catch @panic("OOM");
         }
 
         fn onUpdate(_: *@This(), r: *M.Report) void {
@@ -200,9 +203,62 @@ test "a callback's struct param arrives through its mirror with the C API" {
     try check(c_api);
 }
 
+/// Stands in for a parsed TOML table: `level` can fail to convert.
+const Table = struct {
+    mode: ?[]const u8 = null,
+    path: ?[]const u8 = null,
+    level: ?i64 = null,
+
+    pub fn getString(self: Table, key: []const u8) !?[]const u8 {
+        if (std.mem.eql(u8, key, "mode")) return self.mode;
+        if (std.mem.eql(u8, key, "path")) return self.path;
+        return null;
+    }
+
+    pub fn getInt(self: Table, key: []const u8) !?i64 {
+        if (std.mem.eql(u8, key, "level")) return self.level;
+        return null;
+    }
+};
+
+test "a config string is freed unless it is still its default" {
+    const a = t.allocator;
+    const S = plain.Settings;
+
+    // Untouched: the default literal is not freed.
+    var fresh: S = .{};
+    fresh.deinit(a);
+
+    // Applied twice: the first copies replace the default, the second
+    // replace the first; nothing leaks.
+    var s: S = .{};
+    try s.applyToml(a, Table{ .path = "/a" });
+    try t.expectEqualStrings("auto", s.mode);
+    try t.expectEqualStrings("/a", s.path);
+    try s.applyToml(a, Table{ .mode = "manual", .level = 3 });
+    try t.expectEqualStrings("manual", s.mode);
+    try t.expectEqualStrings("/a", s.path);
+    try t.expectEqual(@as(i32, 3), s.level);
+
+    // A clone owns its own copies, even of an untouched default.
+    var copy = try s.clone(a);
+    var fresh_copy = try (S{}).clone(a);
+    s.deinit(a);
+    try t.expectEqualStrings("manual", copy.mode);
+    copy.deinit(a);
+    try t.expectEqualStrings("auto", fresh_copy.mode);
+    fresh_copy.deinit(a);
+
+    // A failed apply releases what it copied; deinit after it is safe.
+    var failed: S = .{};
+    try t.expectError(error.InvalidValue, failed.applyToml(a, Table{ .path = "/b", .level = 1 << 40 }));
+    failed.deinit(a);
+}
+
 test "only the structs a callback takes get a mirror without the C API" {
     try t.expect(@hasDecl(plain, "ReportCAbi"));
     try t.expect(@hasDecl(plain, "InnerCAbi"));
     try t.expect(!@hasDecl(plain, "UnusedCAbi"));
+    try t.expect(!@hasDecl(plain, "SettingsCAbi"));
     try t.expect(@hasDecl(c_api, "UnusedCAbi"));
 }

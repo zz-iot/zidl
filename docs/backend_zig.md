@@ -233,24 +233,23 @@ heap-owning content lives in `Base` still correctly gets `deinit`/`clone` genera
 **Plain string fields are unconditionally duped, on every `applyToml` call, present-in-table or
 not** — using the field's current value as the fallback when the key is absent — so that after
 `applyToml` returns successfully, every string field is uniformly heap-owned rather than a mix
-of "still the literal default" and "allocated." A plain `[]const u8` has no ownership bit of
-its own (unlike a sequence's `._release`), so every struct generated under this flag also gets
-a real `_toml_applied: bool = false` field, and `deinit`/`clone` check it directly instead of
-guessing:
+of "still the literal default" and "allocated." Ownership follows the rule every generated
+struct uses: a string is owned unless it is empty or still its static `@default`, which
+`deinit` and `applyToml` recognize by pointer identity:
 
 ```zig
 pub const Cfg = struct {
-    name: []const u8 = "default",
-    _toml_applied: bool = false,   // true only once applyToml has fully succeeded
+    name: []const u8 = _zidl_default_0,
+    const _zidl_default_0: []const u8 = "default";
 
     pub fn applyToml(self: *@This(), alloc: std.mem.Allocator, table: anytype) !void {
         // Dupe into a temporary FIRST, from the still-valid current value —
         // the TOML-key-absent fallback (`orelse self.name`) reads that same
         // current value, so freeing it before this dupe would be a
-        // use-after-free read. Only free the old buffer once the new dupe
-        // has succeeded, and only if it's a real allocation (`_toml_applied`).
+        // use-after-free read. Only free the old value once the new dupe
+        // has succeeded, and only if it's a real allocation.
         const _new_name = try alloc.dupe(u8, (try table.getString("name")) orelse self.name);
-        if (self._toml_applied and self.name.len != 0) alloc.free(self.name);
+        if (self.name.len != 0 and self.name.ptr != _zidl_default_0.ptr) alloc.free(self.name);
         self.name = _new_name;
         errdefer {                          // frees THIS dupe if a later field fails
             if (self.name.len != 0) {
@@ -258,46 +257,37 @@ pub const Cfg = struct {
                 self.name = "";
             }
         }
-        self._toml_applied = true;  // the function's own literal last statement
     }
 
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
-        if (self._toml_applied and self.name.len != 0) alloc.free(self.name);
+        if (self.name.len != 0 and self.name.ptr != _zidl_default_0.ptr) alloc.free(self.name);
+        self.name = &.{};
     }
 
     pub fn clone(self: @This(), alloc: std.mem.Allocator) !@This() {
         var result = self;
-        result._toml_applied = true;  // NOT copied from self — see below
         result.name = if (self.name.len != 0) try alloc.dupe(u8, self.name) else self.name;
         return result;
     }
 };
 ```
 
-Calling `applyToml` a second time on an already-populated struct is safe: the free-before-replace
-above frees the previous allocation rather than leaking it, keyed off `_toml_applied` so an
-untouched literal default is never freed. This matches how sequence fields already
-free-before-replace, keyed off their own `._release`.
+A string without a non-empty `@default` starts as `""`, so its check is just `len != 0`.
 
-- `applyToml` sets `_toml_applied = true` as its own literal last statement — reached only if
-  every field's statement above it succeeded (a `try` failing anywhere returns early and never
-  reaches it). So a bare, untouched `T{}` (flag defaults `false`) is safe to `deinit()`: cleanup
-  is correctly skipped rather than freeing a literal.
+- A bare, untouched `T{}` is safe to `deinit()`: every string is still empty or its default.
+- Calling `applyToml` a second time on an already-populated struct is safe: the
+  free-before-replace above frees the previous allocation rather than leaking it, and never
+  frees the default. This matches how sequence fields already free-before-replace, keyed off
+  their own `._release`.
 - Each string field's dupe is immediately followed by its own `errdefer`, freeing and resetting
   that field to `""` if a *later* field's statement fails — so a partially-failed `applyToml`
-  call doesn't leak the strings it already duped either. `self`'s remaining, unreached fields
-  are still their original literals either way (`_toml_applied` stays `false`), so a `deinit()`
-  call afterward is a correct no-op rather than double-freeing what the errdefers already
-  cleaned up. This generalizes: Zig fires *every* errdefer registered so far, not just the most
-  recent, when a function returns an error — so calling `deinit()` on a struct whose `applyToml`
-  call just failed is always safe, regardless of how many fields succeeded first.
-- `clone` sets `result._toml_applied = true` **unconditionally, not inherited from `self`**.
-  Clone's string-copy statements dupe every non-empty field regardless of `self`'s own flag (a
-  dupe is always safe, whatever the source), so `result` ends up genuinely, fully owned by the
-  time `clone` returns — even when cloning an untouched `T{}` with a non-empty literal default.
-  If `result._toml_applied` were left as whatever `self` had (`var result = self;` shallow-copies
-  it), cloning an untouched `T{}` would produce a struct that owns real heap memory yet is
-  flagged as if it didn't, and `result.deinit()` would leak the clone's allocation.
+  call doesn't leak the strings it already duped, and `deinit()` afterward is safe. Zig fires
+  *every* errdefer registered so far, not just the most recent, when a function returns an
+  error.
+- `clone` dupes every non-empty string, the default included, so the result owns its strings
+  and its `deinit()` frees them.
+- A string a caller assigns into a field must be one `deinit()` may free with the same
+  allocator; a literal of the caller's own is not.
 - A `typedef` that ultimately resolves to a plain unbounded string (through any chain, as long
   as no typedef in it has array dimensions) gets exactly this same direct free/dupe/errdefer
   treatment for `deinit`/`clone`, not a delegated `.deinit()`/`.clone()` call a bare `[]const u8`

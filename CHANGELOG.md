@@ -18,6 +18,17 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Zig `_toml_applied` removed.** Under `--zig-generate-toml-config`, `deinit` and
+  `applyToml`'s release of a string's old value follow the rule every generated struct
+  already uses: a string is owned unless it is empty or still its static `@default`, which
+  they recognize by identity. A toml-config struct's layout now matches the struct
+  without toml config, and needs a C-ABI mirror only for its strings or `@optional`
+  members. A string a CDR decode left in a toml-config struct is now freed by `deinit`;
+  the flag had leaked it. **Behavior change:** Zig code that assigns its own literal to a
+  config string must not then `deinit` the struct; a `@callback` handler filling a string
+  in an `out` struct allocates it with the C allocator, as without toml config. Code
+  naming `_toml_applied` drops it.
+
 - **Zig `_toml_applied` only on structs that own a string.** `--zig-generate-toml-config`
   added the flag to every struct, though it only tells a struct's own string copies from
   its literal defaults. A struct without a direct unbounded `string` member (through
