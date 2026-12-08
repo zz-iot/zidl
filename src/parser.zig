@@ -247,12 +247,15 @@ pub const Parser = struct {
         span: ast.Span,
         wide: bool,
         out: *std.ArrayListUnmanaged(u8),
-    ) ParseError!void {
+    ) ParseError!usize {
         var i: usize = 0;
+        var character_count: usize = 0;
         while (i < raw.len) {
+            character_count += 1;
             if (raw[i] != '\\') {
-                try out.append(self.alloc, raw[i]);
-                i += 1;
+                const next = i + decodeScalar(raw[i..]).length;
+                try out.appendSlice(self.alloc, raw[i..next]);
+                i = next;
                 continue;
             }
             // Escape sequence: need at least one more character.
@@ -311,11 +314,12 @@ pub const Parser = struct {
                     var val: u8 = 0;
                     var count: usize = 0;
                     while (count < 2 and i < raw.len and isHexDigit(raw[i])) {
-                        val = val *% 16 +% hexVal(raw[i]);
+                        val = val * 16 + hexVal(raw[i]);
                         i += 1;
                         count += 1;
                     }
-                    try out.append(self.alloc, val);
+                    if (count == 0) return self.fail(span, "a \\x escape needs 1 or 2 hexadecimal digits", .{});
+                    try self.appendNumericEscape(out, val, wide);
                 },
                 'u' => {
                     if (!wide) return self.fail(span, "a \\u escape is valid only in a wide literal (L\"...\" or L'...')", .{});
@@ -338,22 +342,44 @@ pub const Parser = struct {
                 },
                 '0'...'7' => {
                     // \ooo — up to three octal digits
-                    var val: u8 = 0;
+                    var val: u16 = 0;
                     var count: usize = 0;
                     while (count < 3 and i < raw.len and raw[i] >= '0' and raw[i] <= '7') {
-                        val = val *% 8 +% (raw[i] - '0');
+                        val = val * 8 + (raw[i] - '0');
                         i += 1;
                         count += 1;
                     }
-                    try out.append(self.alloc, val);
+                    const byte = std.math.cast(u8, val) orelse
+                        return self.fail(span, "octal escape exceeds \\377; use \\u for a wider character", .{});
+                    try self.appendNumericEscape(out, byte, wide);
                 },
-                else => {
-                    // Unknown escape: pass through verbatim.
-                    try out.append(self.alloc, raw[i]);
-                    i += 1;
-                },
+                else => return self.fail(span, "unknown literal escape '\\{c}'", .{raw[i]}),
             }
         }
+        return character_count;
+    }
+
+    fn appendNumericEscape(self: *Parser, out: *std.ArrayListUnmanaged(u8), value: u8, wide: bool) ParseError!void {
+        if (wide and value >= 0x80) {
+            // A numeric wide escape denotes a character by itself. Encode it
+            // before joining the bytes so it cannot merge with another escape.
+            var utf8: [4]u8 = undefined;
+            const length = std.unicode.utf8Encode(value, &utf8) catch unreachable;
+            try out.appendSlice(self.alloc, utf8[0..length]);
+        } else {
+            try out.append(self.alloc, value);
+        }
+    }
+
+    /// Decode one complete scalar or consume a single unrecognized byte.
+    fn decodeScalar(bytes: []const u8) struct { value: u32, length: usize } {
+        const length = std.unicode.utf8ByteSequenceLength(bytes[0]) catch 1;
+        if (length <= bytes.len) {
+            if (std.unicode.utf8Decode(bytes[0..length])) |value| {
+                return .{ .value = value, .length = length };
+            } else |_| {}
+        }
+        return .{ .value = bytes[0], .length = 1 };
     }
 
     /// The 1 to 4 hex digits of a `\u` escape, at `i.*`, which they advance.
@@ -369,8 +395,8 @@ pub const Parser = struct {
     }
 
     /// Decode a string literal token source (including surrounding quotes and
-    /// optional L" prefix) into a heap-allocated `[]const u8`.
-    fn decodeString(self: *Parser, src: []const u8, span: ast.Span) ParseError![]const u8 {
+    /// optional L" prefix), retaining the number of source characters.
+    fn decodeString(self: *Parser, src: []const u8, span: ast.Span) ParseError!struct { bytes: []const u8, character_count: usize } {
         // Strip optional L prefix and surrounding double-quotes.
         var inner = src;
         const wide = inner.len > 0 and inner[0] == 'L';
@@ -382,26 +408,40 @@ pub const Parser = struct {
             inner = inner[1 .. inner.len - 1];
         }
         var out = std.ArrayListUnmanaged(u8).empty;
-        try self.decodeEscapes(inner, span, wide, &out);
-        return out.toOwnedSlice(self.alloc);
+        errdefer out.deinit(self.alloc);
+        const character_count = try self.decodeEscapes(inner, span, wide, &out);
+        if (std.mem.indexOfScalar(u8, out.items, 0) != null) {
+            return self.fail(span, "string literal must not contain a NUL character (§7.2.6.3)", .{});
+        }
+        return .{ .bytes = try out.toOwnedSlice(self.alloc), .character_count = character_count };
     }
 
     /// Consume one or more adjacent `string_literal` tokens and return their
     /// concatenated decoded value and the span of all consumed tokens (§7.2.6.3).
     /// Returns an error if the next token is not a `string_literal`.
-    fn parseStringLiteralConcat(self: *Parser) ParseError!struct { value: []const u8, span: ast.Span } {
-        const first_tok = try self.expect(.string_literal);
+    const ConcatenatedString = struct { value: []const u8, span: ast.Span, character_count: usize };
+
+    fn parseStringLiteralConcat(self: *Parser) ParseError!ConcatenatedString {
+        return self.concatStringLiterals(try self.expect(.string_literal));
+    }
+
+    fn concatStringLiterals(self: *Parser, first_tok: Token) ParseError!ConcatenatedString {
         var buf = std.ArrayListUnmanaged(u8).empty;
-        try buf.appendSlice(self.alloc, try self.decodeString(first_tok.source, first_tok.span));
+        const first = try self.decodeString(first_tok.source, first_tok.span);
+        try buf.appendSlice(self.alloc, first.bytes);
+        var character_count = first.character_count;
         var last_span = first_tok.span;
         while (self.peek().kind == .string_literal) {
             const tok = self.advance();
             last_span = tok.span;
-            try buf.appendSlice(self.alloc, try self.decodeString(tok.source, tok.span));
+            const next = try self.decodeString(tok.source, tok.span);
+            try buf.appendSlice(self.alloc, next.bytes);
+            character_count += next.character_count;
         }
         return .{
             .value = try buf.toOwnedSlice(self.alloc),
             .span = ast.Span.merge(first_tok.span, last_span),
+            .character_count = character_count,
         };
     }
 
@@ -413,7 +453,7 @@ pub const Parser = struct {
             inner = inner[1 .. inner.len - 1];
         }
         var out = std.ArrayListUnmanaged(u8).empty;
-        try self.decodeEscapes(inner, span, false, &out);
+        _ = try self.decodeEscapes(inner, span, false, &out);
         if (out.items.len == 0) {
             return 0;
         }
@@ -432,32 +472,30 @@ pub const Parser = struct {
             inner = inner[1 .. inner.len - 1];
         }
         var out = std.ArrayListUnmanaged(u8).empty;
-        try self.decodeEscapes(inner, span, true, &out);
+        _ = try self.decodeEscapes(inner, span, true, &out);
         // Decode the first UTF-8 codepoint from the raw bytes.
         const bytes = out.items;
         if (bytes.len == 0) {
             return 0;
         }
-        const codepoint = std.unicode.utf8Decode(bytes[0 .. std.unicode.utf8ByteSequenceLength(bytes[0]) catch 1]) catch bytes[0];
-        return codepoint;
+        return decodeScalar(bytes).value;
     }
 
     /// Decode a wide string literal token source (e.g. `L"hello"`) into a
     /// heap-allocated slice of Unicode code points (`[]u32`).
-    fn decodeWideString(self: *Parser, src: []const u8, span: ast.Span) ParseError![]u32 {
+    fn decodeWideString(self: *Parser, src: []const u8, span: ast.Span) ParseError!struct { codepoints: []const u32, character_count: usize } {
         // Decode raw bytes first (same as decodeString).
-        const raw = try self.decodeString(src, span);
+        const decoded = try self.decodeString(src, span);
+        const raw = decoded.bytes;
         // Then convert UTF-8 bytes to codepoints.
         var codepoints = std.ArrayListUnmanaged(u32).empty;
         var i: usize = 0;
         while (i < raw.len) {
-            const seq_len = std.unicode.utf8ByteSequenceLength(raw[i]) catch 1;
-            const end = @min(i + seq_len, raw.len);
-            const cp = std.unicode.utf8Decode(raw[i..end]) catch raw[i];
-            try codepoints.append(self.alloc, cp);
-            i += seq_len;
+            const scalar = decodeScalar(raw[i..]);
+            try codepoints.append(self.alloc, scalar.value);
+            i += scalar.length;
         }
-        return codepoints.toOwnedSlice(self.alloc);
+        return .{ .codepoints = try codepoints.toOwnedSlice(self.alloc), .character_count = decoded.character_count };
     }
 
     // ── Escape/hex helpers ────────────────────────────────────────────────────────
@@ -857,24 +895,11 @@ pub const Parser = struct {
             },
 
             .string_literal => {
-                // Concatenate adjacent string literals (§7.2.6.3).
-                var buf = std.ArrayListUnmanaged(u8).empty;
-                const first_str = try self.decodeString(tok.source, tok.span);
-                try buf.appendSlice(self.alloc, first_str);
-                var last_span = tok.span;
-
-                while (self.peek().kind == .string_literal) {
-                    const next_tok = self.advance();
-                    last_span = next_tok.span;
-                    const next_str = try self.decodeString(next_tok.source, next_tok.span);
-                    try buf.appendSlice(self.alloc, next_str);
-                }
-
-                const combined = try buf.toOwnedSlice(self.alloc);
-                const span = ast.Span.merge(span_start, last_span);
-                return ast.ConstExpr{ .literal = .{
-                    .value = .{ .string = combined },
-                    .span = span,
+                const combined = try self.concatStringLiterals(tok);
+                return .{ .literal = .{
+                    .value = .{ .string = combined.value },
+                    .span = combined.span,
+                    .string_length = combined.character_count,
                 } };
             },
 
@@ -882,14 +907,16 @@ pub const Parser = struct {
                 // Concatenate adjacent wide string literals.
                 var codepoints = std.ArrayListUnmanaged(u32).empty;
                 const first_wstr = try self.decodeWideString(tok.source, tok.span);
-                try codepoints.appendSlice(self.alloc, first_wstr);
+                try codepoints.appendSlice(self.alloc, first_wstr.codepoints);
+                var character_count = first_wstr.character_count;
                 var last_span = tok.span;
 
                 while (self.peek().kind == .wide_string_literal) {
                     const next_tok = self.advance();
                     last_span = next_tok.span;
                     const next_wstr = try self.decodeWideString(next_tok.source, next_tok.span);
-                    try codepoints.appendSlice(self.alloc, next_wstr);
+                    try codepoints.appendSlice(self.alloc, next_wstr.codepoints);
+                    character_count += next_wstr.character_count;
                 }
 
                 const combined = try codepoints.toOwnedSlice(self.alloc);
@@ -897,6 +924,7 @@ pub const Parser = struct {
                 return ast.ConstExpr{ .literal = .{
                     .value = .{ .wide_string = combined },
                     .span = span,
+                    .string_length = character_count,
                 } };
             },
 
@@ -3696,6 +3724,93 @@ test "literal: malformed \\u escapes are refused" {
         try testing.expectError(error.UnexpectedToken, p.parseLiteral());
         try testing.expect(p.diags.items.len == 1);
     }
+}
+
+test "literal: wide numeric escapes are independent characters" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = testParser("L'\\303'", arena.allocator());
+    const character = try p.parseLiteral();
+    try testing.expectEqual(@as(u32, 0xC3), character.literal.value.wide_character);
+
+    p = testParser("L\"\\xC3x\\xC3\\xA9é\"", arena.allocator());
+    const string = try p.parseLiteral();
+    try testing.expectEqualSlices(u32, &.{ 0xC3, 'x', 0xC3, 0xA9, 0xE9 }, string.literal.value.wide_string);
+    try testing.expectEqual(@as(?usize, 5), string.literal.string_length);
+}
+
+test "literal: incomplete UTF-8 consumes one byte" {
+    const incomplete = Parser.decodeScalar(&.{0xC3});
+    try testing.expectEqual(@as(u32, 0xC3), incomplete.value);
+    try testing.expectEqual(@as(usize, 1), incomplete.length);
+    const invalid = Parser.decodeScalar(&.{ 0xC3, 'x' });
+    try testing.expectEqual(@as(u32, 0xC3), invalid.value);
+    try testing.expectEqual(@as(usize, 1), invalid.length);
+}
+
+test "literal: malformed escapes are rejected" {
+    const cases = [_]struct { source: []const u8, message: []const u8 }{
+        .{ .source = "\"\\q\"", .message = "unknown literal escape" },
+        .{ .source = "L'\\q'", .message = "unknown literal escape" },
+        .{ .source = "'\\x'", .message = "needs 1 or 2 hexadecimal digits" },
+        .{ .source = "L\"\\Xz\"", .message = "needs 1 or 2 hexadecimal digits" },
+        .{ .source = "\"\\401\"", .message = "octal escape exceeds" },
+        .{ .source = "L'\\400'", .message = "octal escape exceeds" },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var p = testParser(case.source, arena.allocator());
+        try testing.expectError(error.UnexpectedToken, p.parseLiteral());
+        try testing.expect(std.mem.indexOf(u8, p.diags.items[0].message, case.message) != null);
+    }
+}
+
+test "literal: one-digit hex and the maximum octal byte are valid" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = testParser("\"\\xA\" \"B\\377\"", arena.allocator());
+    const expr = try p.parseLiteral();
+    try testing.expectEqualSlices(u8, &.{ 10, 'B', 255 }, expr.literal.value.string);
+    try testing.expectEqual(@as(?usize, 3), expr.literal.string_length);
+}
+
+test "literal: NUL is forbidden in narrow and wide strings" {
+    const invalid = [_][]const u8{
+        \\"ab\0cd"
+        ,
+        \\"ab" "\x00cd"
+        ,
+        \\L"ab\000cd"
+        ,
+        \\L"ab" L"\u0000cd"
+        ,
+    };
+    for (invalid) |source| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var p = testParser(source, arena.allocator());
+        try testing.expectError(error.UnexpectedToken, p.parseLiteral());
+        try testing.expect(std.mem.indexOf(u8, p.diags.items[0].message, "NUL character") != null);
+    }
+}
+
+test "literal: empty strings and zero-valued characters are valid" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var narrow = testParser("\"\"", arena.allocator());
+    const narrow_value = try narrow.parseLiteral();
+    try testing.expectEqual(@as(usize, 0), narrow_value.literal.value.string.len);
+    var wide = testParser("L\"\"", arena.allocator());
+    const wide_value = try wide.parseLiteral();
+    try testing.expectEqual(@as(usize, 0), wide_value.literal.value.wide_string.len);
+
+    var character = testParser("'\\0'", arena.allocator());
+    const character_value = try character.parseLiteral();
+    try testing.expectEqual(@as(u8, 0), character_value.literal.value.character);
+    var wide_character = testParser("L'\\u0000'", arena.allocator());
+    const wide_character_value = try wide_character.parseLiteral();
+    try testing.expectEqual(@as(u32, 0), wide_character_value.literal.value.wide_character);
 }
 
 test "literal: string simple" {

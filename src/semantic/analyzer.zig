@@ -412,11 +412,13 @@ pub const Analyzer = struct {
         const lower = try self.toLower(c.name);
         const already_declared = parent.symbols.contains(lower);
         var initializer_enum: ?*const ast.EnumDcl = null;
+        var initializer_length: ?usize = if (c.value == .literal) c.value.literal.string_length else null;
         const base = if (decl_type) |ty| if (ty == .base) ty.base else null else null;
         const value: ?ConstValue = blk: {
             if (c.value == .scoped_name) {
                 const sym = (try self.resolveScopedName(&c.value.scoped_name)) orelse break :blk null;
                 initializer_enum = sym.enum_decl;
+                initializer_length = sym.const_string_length;
                 if (sym.tag == .enumerator and initializer_enum != null) {
                     break :blk .{ .enumerator = sym.name };
                 }
@@ -443,9 +445,33 @@ pub const Analyzer = struct {
                 return;
             }
         }
+        if (value) |v| {
+            initializer_length = initializer_length orelse switch (v) {
+                .string => |bytes| std.unicode.utf8CountCodepoints(bytes) catch bytes.len,
+                .wide_string => |codepoints| codepoints.len,
+                else => null,
+            };
+            if (decl_type) |ty| {
+                const bound = switch (ty) {
+                    .string => |n| n,
+                    .wide_string => |n| n,
+                    else => null,
+                };
+                if (bound) |limit| {
+                    const length = initializer_length.?;
+                    if (length > limit) {
+                        try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer has {d} characters and exceeds the {s} bound of {d}", .{
+                            length, if (ty == .string) "string" else "wstring", limit,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
         if (!already_declared) {
             const sym = parent.symbols.getPtr(lower).?;
             sym.const_value = value;
+            sym.const_string_length = initializer_length;
             sym.enum_decl = initializer_enum;
         }
     }
@@ -457,13 +483,26 @@ pub const Analyzer = struct {
             .template => |*tmpl| blk: {
                 try self.resolveTemplateTypeSpec(tmpl);
                 break :blk switch (tmpl.*) {
-                    .string => .string,
-                    .wide_string => .wide_string,
+                    .string => |st| .{ .string = try self.evaluateStringBound(st.bound) },
+                    .wide_string => |st| .{ .wide_string = try self.evaluateStringBound(st.bound) },
                     .fixed_pt => .fixed_pt,
                     else => .invalid,
                 };
             },
         };
+    }
+
+    fn evaluateStringBound(self: *Analyzer, bound: ?*ast.ConstExpr) !?u64 {
+        const expr = bound orelse return null;
+        const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            if (err == error.Undeclared) return null;
+            try self.addDiag(.invalid_string_bound, constExprSpan(expr), "cannot evaluate string bound ({s})", .{@errorName(err)});
+            return null;
+        };
+        if (value == .integer and value.integer > 0) return std.math.cast(u64, value.integer);
+        try self.addDiag(.invalid_string_bound, constExprSpan(expr), "string bound must be a positive integer", .{});
+        return null;
     }
 
     // ---- type declarations --------------------------------------------------
@@ -2099,4 +2138,49 @@ test "analyzer: integer constant initializers fit the resolved base type" {
     defer a.deinit();
     try testing.expectEqual(@as(usize, 9), a.diagnostics.items.len);
     for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_value_out_of_range, d.kind);
+}
+
+test "analyzer: bounded string constants count decoded IDL characters through aliases" {
+    var a = try parseAndAnalyze(
+        \\module Source {
+        \\    const long Limit = 1 + 1;
+        \\    typedef string<Limit> Text;
+        \\    typedef Text Alias;
+        \\    typedef wstring<Limit> Wide;
+        \\    const string EscapedBytes = "\xC3" "\xA9";
+        \\    const wstring WideText = L"\u03A9" L"\uD83D\uDE00";
+        \\};
+        \\module Consumer {
+        \\    const long Limit = 1;
+        \\    const Source::Alias NarrowFit = "é" "x";
+        \\    const Source::Alias EscapedFit = Source::EscapedBytes;
+        \\    const Source::Wide WideFit = Source::WideText;
+        \\    const string<1> Empty = "";
+        \\    const string<1> EscapedTooLong = Source::EscapedBytes;
+        \\    const Source::Alias NarrowTooLong = "éxy";
+        \\    const Source::Wide WideTooLong = L"\u03A9" L"xy";
+        \\    const wstring<1> DirectTooLong = Source::WideText;
+        \\};
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 4), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_value_out_of_range, d.kind);
+}
+
+test "analyzer: string constant bounds must be positive integer expressions" {
+    var a = try parseAndAnalyze(
+        \\const string<0> Zero = "";
+        \\typedef wstring<-1> Negative;
+        \\const string<4 / 0> InvalidExpression = "";
+        \\const string<TRUE> InvalidType = "";
+        \\const string<Missing> Unknown = "";
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
+    for (a.diagnostics.items[0..4]) |d| try testing.expectEqual(DiagnosticKind.invalid_string_bound, d.kind);
+    try testing.expectEqual(DiagnosticKind.undeclared_identifier, a.diagnostics.items[4].kind);
 }
