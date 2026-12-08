@@ -705,7 +705,8 @@ const Generator = struct {
                         } else if (b == .boolean) {
                             try self.printI("pub const {s}: bool = {s};\n", .{ cname, if (v != 0) "true" else "false" });
                         } else {
-                            try self.printI("pub const {s}: {s} = {d} as {s};\n", .{ cname, ty, v, ty });
+                            const suffix: []const u8 = if (v > std.math.maxInt(i64)) "u64" else "";
+                            try self.printI("pub const {s}: {s} = {d}{s} as {s};\n", .{ cname, ty, v, suffix, ty });
                         }
                     },
                     .float => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),
@@ -725,7 +726,7 @@ const Generator = struct {
                         try self.printI("pub const {s}: {s} = {s}::{s};\n", .{ cname, eq, eq, member });
                         return;
                     }
-                    const iv: i64 = switch (c.value) {
+                    const iv: i128 = switch (c.value) {
                         .integer => |v| v,
                         else => 0,
                     };
@@ -734,7 +735,7 @@ const Generator = struct {
                 .bitmask => |bm| {
                     const bq = try self.qualifiedToRust(bm.qualified_name);
                     defer self.alloc.free(bq);
-                    const iv: i64 = switch (c.value) {
+                    const iv: i128 = switch (c.value) {
                         .integer => |v| v,
                         else => 0,
                     };
@@ -2240,7 +2241,8 @@ const Generator = struct {
                     if (disc.base == .boolean) {
                         break :blk self.alloc.dupe(u8, if (v != 0) "true" else "false");
                     }
-                    break :blk std.fmt.allocPrint(self.alloc, "({d} as {s})", .{ v, ty });
+                    const suffix: []const u8 = if (v > std.math.maxInt(i64)) "u64" else "";
+                    break :blk std.fmt.allocPrint(self.alloc, "({d}{s} as {s})", .{ v, suffix, ty });
                 }
                 if (disc == .named and disc.named == .enum_) {
                     const eq = try self.qualifiedToRust(disc.named.enum_.qualified_name);

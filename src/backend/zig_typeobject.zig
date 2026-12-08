@@ -745,7 +745,7 @@ fn encodeMinimalUnionMember(
         var labels = try alloc.alloc(i32, c.labels.len);
         defer alloc.free(labels);
         for (c.labels, 0..) |lbl, i| {
-            labels[i] = @intCast(resolveLabelValue(lbl, discriminant));
+            labels[i] = std.math.cast(i32, resolveLabelValue(lbl, discriminant)) orelse return error.TypeObjectUnionLabelOutOfRange;
         }
         std.mem.sort(i32, labels, {}, struct {
             fn lt(_: void, a: i32, b: i32) bool {
@@ -763,9 +763,9 @@ fn encodeMinimalUnionMember(
     enc.patchDheader(mum_dh);
 }
 
-/// Resolve a union case label to its i64 numeric value.
+/// Resolve a union case label to its numeric value.
 /// For enumerator labels, looks up the value in the discriminant's enum type.
-fn resolveLabelValue(label: ir.UnionLabel, discriminant: ir.TypeRef) i64 {
+fn resolveLabelValue(label: ir.UnionLabel, discriminant: ir.TypeRef) i128 {
     return switch (label) {
         .integer => |v| v,
         .boolean => |v| if (v) 1 else 0,

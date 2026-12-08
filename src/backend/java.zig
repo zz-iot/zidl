@@ -1221,6 +1221,7 @@ const Generator = struct {
                         .unsigned_short, .uint16 => return std.fmt.allocPrint(self.alloc, "((short){d})", .{v}),
                         else => {},
                     };
+                    if (v > std.math.maxInt(i64)) return std.fmt.allocPrint(self.alloc, "0x{X}L", .{@as(u64, @intCast(v))});
                     const suffix: []const u8 = if (resolved == .base and std.mem.eql(u8, baseToJavaType(resolved.base), "long")) "L" else "";
                     return std.fmt.allocPrint(self.alloc, "{d}{s}", .{ v, suffix });
                 },
@@ -1775,6 +1776,7 @@ const Generator = struct {
             .base => |b| b == .float,
             else => false,
         };
+        const is_double = type_ref == .base and (type_ref.base == .double or type_ref.base == .long_double);
 
         switch (val) {
             .enumerator => |name| {
@@ -1783,7 +1785,11 @@ const Generator = struct {
                 try self.print("{s}.{s}", .{ enum_type, name });
             },
             .integer => |v| {
-                if (is_long) {
+                if (is_float or is_double) {
+                    try self.print("{d}.0{s}", .{ v, if (is_float) "f" else "" });
+                } else if (is_long and v > std.math.maxInt(i64)) {
+                    try self.print("0x{X}L", .{@as(u64, @intCast(v))});
+                } else if (is_long) {
                     try self.print("{d}L", .{v});
                 } else if (v > std.math.maxInt(i32) or v < std.math.minInt(i32)) {
                     // Doesn't fit as a Java `int` decimal literal — e.g. an IDL
@@ -1793,7 +1799,7 @@ const Generator = struct {
                     // accept hex/octal int literals covering the full 32-bit
                     // bit pattern (top bit becomes the sign bit), so re-render
                     // in hex instead of decimal.
-                    const as_u32: u32 = @truncate(@as(u64, @bitCast(v)));
+                    const as_u32: u32 = @truncate(@as(u128, @bitCast(v)));
                     try self.print("0x{X}", .{as_u32});
                 } else {
                     try self.print("{d}", .{v});
@@ -12377,7 +12383,7 @@ test "java: a @static's JNI bridge has no receiver and boxes a borrowed result" 
 /// signed, so an unsigned value beyond the signed range (an `unsigned long`
 /// 0xFFFFFFFF, say) is written as its bit pattern in hex, as constants are,
 /// and cast for a `short` or `byte` field. Caller owns the result.
-fn javaIntegerDefault(alloc: std.mem.Allocator, v: i64, tr: ir.TypeRef) ![]u8 {
+fn javaIntegerDefault(alloc: std.mem.Allocator, v: i128, tr: ir.TypeRef) ![]u8 {
     const b = switch (tr) {
         .base => |b| b,
         .named => |td| switch (td) {
@@ -12386,9 +12392,12 @@ fn javaIntegerDefault(alloc: std.mem.Allocator, v: i64, tr: ir.TypeRef) ![]u8 {
         },
         else => return std.fmt.allocPrint(alloc, "{d}", .{v}),
     };
-    const bits: u64 = @bitCast(v);
+    const bits: u64 = @truncate(@as(u128, @bitCast(v)));
     return switch (b) {
-        .long_long, .int64, .unsigned_long_long, .uint64 => std.fmt.allocPrint(alloc, "{d}L", .{v}),
+        .long_long, .int64, .unsigned_long_long, .uint64 => if (v > std.math.maxInt(i64))
+            std.fmt.allocPrint(alloc, "0x{X}L", .{bits})
+        else
+            std.fmt.allocPrint(alloc, "{d}L", .{v}),
         .long, .int32, .unsigned_long, .uint32 => if (std.math.cast(i32, v) != null)
             std.fmt.allocPrint(alloc, "{d}", .{v})
         else

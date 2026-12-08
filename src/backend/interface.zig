@@ -363,14 +363,16 @@ pub const Options = struct {
     }
 };
 
-/// Format a signed integer as a portable C or C++ constant expression.
-pub fn cIntegerLiteral(value: i64) std.fmt.Alt(i64, writeCIntegerLiteral) {
+/// Format an IDL integer as a portable C or C++ constant expression.
+pub fn cIntegerLiteral(value: i128) std.fmt.Alt(i128, writeCIntegerLiteral) {
     return .{ .data = value };
 }
 
-fn writeCIntegerLiteral(value: i64, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+fn writeCIntegerLiteral(value: i128, writer: *std.Io.Writer) std.Io.Writer.Error!void {
     if (value == std.math.minInt(i64)) {
         try writer.writeAll("(-9223372036854775807LL - 1)");
+    } else if (value > std.math.maxInt(i64)) {
+        try writer.print("{d}ULL", .{value});
     } else {
         try writer.print("{d}", .{value});
     }

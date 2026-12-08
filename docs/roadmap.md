@@ -77,9 +77,8 @@ Features*.
   Scoped-name imports (`import ::Foo;`) are rejected with a diagnostic to use a
   quoted file import. Cross-module *entity*-interface flattening remains backend-specific
   (see `decisions.md`).
-- **64-bit unsigned integer expressions** — the constant evaluator uses signed 64-bit
-  integers. Positive literals above `INT64_MAX` require a wider representation through
-  parsing, evaluation, and code generation.
+- **XTypes union labels** — TypeObject metadata stores signed 32-bit labels. A union
+  label outside that range cannot be encoded in this metadata.
 
 ### C backend
 
