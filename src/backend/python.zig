@@ -3373,7 +3373,7 @@ const Generator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_ref, member });
             },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
-            .float => |f| std.fmt.allocPrint(self.alloc, "{d}", .{f}),
+            .float => |f| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(f)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
             .character => |c| formatPyStringLiteral(self.alloc, &.{c}),

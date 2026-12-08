@@ -709,7 +709,7 @@ const Generator = struct {
                             try self.printI("pub const {s}: {s} = {d}{s} as {s};\n", .{ cname, ty, v, suffix, ty });
                         }
                     },
-                    .float => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),
+                    .float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(v) }),
                     .boolean => |v| try self.printI("pub const {s}: bool = {s};\n", .{ cname, if (v) "true" else "false" }),
                     .character => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),
                     .wide_character => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),

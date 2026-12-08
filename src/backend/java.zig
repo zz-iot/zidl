@@ -1805,13 +1805,7 @@ const Generator = struct {
                     try self.print("{d}", .{v});
                 }
             },
-            .float => |v| {
-                if (is_float) {
-                    try self.print("{d}f", .{v});
-                } else {
-                    try self.print("{d}", .{v});
-                }
-            },
+            .float => |v| try self.print("{f}{s}", .{ interface.floatLiteral(v), if (is_float) "f" else "" }),
             .boolean => |v| try self.write(if (v) "true" else "false"),
             .character => |ch| {
                 if (std.ascii.isPrint(ch) and ch != '\'' and ch != '\\') {

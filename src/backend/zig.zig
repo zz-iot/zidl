@@ -3999,8 +3999,8 @@ const Generator = struct {
                 .{ c.name, zig_type, v },
             ),
             .float => |v| try self.print(
-                "pub const {s}: {s} = {d};\n",
-                .{ c.name, zig_type, v },
+                "pub const {s}: {s} = {f};\n",
+                .{ c.name, zig_type, interface.floatLiteral(v) },
             ),
             .boolean => |v| try self.print(
                 "pub const {s}: bool = {s};\n",

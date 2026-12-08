@@ -1530,7 +1530,15 @@ const Generator = struct {
                     try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) });
                 }
             },
-            .float => |v| try self.print("constexpr {s} {s}{{{d}}};\n", .{ cpp_type, c.name, v }),
+            .float => |v| {
+                const resolved = resolveTypeRef(c.type_ref);
+                const suffix: []const u8 = if (resolved == .base) switch (resolved.base) {
+                    .float => "f",
+                    .long_double => "L",
+                    else => "",
+                } else "";
+                try self.print("constexpr {s} {s}{{{f}{s}}};\n", .{ cpp_type, c.name, interface.floatLiteral(v), suffix });
+            },
             .boolean => |v| try self.print(
                 "constexpr bool {s}{{{s}}};\n",
                 .{ c.name, if (v) "true" else "false" },

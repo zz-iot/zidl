@@ -1521,8 +1521,8 @@ const Generator = struct {
                 .{ c_name, c_type, interface.cIntegerLiteral(v) },
             ),
             .float => |v| try self.print(
-                "#define {s} (({s}){d})\n",
-                .{ c_name, c_type, v },
+                "#define {s} (({s}){f})\n",
+                .{ c_name, c_type, interface.floatLiteral(v) },
             ),
             .boolean => |v| try self.print(
                 "#define {s} ({s})\n",
