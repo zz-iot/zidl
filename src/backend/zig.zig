@@ -3999,8 +3999,8 @@ const Generator = struct {
                 .{ c.name, zig_type, v },
             ),
             .float => |v| try self.print(
-                "pub const {s}: {s} = {d};\n",
-                .{ c.name, zig_type, v },
+                "pub const {s}: {s} = {f};\n",
+                .{ c.name, zig_type, interface.floatLiteral(v) },
             ),
             .boolean => |v| try self.print(
                 "pub const {s}: bool = {s};\n",
@@ -4701,7 +4701,7 @@ const Generator = struct {
     fn formatDefaultValueZig(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
-            .float => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
             .boolean => |v| self.alloc.dupe(u8, if (v) "true" else "false"),
             .character => |v| if (std.ascii.isPrint(v) and v != '\'' and v != '\\')
                 std.fmt.allocPrint(self.alloc, "'{c}'", .{v})

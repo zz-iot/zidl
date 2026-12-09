@@ -414,7 +414,7 @@ pub const Analyzer = struct {
         var initializer_enum: ?*const ast.EnumDcl = null;
         var initializer_length: ?usize = if (c.value == .literal) c.value.literal.string_length else null;
         const base = if (decl_type) |ty| if (ty == .base) ty.base else null else null;
-        const value: ?ConstValue = blk: {
+        var value: ?ConstValue = blk: {
             if (c.value == .scoped_name) {
                 const sym = (try self.resolveScopedName(&c.value.scoped_name)) orelse break :blk null;
                 initializer_enum = sym.enum_decl;
@@ -444,6 +444,25 @@ pub const Analyzer = struct {
                 try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer {d} is out of range for declared type '{s}'", .{ value.?.integer, @tagName(ty.base) });
                 return;
             }
+        }
+        if (base == .float and value != null) {
+            // References to this constant must observe its assigned binary32
+            // value. Widen only after rounding to the declared precision.
+            const rounded: f32 = switch (value.?) {
+                .integer => |n| @floatFromInt(n),
+                .float => |n| blk: {
+                    if (@abs(n) > std.math.floatMax(f32)) {
+                        try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer {e} is out of range for declared type 'float'", .{n});
+                        return;
+                    }
+                    break :blk @floatCast(n);
+                },
+                else => unreachable,
+            };
+            value = .{ .float = rounded };
+        } else if (base == .double and value != null and value.? == .integer) {
+            const rounded: f64 = @floatFromInt(value.?.integer);
+            value = .{ .float = rounded };
         }
         if (value) |v| {
             initializer_length = initializer_length orelse switch (v) {
@@ -2183,4 +2202,46 @@ test "analyzer: string constant bounds must be positive integer expressions" {
     try testing.expectEqual(@as(usize, 5), a.diagnostics.items.len);
     for (a.diagnostics.items[0..4]) |d| try testing.expectEqual(DiagnosticKind.invalid_string_bound, d.kind);
     try testing.expectEqual(DiagnosticKind.undeclared_identifier, a.diagnostics.items[4].kind);
+}
+
+test "analyzer: float constant initializers fit the resolved single-precision range" {
+    var a = try parseAndAnalyze(
+        \\typedef float FloatType;
+        \\typedef FloatType Alias;
+        \\const Alias Maximum = 3.4028234663852886e38;
+        \\const Alias Minimum = -3.4028234663852886e38;
+        \\const Alias Approximation = 0.1;
+        \\const Alias Tie = 16777217.0;
+        \\const Alias IntegerTie = 16777217;
+        \\const double FromFloat = Tie;
+        \\const double FromIntegerFloat = IntegerTie + 1.0;
+        \\const Alias Small = -1e-80;
+        \\const double DoubleValue = 1e39;
+        \\const float TooLarge = DoubleValue;
+        \\const Alias TooNegative = -1e39;
+        \\const Alias Product = 1e20 * 1e20;
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 3), a.diagnostics.items.len);
+    for (a.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.const_value_out_of_range, d.kind);
+    try testing.expectEqual(@as(f64, 16777216), a.global_scope.lookupLocal("fromfloat").?.const_value.?.float);
+    try testing.expectEqual(@as(f64, 16777217), a.global_scope.lookupLocal("fromintegerfloat").?.const_value.?.float);
+    const small = a.global_scope.lookupLocal("small").?.const_value.?.float;
+    try testing.expectEqual(@as(u64, 1) << 63, @as(u64, @bitCast(small)));
+}
+
+test "analyzer: double constant references observe binary64 rounding" {
+    var a = try parseAndAnalyze(
+        \\typedef double DoubleType;
+        \\const DoubleType Rounded = 9007199254740993;
+        \\const double Difference = Rounded - 9007199254740992;
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 0), a.diagnostics.items.len);
+    try testing.expectEqual(@as(f64, 9007199254740992), a.global_scope.lookupLocal("rounded").?.const_value.?.float);
+    try testing.expectEqual(@as(f64, 0), a.global_scope.lookupLocal("difference").?.const_value.?.float);
 }

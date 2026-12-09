@@ -378,6 +378,17 @@ fn writeCIntegerLiteral(value: i128, writer: *std.Io.Writer) std.Io.Writer.Error
     }
 }
 
+/// Render a floating-point constant as a floating-point token even when
+/// its shortest decimal representation has no fractional digits.
+pub fn floatLiteral(value: f64) std.fmt.Alt(f64, writeFloatLiteral) {
+    return .{ .data = value };
+}
+
+fn writeFloatLiteral(value: f64, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print("{d}", .{value});
+    if (@trunc(value) == value) try writer.writeAll(".0");
+}
+
 /// Map an imported IDL module name to the generated C/C++ include stem.
 /// Most modules use their lowercase name. DDS -> dcps is the only known
 /// historical filename mismatch; add an Options-provided override map here if

@@ -1805,13 +1805,7 @@ const Generator = struct {
                     try self.print("{d}", .{v});
                 }
             },
-            .float => |v| {
-                if (is_float) {
-                    try self.print("{d}f", .{v});
-                } else {
-                    try self.print("{d}", .{v});
-                }
-            },
+            .float => |v| try self.print("{f}{s}", .{ interface.floatLiteral(v), if (is_float) "f" else "" }),
             .boolean => |v| try self.write(if (v) "true" else "false"),
             .character => |ch| {
                 if (std.ascii.isPrint(ch) and ch != '\'' and ch != '\\') {
@@ -3451,12 +3445,10 @@ const Generator = struct {
     fn formatDefaultValueJava(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| javaIntegerDefault(self.alloc, v, type_ref),
-            .float => |v| switch (type_ref) {
-                .base => |b| switch (b) {
-                    .float => std.fmt.allocPrint(self.alloc, "{d}f", .{v}),
-                    else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
-                },
-                else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .float => |v| blk: {
+                const resolved = cdr_skip.resolveAlias(type_ref);
+                const suffix = if (resolved == .base and resolved.base == .float) "f" else "";
+                break :blk std.fmt.allocPrint(self.alloc, "{f}{s}", .{ interface.floatLiteral(v), suffix });
             },
             .boolean => |v| self.alloc.dupe(u8, if (v) "true" else "false"),
             .character => |v| if (std.ascii.isPrint(v) and v != '\'' and v != '\\')

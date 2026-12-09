@@ -340,8 +340,8 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         assert "18446744073709551615ULL" in (root / "wide_cpp" / "wide_values_cdr.cpp").read_text()
         java = (root / "wide_java" / "Wide_values.java").read_text()
         assert "0xFFFFFFFFFFFFFFFFL" in java
-        assert "18446744073709551615.0;" in java
-        assert "18446744073709551615.0f;" in java
+        assert "18446744073709552000.0;" in java
+        assert "18446744073709552000.0f;" in java
         assert "-9223372036854775808L" in java
         assert "this.upper = 0xFFFFFFFFFFFFFFFFL;" in java
         python = (root / "wide_python" / "wide_values.py").read_text()
@@ -411,6 +411,100 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         ):
             write(bounded, f"const string<1> Bad = {literal};")
             fails(generate(bounded, out="fail"), diagnostic)
+
+
+        write("shared/float_types.idl", """
+            module FloatTypes { typedef float Scale; };
+        """)
+        write("branch/float_aliases.idl", """
+            import "float_types.idl";
+            module FloatAliases {
+                typedef FloatTypes::Scale Factor;
+                const Factor Tie = 16777217.0;
+                const Factor IntegerTie = 16777217;
+                typedef double DoubleFactor;
+                const DoubleFactor DoubleTie = 9007199254740993;
+            };
+        """)
+        floats = write("float_constants.idl", """
+            import "branch/float_aliases.idl";
+            module Consumer {
+                const FloatAliases::Factor Approximation = 0.1;
+                const double FromFloat = FloatAliases::Tie;
+                const double FromIntegerFloat = FloatAliases::IntegerTie + 1.0;
+                const double FromDouble = FloatAliases::DoubleTie - 9007199254740992;
+                const double Large = 1e39;
+            };
+        """)
+        succeeds(generate(floats))
+        header = (root / "gen" / "float_constants.hpp").read_text()
+        assert "FromFloat{16777216.0}" in header
+        assert "FromIntegerFloat{16777217.0}" in header
+        assert "FromDouble{0.0}" in header
+        write(floats, """
+            import "branch/float_aliases.idl";
+            module Consumer {
+                const double Large = 1e39;
+                const FloatAliases::Factor TooLarge = Large;
+            };
+        """)
+        fails(generate(floats, out="fail"), "out of range for declared type 'float'")
+
+
+        limits = write("float_limits.idl", """
+            module Floats {
+                typedef float Scale;
+                const Scale Maximum = 3.4028234663852886e38;
+                const Scale Small = -1e-80;
+                const Scale Approximation = 0.1;
+                const Scale LargeInteger = 2147483647;
+                const double SignedZero = -0.0;
+                struct Defaults {
+                    @default(LargeInteger) Scale large;
+                    @default(Small) Scale small;
+                    @default(SignedZero) double doubleZero;
+                };
+            };
+        """)
+        for backend in ("c", "cpp", "java", "python", "rust", "zig"):
+            flags = () if backend == "c" else ("--no-typesupport",)
+            succeeds(generate(limits, backend, f"limits_{backend}", flags))
+        c_defaults = root / "limits_c" / "float_limits_cdr.c"
+        c_source = c_defaults.read_text()
+        assert "_v->large = 2147483648.0f;" in c_source
+        assert "_v->small = -0.0f;" in c_source
+        assert "_v->doubleZero = -0.0;" in c_source
+        if cc:
+            subprocess.run(
+                [cc, "-std=c11", "-Werror", "-pedantic-errors", "-fsyntax-only",
+                 "-I", cdr_include, c_defaults], cwd=root, check=True,
+            )
+        java = (root / "limits_java" / "Float_limits.java").read_text()
+        assert "this.large = 2147483648.0f;" in java
+        assert "this.small = -0.0f;" in java
+        for extension, compiler, language, standard, expression in (
+            ("h", cc, "c", "c11", "Floats_Maximum"),
+            ("hpp", cxx, "c++", "c++20", "Floats::Maximum"),
+        ):
+            if compiler:
+                backend = "c" if language == "c" else "cpp"
+                subprocess.run(
+                    [compiler, "-x", language, f"-std={standard}", "-pedantic-errors",
+                     "-Werror", "-fsyntax-only", "-I", f"limits_{backend}", "-I", cdr_include, "-"],
+                    cwd=root, input=f'#include "float_limits.{extension}"\n'
+                    f"float read_maximum(void) {{ return {expression}; }}\n",
+                    text=True, check=True,
+                )
+        subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import math; from float_limits import Floats; "
+             "assert Floats.Maximum > 3e38 and isinstance(Floats.Maximum, float); "
+             "assert Floats.Small == 0 and math.copysign(1, Floats.Small) == -1; "
+             "defaults = Floats.Defaults(); "
+             "assert defaults.large == 2147483648.0; "
+             "assert math.copysign(1, defaults.small) == -1"],
+            cwd=root / "limits_python", check=True,
+        )
 
 
 if __name__ == "__main__":
