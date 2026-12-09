@@ -642,6 +642,13 @@ const Generator = struct {
                             return std.fmt.allocPrint(self.alloc, "{s}({d})", .{ bq, v });
                         }
                     },
+                    .long_float => |v| {
+                        if (resolved == .base and resolved.base == .float) {
+                            const single = try interface.checkedFloatCast(f32, v);
+                            return std.fmt.allocPrint(self.alloc, "{f}_f32", .{interface.floatLiteral(single)});
+                        }
+                        return std.fmt.allocPrint(self.alloc, "{f}_f64", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))});
+                    },
                     .float => |v| {
                         if (resolved == .base and resolved.base == .float) {
                             return std.fmt.allocPrint(self.alloc, "{f}_f32", .{interface.floatLiteral(v)});
@@ -709,6 +716,7 @@ const Generator = struct {
                             try self.printI("pub const {s}: {s} = {d}{s} as {s};\n", .{ cname, ty, v, suffix, ty });
                         }
                     },
+                    .long_float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(try interface.checkedFloatCast(f64, v)) }),
                     .float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(v) }),
                     .boolean => |v| try self.printI("pub const {s}: bool = {s};\n", .{ cname, if (v) "true" else "false" }),
                     .character => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),

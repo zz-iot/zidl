@@ -287,6 +287,7 @@ const Generator = struct {
             try self.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
         }
         try self.write("#include <cstdint>\n");
+        if (interface.itemsNeedLongFloatGuard(spec.items)) try self.write("#include <float.h>\n");
         try self.write("#include <string>\n");
         try self.write("#include <vector>\n");
         if (self.opts.cpp_pmr_containers) try self.write("#include <memory_resource>\n");
@@ -1530,6 +1531,12 @@ const Generator = struct {
                     try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) });
                 }
             },
+            .long_float => |v| {
+                const guarded = interface.needsLongFloatGuard(v);
+                if (guarded) try interface.longFloatGuard(print, self, c.qualified_name, v);
+                try self.print("constexpr {s} {s}{{{f}L}};\n", .{ cpp_type, c.name, interface.longFloatLiteral(v) });
+                if (guarded) try self.write("#endif\n");
+            },
             .float => |v| {
                 const resolved = resolveTypeRef(c.type_ref);
                 const suffix: []const u8 = if (resolved == .base) switch (resolved.base) {
@@ -1667,6 +1674,7 @@ const Generator = struct {
     fn formatDefaultValueCpp(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
+            .long_float => |v| interface.cLongFloatDefault(self.alloc, v, cdr_skip.resolveAlias(type_ref)),
             .float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";

@@ -81,6 +81,7 @@ pub const SymbolTag = enum {
 pub const ConstValue = union(enum) {
     integer: i128,
     float: f64,
+    long_float: f128,
     /// Fixed-point kept as source text; complex precision rules handled later.
     fixed_pt: []const u8,
     boolean: bool,

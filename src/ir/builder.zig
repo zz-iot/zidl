@@ -1080,7 +1080,7 @@ const Builder = struct {
         for (members) |*m| {
             const raw_ref = try self.resolveTypeRef(&m.type_spec, module_qpath, scope);
             const type_ref = self.applyBoundAnnotations(raw_ref, m.annotations);
-            const member_anns = try self.interpretMemberAnnotations(m.annotations, scope);
+            const member_anns = try self.interpretMemberAnnotations(m.annotations, scope, type_ref);
             // @pl_repeated is only valid on sequence types.
             if (member_anns.is_pl_repeated) {
                 switch (type_ref) {
@@ -1121,7 +1121,7 @@ const Builder = struct {
                 .span = uc.span,
                 .type_ref = self.applyBoundAnnotations(raw_case_ref, uc.annotations),
                 .dimensions = try self.extractDimensions(&uc.declarator, scope),
-                .annotations = try self.interpretMemberAnnotations(uc.annotations, scope),
+                .annotations = try self.interpretMemberAnnotations(uc.annotations, scope, raw_case_ref),
             });
         }
         return list.toOwnedSlice(self.alloc);
@@ -1407,6 +1407,7 @@ const Builder = struct {
             .enumerator => |name| .{ .scoped_name = try self.alloc.dupe(u8, name) },
             .integer => |v| .{ .integer = v },
             .float => |v| .{ .float = v },
+            .long_float => |v| .{ .long_float = v },
             .fixed_pt => |v| .{ .fixed_pt = try self.alloc.dupe(u8, v) },
             .boolean => |v| .{ .boolean = v },
             .character => |v| .{ .character = v },
@@ -1416,7 +1417,7 @@ const Builder = struct {
         };
     }
 
-    fn interpretMemberAnnotations(self: *Builder, annotations: []const ast.AnnotationAppl, scope: *const Scope) !ir.MemberAnnotations {
+    fn interpretMemberAnnotations(self: *Builder, annotations: []const ast.AnnotationAppl, scope: *const Scope, type_ref: ir.TypeRef) !ir.MemberAnnotations {
         var result = ir.MemberAnnotations{};
         var raw: std.ArrayListUnmanaged(ir.RawAnnotation) = .empty;
         for (annotations) |*a| {
@@ -1453,7 +1454,7 @@ const Builder = struct {
             } else if (std.ascii.eqlIgnoreCase(name, "pl_repeated")) {
                 result.is_pl_repeated = true;
             } else if (std.ascii.eqlIgnoreCase(name, "default")) {
-                result.default_value = try extractDefaultParam(self.alloc, &a.params);
+                result.default_value = try extractDefaultParam(self.alloc, &a.params, scope, type_ref);
                 result.default_constant = try self.resolveDefaultConstant(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "bound") or
                 std.ascii.eqlIgnoreCase(name, "max"))
@@ -1790,7 +1791,12 @@ fn extractU64Param(params: *const ast.AnnotationApplParams) ?u64 {
 
 /// Extract the value from a `@default(V)` annotation parameter.
 /// Accepts both positional (`@default(7400)`) and named (`@default(value=7400)`) forms.
-fn extractDefaultParam(alloc: std.mem.Allocator, params: *const ast.AnnotationApplParams) !?ir.AnnotationParamValue {
+fn extractDefaultParam(
+    alloc: std.mem.Allocator,
+    params: *const ast.AnnotationApplParams,
+    scope: *const Scope,
+    type_ref: ir.TypeRef,
+) !?ir.AnnotationParamValue {
     const expr: *const ast.ConstExpr = switch (params.*) {
         .none => return null,
         .positional => |*e| e,
@@ -1801,7 +1807,21 @@ fn extractDefaultParam(alloc: std.mem.Allocator, params: *const ast.AnnotationAp
             return null;
         },
     };
+    const resolved = ir.resolveAlias(type_ref);
+    if (resolved == .base and resolved.base == .long_double and isFloatingLiteral(expr)) {
+        var diagnostics: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
+        const value = try const_eval.evaluateForType(expr, scope, alloc, &diagnostics, .long_double);
+        return .{ .long_float = value.long_float };
+    }
     return extractAnnotationParamValue(alloc, expr);
+}
+
+fn isFloatingLiteral(expr: *const ast.ConstExpr) bool {
+    return switch (expr.*) {
+        .literal => |lit| lit.value == .floating_pt,
+        .unary => |unary| unary.op != .bitwise_not and isFloatingLiteral(unary.operand),
+        else => false,
+    };
 }
 
 /// Extract a single annotation parameter value from an AST const expression.
@@ -1814,7 +1834,7 @@ fn extractAnnotationParamValue(
     return switch (expr.*) {
         .literal => |lit| switch (lit.value) {
             .integer => |v| .{ .integer = v },
-            .floating_pt => |v| .{ .float = v },
+            .floating_pt => |v| .{ .float = std.fmt.parseFloat(f64, v) catch return null },
             .fixed_pt => |v| .{ .fixed_pt = try alloc.dupe(u8, v) },
             .character => |v| .{ .character = v },
             .wide_character => |v| .{ .wide_character = v },

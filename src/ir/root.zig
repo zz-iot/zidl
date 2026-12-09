@@ -16,6 +16,7 @@ pub const Spec = types.Spec;
 pub const ModuleItem = types.ModuleItem;
 pub const Module = types.Module;
 pub const TypeDecl = types.TypeDecl;
+pub const resolveAlias = types.resolveAlias;
 pub const TypeRef = types.TypeRef;
 pub const Extensibility = types.Extensibility;
 pub const TypeAnnotations = types.TypeAnnotations;

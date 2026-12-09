@@ -22,6 +22,7 @@ pub const EvalError = error{
     NotAConst,
     /// Integer overflow or similar arithmetic problem.
     Overflow,
+    InvalidFloat,
     /// Division or modulo by zero.
     DivByZero,
     /// Shift amount is negative or too large.
@@ -50,8 +51,7 @@ pub fn evaluateForType(
     diags: *std.ArrayListUnmanaged(Diagnostic),
     base: ?ast.BaseTypeSpec,
 ) EvalError!ConstValue {
-    const unsigned_64 = base == .unsigned_long_long or base == .uint64;
-    return evaluateExpr(expr, lookup_scope, alloc, diags, unsigned_64);
+    return evaluateExpr(expr, lookup_scope, alloc, diags, base);
 }
 
 fn evaluateExpr(
@@ -59,13 +59,13 @@ fn evaluateExpr(
     lookup_scope: *const Scope,
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
-    unsigned_64: bool,
+    base: ?ast.BaseTypeSpec,
 ) EvalError!ConstValue {
     switch (expr.*) {
-        .literal => |lit| return evalLiteral(&lit),
+        .literal => |lit| return evalLiteral(&lit, base),
         .scoped_name => |sn| return evalScopedName(&sn, lookup_scope, diags),
-        .unary => |u| return evalUnary(u.op, u.operand, lookup_scope, alloc, diags, unsigned_64),
-        .binary => |b| return evalBinary(b.op, b.left, b.right, lookup_scope, alloc, diags, unsigned_64),
+        .unary => |u| return evalUnary(u.op, u.operand, lookup_scope, alloc, diags, base),
+        .binary => |b| return evalBinary(b.op, b.left, b.right, lookup_scope, alloc, diags, base),
     }
 }
 
@@ -73,10 +73,19 @@ fn evaluateExpr(
 // Literal evaluation
 // ============================================================================
 
-fn evalLiteral(lit: *const ast.Literal) EvalError!ConstValue {
+fn evalLiteral(lit: *const ast.Literal, base: ?ast.BaseTypeSpec) EvalError!ConstValue {
     return switch (lit.value) {
         .integer => |v| .{ .integer = v },
-        .floating_pt => |v| if (std.math.isFinite(v)) .{ .float = v } else error.Overflow,
+        .floating_pt => |source| blk: {
+            if (base != .long_double) {
+                const narrow = std.fmt.parseFloat(f64, source) catch return error.InvalidFloat;
+                if (std.math.isFinite(narrow)) break :blk .{ .float = narrow };
+                if (base == .double or base == .float) return error.Overflow;
+            }
+            const wide = std.fmt.parseFloat(f128, source) catch return error.InvalidFloat;
+            if (!std.math.isFinite(wide)) return error.Overflow;
+            break :blk .{ .long_float = wide };
+        },
         .fixed_pt => |v| .{ .fixed_pt = v },
         .character => |v| .{ .character = v },
         .wide_character => |v| .{ .wide_character = v },
@@ -141,18 +150,19 @@ fn evalUnary(
     lookup_scope: *const Scope,
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
-    unsigned_64: bool,
+    base: ?ast.BaseTypeSpec,
 ) EvalError!ConstValue {
-    const val = try evaluateExpr(operand, lookup_scope, alloc, diags, unsigned_64);
+    const val = try evaluateExpr(operand, lookup_scope, alloc, diags, base);
     return switch (op) {
         .positive => val,
         .negate => switch (val) {
             .integer => |v| checkedInteger(-v),
             .float => |v| .{ .float = -v },
+            .long_float => |v| .{ .long_float = -v },
             else => EvalError.Overflow,
         },
         .bitwise_not => switch (val) {
-            .integer => |v| if ((unsigned_64 and v >= 0) or v > std.math.maxInt(i64))
+            .integer => |v| if (((base == .uint64 or base == .unsigned_long_long) and v >= 0) or v > std.math.maxInt(i64))
                 .{ .integer = ~@as(u64, @intCast(v)) }
             else
                 checkedInteger(~v),
@@ -172,13 +182,13 @@ fn evalBinary(
     lookup_scope: *const Scope,
     alloc: std.mem.Allocator,
     diags: *std.ArrayListUnmanaged(Diagnostic),
-    unsigned_64: bool,
+    base: ?ast.BaseTypeSpec,
 ) EvalError!ConstValue {
-    const lv = try evaluateExpr(left, lookup_scope, alloc, diags, unsigned_64);
-    const rv = try evaluateExpr(right, lookup_scope, alloc, diags, unsigned_64);
+    const lv = try evaluateExpr(left, lookup_scope, alloc, diags, base);
+    const rv = try evaluateExpr(right, lookup_scope, alloc, diags, base);
 
     switch (op) {
-        .add, .sub, .mul, .div => return evalArithmetic(op, lv, rv),
+        .add, .sub, .mul, .div => return evalArithmetic(op, lv, rv, base),
         .mod => {
             const r = intVal(rv) catch return EvalError.Overflow;
             if (r == 0) return EvalError.DivByZero;
@@ -221,20 +231,12 @@ fn intVal(v: ConstValue) error{NotInt}!i128 {
     };
 }
 
-fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue) EvalError!ConstValue {
+fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue, base: ?ast.BaseTypeSpec) EvalError!ConstValue {
+    if (lv == .long_float or rv == .long_float or (base == .long_double and (lv == .float or rv == .float))) {
+        return .{ .long_float = try floatArithmetic(op, try floatVal(f128, lv), try floatVal(f128, rv)) };
+    }
     if (lv == .float or rv == .float) {
-        const l = try floatVal(lv);
-        const r = try floatVal(rv);
-        if (op == .div and r == 0) return error.DivByZero;
-        const value = switch (op) {
-            .add => l + r,
-            .sub => l - r,
-            .mul => l * r,
-            .div => l / r,
-            else => unreachable,
-        };
-        if (!std.math.isFinite(value)) return error.Overflow;
-        return .{ .float = value };
+        return .{ .float = try floatArithmetic(op, try floatVal(f64, lv), try floatVal(f64, rv)) };
     }
     const l = intVal(lv) catch return error.Overflow;
     const r = intVal(rv) catch return error.Overflow;
@@ -248,9 +250,23 @@ fn evalArithmetic(op: ast.BinaryOp, lv: ConstValue, rv: ConstValue) EvalError!Co
     });
 }
 
-fn floatVal(v: ConstValue) error{Overflow}!f64 {
+fn floatArithmetic(op: ast.BinaryOp, l: anytype, r: @TypeOf(l)) EvalError!@TypeOf(l) {
+    if (op == .div and r == 0) return error.DivByZero;
+    const result = switch (op) {
+        .add => l + r,
+        .sub => l - r,
+        .mul => l * r,
+        .div => l / r,
+        else => unreachable,
+    };
+    if (!std.math.isFinite(result)) return error.Overflow;
+    return result;
+}
+
+fn floatVal(comptime T: type, v: ConstValue) error{Overflow}!T {
     return switch (v) {
-        .float => |f| f,
+        .float => |f| @floatCast(f),
+        .long_float => |f| @floatCast(f),
         .integer => |i| @floatFromInt(i),
         else => error.Overflow,
     };
@@ -377,15 +393,15 @@ test "const_eval: bitwise ops" {
 }
 
 test "constant arithmetic selects the operand domain before evaluating" {
-    try testing.expectEqual(@as(i64, 98), (try evalArithmetic(.add, .{ .character = 'a' }, .{ .integer = 1 })).integer);
+    try testing.expectEqual(@as(i64, 98), (try evalArithmetic(.add, .{ .character = 'a' }, .{ .integer = 1 }, null)).integer);
     const half: ConstValue = .{ .float = 0.5 };
     const two: ConstValue = .{ .integer = 2 };
-    try testing.expectEqual(@as(f64, 2.5), (try evalArithmetic(.add, half, two)).float);
-    try testing.expectEqual(@as(f64, 1.5), (try evalArithmetic(.sub, two, half)).float);
-    try testing.expectEqual(@as(f64, 1), (try evalArithmetic(.mul, half, two)).float);
-    try testing.expectEqual(@as(f64, 4), (try evalArithmetic(.div, two, half)).float);
-    try testing.expectError(error.Overflow, evalArithmetic(.mul, .{ .float = 1e308 }, .{ .float = 1e308 }));
-    try testing.expectError(error.DivByZero, evalArithmetic(.div, half, .{ .integer = 0 }));
+    try testing.expectEqual(@as(f64, 2.5), (try evalArithmetic(.add, half, two, null)).float);
+    try testing.expectEqual(@as(f64, 1.5), (try evalArithmetic(.sub, two, half, null)).float);
+    try testing.expectEqual(@as(f64, 1), (try evalArithmetic(.mul, half, two, null)).float);
+    try testing.expectEqual(@as(f64, 4), (try evalArithmetic(.div, two, half, null)).float);
+    try testing.expectError(error.Overflow, evalArithmetic(.mul, .{ .float = 1e308 }, .{ .float = 1e308 }, null));
+    try testing.expectError(error.DivByZero, evalArithmetic(.div, half, .{ .integer = 0 }, null));
 }
 
 test "const_eval: left shifts reject overflow and invalid counts" {

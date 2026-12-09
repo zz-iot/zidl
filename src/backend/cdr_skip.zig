@@ -124,24 +124,7 @@ fn bitBoundWidth(bound: ?u16) usize {
 
 // ── XCDR2 collection rules (shared by the C and C++ backends) ────────────────
 
-/// Follow dimension-less typedefs to the aliased type. Stops at an array
-/// typedef, which is a distinct (array) type.
-pub fn resolveAlias(tr: ir.TypeRef) ir.TypeRef {
-    var t = tr;
-    while (true) {
-        switch (t) {
-            .named => |td| switch (td) {
-                .typedef => |td2| if (td2.dimensions.len == 0) {
-                    t = td2.type_ref;
-                    continue;
-                },
-                else => {},
-            },
-            else => {},
-        }
-        return t;
-    }
-}
+pub const resolveAlias = ir.resolveAlias;
 
 /// Promote only boolean union selectors to int. Switching directly on bool
 /// triggers strict compiler warnings; an explicit cast preserves its 0/1 value.

@@ -244,6 +244,7 @@ const Generator = struct {
             try self.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
         }
         try self.write("#include <stdint.h>\n");
+        if (interface.itemsNeedLongFloatGuard(spec.items)) try self.write("#include <float.h>\n");
         try self.write("#include <stdbool.h>\n");
         if (!self.opts.no_typesupport) {
             try self.write("#include \"zidl_cdr.h\"\n");
@@ -1520,6 +1521,12 @@ const Generator = struct {
                 "#define {s} (({s}){f})\n",
                 .{ c_name, c_type, interface.cIntegerLiteral(v) },
             ),
+            .long_float => |v| {
+                const guarded = interface.needsLongFloatGuard(v);
+                if (guarded) try interface.longFloatGuard(print, self, c.qualified_name, v);
+                try self.print("#define {s} (({s}){f}L)\n", .{ c_name, c_type, interface.longFloatLiteral(v) });
+                if (guarded) try self.write("#endif\n");
+            },
             .float => |v| try self.print(
                 "#define {s} (({s}){f})\n",
                 .{ c_name, c_type, interface.floatLiteral(v) },
@@ -5731,6 +5738,7 @@ const CdrGenerator = struct {
     fn defaultValueToC(self: *CdrGenerator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
+            .long_float => |v| interface.cLongFloatDefault(self.alloc, v, cdr_skip.resolveAlias(type_ref)),
             .float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";

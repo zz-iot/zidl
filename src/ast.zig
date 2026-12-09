@@ -160,7 +160,7 @@ pub const BinaryOp = enum {
 /// precision rules are complex and should be handled in semantic analysis.
 pub const LiteralValue = union(enum) {
     integer: i128,
-    floating_pt: f64,
+    floating_pt: []const u8,
     /// Source text of the literal including the 'd'/'D' suffix, e.g. "3.14d".
     /// Semantic analysis is responsible for parsing the exact value.
     fixed_pt: []const u8,

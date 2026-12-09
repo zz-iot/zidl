@@ -451,6 +451,89 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(floats, out="fail"), "out of range for declared type 'float'")
 
 
+        write("shared/extended.idl", """
+            module Extended {
+                typedef long double Precision;
+                const Precision Precise = 1.0 + 8.67361737988403547205962240695953369140625e-19;
+            };
+        """)
+        write("branch/extended_import.idl", 'import "extended.idl";')
+        extended = write("extended_use.idl", """
+            import "branch/extended_import.idl";
+            module Consumer {
+                const Extended::Precision Delta = Extended::Precise - 1.0;
+                const double Narrowed = Delta;
+                struct Defaults {
+                    @default(Delta) double value;
+                    @default(Delta) Extended::Precision namedWide;
+                    @default(value=8.67361737988403547205962240695953369140625e-19)
+                        Extended::Precision inlineWide;
+                    @default(-0.0) Extended::Precision signedZero;
+                };
+            };
+        """)
+        for backend in ("c", "cpp", "java", "python", "rust", "zig"):
+            succeeds(generate(extended, backend, f"extended_{backend}", ("--no-typesupport",)))
+        header = (root / "extended_cpp" / "extended_use.hpp").read_text()
+        assert "Delta{8.673617379884035" in header and "e-19L};" in header
+        assert "Narrowed{0.0000000000000000008673617379884035}" in header
+        java = (root / "extended_java" / "Extended_use.java").read_text()
+        assert "this.value = 0.0000000000000000008673617379884035;" in java
+        for backend, filename, literal, zero in (
+            ("cpp", "extended_use.hpp", "8.673617379884035472059622406959534e-19L", "-0e0L"),
+            ("zig", "extended_use.zig", "8.673617379884035472059622406959534e-19", "-0e0"),
+            ("java", "Extended_use.java", "0.0000000000000000008673617379884035", "-0.0"),
+            ("python", "extended_use.py", "0.0000000000000000008673617379884035", "-0.0"),
+            ("rust", "extended_use.rs", "0.0000000000000000008673617379884035_f64", "-0.0_f64"),
+        ):
+            source = (root / f"extended_{backend}" / filename).read_text()
+            lines = source.splitlines()
+            named_value = "Delta" if backend in ("cpp", "zig") else literal
+            assert any("namedWide" in line and named_value in line for line in lines), backend
+            assert any("inlineWide" in line and literal in line for line in lines), backend
+            assert any("signedZero" in line and zero in line for line in source.splitlines()), backend
+
+        extended_range = write("extended_range.idl", """
+            module ExtendedRange {
+                const long double Large = -1e400;
+                const long double AboveDoubleMax = 1.7976931348623158e308;
+            };
+        """)
+        for backend in ("c", "cpp", "zig"):
+            succeeds(generate(extended_range, backend, f"range_{backend}", ("--no-typesupport",)))
+        for backend in ("java", "python", "rust"):
+            fails(generate(extended_range, backend, "fail", ("--no-typesupport",)), "LongDoubleOutOfRange")
+
+        for compiler, language, standard, directory, header, constant in (
+            (cc, "c", "c11", "range_c", "extended_range.h", "ExtendedRange_Large"),
+            (cxx, "c++", "c++20", "range_cpp", "extended_range.hpp", "ExtendedRange::Large"),
+        ):
+            if not compiler:
+                continue
+            include = f'#include "{header}"\n'
+            command = [compiler, "-x", language, f"-std={standard}", "-I", directory]
+            narrow = subprocess.run(
+                [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
+                input="#include <float.h>\n#undef LDBL_MAX_EXP\n#undef LDBL_MANT_DIG\n"
+                      "#define LDBL_MAX_EXP 1024\n#define LDBL_MANT_DIG 53\n" + include,
+            )
+            assert narrow.returncode != 0
+            for name in ("Large", "AboveDoubleMax"):
+                assert f"constant ExtendedRange::{name} exceeds the target range" in narrow.stderr
+            wide = subprocess.run(
+                [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
+                input="#include <float.h>\n#undef LDBL_MAX_EXP\n#undef LDBL_MANT_DIG\n"
+                      "#define LDBL_MAX_EXP 16384\n#define LDBL_MANT_DIG 64\n" + include,
+            )
+            assert wide.returncode == 0, wide.stderr
+            native = subprocess.run(
+                [*command, "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
+                cwd=root, text=True, capture_output=True,
+                input="#include <float.h>\n#if LDBL_MAX_EXP > 1329\n" + include
+                      + f"long double read_large(void) {{ return {constant}; }}\n#endif\n",
+            )
+            assert native.returncode == 0, native.stderr
+
         limits = write("float_limits.idl", """
             module Floats {
                 typedef float Scale;

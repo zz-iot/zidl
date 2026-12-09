@@ -80,6 +80,16 @@ Features*.
 - **XTypes union labels** — TypeObject metadata stores signed 32-bit labels. A union
   label outside that range cannot be encoded in this metadata.
 
+- **Portable binary128 for IDL `long double`** — make the lossless mapping the
+  default for generated constants, defaults, and fields when binary128 CDR
+  support ships. Use Zig `f128` in Zig bindings and a caller-owned 16-byte
+  value with a documented byte order across the `zidl_cdr` C ABI. C, C++,
+  Java, Python, and Rust bindings can wrap that value in their own types.
+  Start with scalar CDR encode/decode and bit-for-bit cross-language round
+  trips, then add typed bulk operations with scalar/bulk wire parity. Provide
+  text and binary64 conversions through the C ABI, with Zig-backed arithmetic
+  as needed.
+
 ### C backend
 
 The generated C representation and codecs are also the exception-free alternative
@@ -100,12 +110,6 @@ series and require a separate consumer-driven investigation. See
   needs this un-closed is a zzdds-side design task (allocator scoping, `zzdds/docs/roadmap.md`).
 - **`zidl_allocator_pmr.hpp`** — a no-throw, placement-new-based allocator bridge (bypassing
   `std::pmr`) is a deliberately deferred option; not built.
-
-- **Portable binary128 CDR** — define a host-independent IEEE binary128
-  representation and scalar encode/decode with the required CDR alignment
-  and byte order. Then add typed bulk binary128 operations and matching
-  generator support. Verify scalar/bulk wire parity and interoperability
-  without assuming that C or C++ `long double` is binary128.
 - **Zero-copy bulk CDR follow-ups** — read views and write reservations of
   primitive bodies are built ([`design/bulk-cdr-zero-copy.md`](design/bulk-cdr-zero-copy.md)).
   Left, each needing its own design: `bool` views that check their bytes in
