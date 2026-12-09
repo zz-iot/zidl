@@ -178,6 +178,13 @@ export fn zidl_cdr_write_f64(w: *Writer, value: f64) c_int {
     return writeUnsigned(w, u64, @bitCast(value));
 }
 
+pub const Binary128 = @import("binary128_abi.zig").Binary128;
+
+export fn zidl_cdr_write_f128(w: *Writer, value: ?*const Binary128) c_int {
+    const input_value = value orelse return -3;
+    return writeUnsigned(w, u128, std.mem.readInt(u128, &input_value.bytes, .big));
+}
+
 export fn zidl_cdr_write_bool(w: *Writer, value: bool) c_int {
     return writeUnsigned(w, u8, @intFromBool(value));
 }
@@ -300,6 +307,13 @@ export fn zidl_cdr_read_f32(r: *Reader, out: *f32) c_int {
 export fn zidl_cdr_read_f64(r: *Reader, out: *f64) c_int {
     const bits = readUnsigned(r, u64) catch |err| return readStatus(err);
     out.* = @bitCast(bits);
+    return 0;
+}
+
+export fn zidl_cdr_read_f128(r: *Reader, out: ?*Binary128) c_int {
+    const value = out orelse return -3;
+    const bits = readUnsigned(r, u128) catch |err| return readStatus(err);
+    std.mem.writeInt(u128, &value.bytes, bits, .big);
     return 0;
 }
 

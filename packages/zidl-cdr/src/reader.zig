@@ -245,6 +245,11 @@ pub fn Reader(comptime cfg: ReaderConfig) type {
             return @bitCast(try self.readU64());
         }
 
+        /// Read an IEEE binary128 value without transforming its bits.
+        pub fn readF128(self: *Self) !f128 {
+            return @bitCast(try primitives.readUnsigned(u128, self.data, &self.pos, 4, self.cap(), self.order()));
+        }
+
         /// Read a `fixed<D,S>` value from packed BCD (alignment 1).
         pub fn readFixed(self: *Self, comptime D: u8, comptime S: u8) !f64 {
             comptime if (D < 1 or D > 31) @compileError("fixed<D,S>: D must be 1..31");

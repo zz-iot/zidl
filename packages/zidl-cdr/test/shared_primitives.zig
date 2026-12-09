@@ -429,3 +429,56 @@ test "key hash streams primitive and bool arrays in chunks" {
     try testing.expectEqual(@as(c_int, -3), zidl_cdr_write_bool_array(&h.writer, null, 2));
     try testing.expectEqual(fixed.len, h.writer.len);
 }
+
+extern fn shared_binary128_contract() c_int;
+
+test "C ABI preserves IEEE binary128 bit patterns in both XCDR versions and orders" {
+    try testing.expectEqual(@as(c_int, 0), shared_binary128_contract());
+}
+
+test "native binary128 agrees with the wire encoding and counting and key writers" {
+    const bits: u128 = 0x7fff_8000_0123_4567_89ab_cdef_1234_5678;
+    const value: f128 = @bitCast(bits);
+    const big = [_]u8{ 0x7f, 0xff, 0x80, 0x00, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78 };
+    for (vectors) |v| {
+        const version: rt.XcdrVersion = if (v.version == 2) .xcdr2 else .xcdr1;
+        const offset: usize = if (v.version == 2) 8 else 12;
+        var buf: [28]u8 = undefined;
+        var writer = rt.RuntimeWriter.initFixed(&buf, version, v.order);
+        try writer.writeEncapHeader();
+        try writer.writeU8(0xab);
+        try writer.writeF128(value);
+        try testing.expectEqual(offset + big.len, writer.len);
+        for (buf[offset..writer.len], 0..) |octet, i| {
+            try testing.expectEqual(big[if (v.order == .big) i else big.len - 1 - i], octet);
+        }
+        var reader = try rt.CdrReader.init(buf[0..writer.len]);
+        try testing.expectEqual(@as(u8, 0xab), try reader.readU8());
+        try testing.expectEqual(bits, @as(u128, @bitCast(try reader.readF128())));
+        var count = rt.RuntimeWriter.initCounting(version, v.order);
+        try count.writeEncapHeader();
+        try count.writeU8(0xab);
+        try count.writeF128(value);
+        try testing.expectEqual(writer.len, count.len);
+    }
+
+    var key = rt.KeyHashWriter.init();
+    try key.writeU8(0xab);
+    try key.writeF128(value);
+    const known = [_]u8{ 0xab, 0, 0, 0 } ++ big;
+    var hash: [16]u8 = undefined;
+    std.crypto.hash.Md5.hash(&known, &hash, .{});
+    try testing.expectEqual(hash, key.finalForType(true));
+}
+
+extern fn shared_binary128_arithmetic() c_int;
+
+test "C ABI binary128 operations keep full precision and handle IEEE special values" {
+    try testing.expectEqual(@as(c_int, 0), shared_binary128_arithmetic());
+}
+
+extern fn shared_binary128_boundaries() c_int;
+
+test "C ABI binary128 operations preserve range boundaries and signed underflow" {
+    try testing.expectEqual(@as(c_int, 0), shared_binary128_boundaries());
+}
