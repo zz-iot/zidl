@@ -546,13 +546,16 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         """)
         succeeds(generate(cpp_interface, "cpp", "wide_interface_cpp", ("--no-typesupport", "--generate-interfaces")))
         succeeds(generate(cpp_default, "cpp", "wide_default_cpp", ("--no-typesupport",)))
+        succeeds(generate(cpp_default, "cpp", "wide_default_split", ("--no-typesupport", "--split-files")))
+        assert "#include <float.h>" in (root / "wide_default_split" / "WideDefault.hpp").read_text()
         if cxx:
-            for name, diagnostic in (
-                ("wide_interface", "constant WideInterface::Large"),
-                ("wide_default", "default for value"),
+            for directory, header, diagnostic in (
+                ("wide_interface_cpp", "wide_interface.hpp", "constant WideInterface::Large"),
+                ("wide_default_cpp", "wide_default.hpp", "default for value"),
+                ("wide_default_split", "WideDefault.hpp", "default for value"),
             ):
-                command = [cxx, "-x", "c++", "-std=c++20", "-I", f"{name}_cpp"]
-                include = f'#include "{name}.hpp"\n'
+                command = [cxx, "-x", "c++", "-std=c++20", "-I", directory]
+                include = f'#include "{header}"\n'
                 narrow = subprocess.run(
                     [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
                     input="#include <float.h>\n#undef LDBL_MAX_EXP\n#define LDBL_MAX_EXP 1024\n" + include,

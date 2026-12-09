@@ -8828,6 +8828,7 @@ fn generateTypeHeader(
         try gen.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
     }
     try gen.write("#include <cstdint>\n");
+    if (interface.typeNeedsLongFloatGuard(td)) try gen.write("#include <float.h>\n");
     try gen.write("#include <string>\n");
     try gen.write("#include <vector>\n");
     if (opts.cpp_pmr_containers) try gen.write("#include <memory_resource>\n");
