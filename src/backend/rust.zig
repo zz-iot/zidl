@@ -45,7 +45,7 @@ pub const RustBackend = struct {
     ) anyerror!void {
         const self: *RustBackend = @ptrCast(@alignCast(ctx));
         if (!opts.no_typesupport) {
-            try codec_validation.validate(self.alloc, spec);
+            try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         }
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -530,7 +530,7 @@ const Generator = struct {
             .unsigned_long_long, .uint64 => "u64",
             .float => "f32",
             .double => "f64",
-            .long_double => "f64",
+            .long_double => "::zidl_cdr::Binary128",
             .any, .object, .value_base => "()",
         };
     }
@@ -591,7 +591,8 @@ const Generator = struct {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "false",
                 .float => "0.0_f32",
-                .double, .long_double => "0.0_f64",
+                .double => "0.0_f64",
+                .long_double => "::zidl_cdr::Binary128::ZERO",
                 .any, .object, .value_base => "()",
                 else => "0",
             }),
@@ -643,6 +644,9 @@ const Generator = struct {
                         }
                     },
                     .long_float => |v| {
+                        if (resolved == .base and resolved.base == .long_double) {
+                            return std.fmt.allocPrint(self.alloc, "::zidl_cdr::Binary128::from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))});
+                        }
                         if (resolved == .base and resolved.base == .float) {
                             const single = try interface.checkedFloatCast(f32, v);
                             return std.fmt.allocPrint(self.alloc, "{f}_f32", .{interface.floatLiteral(single)});
@@ -716,7 +720,7 @@ const Generator = struct {
                             try self.printI("pub const {s}: {s} = {d}{s} as {s};\n", .{ cname, ty, v, suffix, ty });
                         }
                     },
-                    .long_float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(try interface.checkedFloatCast(f64, v)) }),
+                    .long_float => |v| try self.printI("pub const {s}: {s} = ::zidl_cdr::Binary128::from_bits(0x{X:0>32});\n", .{ cname, ty, @as(u128, @bitCast(v)) }),
                     .float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(v) }),
                     .boolean => |v| try self.printI("pub const {s}: bool = {s};\n", .{ cname, if (v) "true" else "false" }),
                     .character => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),
@@ -2973,6 +2977,7 @@ const Generator = struct {
             .unsigned_long_long, .uint64 => "write_u64",
             .float => "write_f32",
             .double => "write_f64",
+            .long_double => "write_f128",
             else => null,
         };
     }
@@ -2992,6 +2997,7 @@ const Generator = struct {
             .unsigned_long_long, .uint64 => "read_u64",
             .float => "read_f32",
             .double => "read_f64",
+            .long_double => "read_f128",
             else => null,
         };
     }
@@ -3102,7 +3108,7 @@ fn parseAndGenerateRust(
     var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
     defer ir_spec.deinit();
     if (!opts.no_typesupport) {
-        try codec_validation.validate(alloc, &ir_spec);
+        try codec_validation.validateWithOptions(alloc, &ir_spec, .{ .reject_long_double = false });
     }
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);

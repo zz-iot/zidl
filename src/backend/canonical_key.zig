@@ -74,7 +74,7 @@ const Validator = struct {
 
     fn visit(self: *Validator, tr: ir.TypeRef) anyerror!bool {
         return switch (tr) {
-            .base => |b| b != .long_double and wire.baseWireSize(b) != null,
+            .base => |b| wire.baseWireSize(b) != null,
             .string, .wstring, .fixed_pt => true,
             .sequence => |seq| self.visit(seq.element.*),
             .map => false, // XTypes 1.3 §7.2.2.4.4.4.8 excludes maps from keys.

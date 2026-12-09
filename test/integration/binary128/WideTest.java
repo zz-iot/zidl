@@ -1,0 +1,51 @@
+import io.zidl.cdr.Cdr.Binary128;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Iterator;
+
+public class WideTest {
+    private static void check(boolean condition) {
+        if (!condition) throw new AssertionError("binary128 wire or value mismatch");
+    }
+
+    public static void main(String[] args) throws Exception {
+        Iterator<String> vectors = Files.readAllLines(Paths.get(args[0])).iterator();
+        Wide.Data.Sample sample = new Wide.Data.Sample();
+        sample.set_marker((byte) 0xab);
+        Binary128 zero = new Binary128(0x8000000000000000L, 0);
+        Binary128 nan = new Binary128(0x7fff800001234567L, 0x89abcdef12345678L);
+        Binary128 subnormal = new Binary128(0, 1);
+        check(sample.get_value().equals(new Binary128(0x3fff000000000000L, 1)));
+        check(sample.get_array()[0].equals(Binary128.ZERO));
+        sample.set_array(new Binary128[]{zero, nan});
+        sample.set_sequenceValues(Collections.singletonList(subnormal));
+        for (int version = 1; version <= 2; version++) {
+            for (ByteOrder order : new ByteOrder[]{ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+                String hex = vectors.next();
+                ByteBuffer scalar = ByteBuffer.allocate(16).order(order);
+                io.zidl.cdr.Cdr.writeF128(scalar, nan);
+                scalar.flip();
+                check(io.zidl.cdr.Cdr.readF128(scalar).equals(nan));
+                // Generated Java codecs select little-endian CDR.
+                if (order == ByteOrder.BIG_ENDIAN) continue;
+                byte[] bytes = new byte[hex.length() / 2 - 4];
+                for (int i = 0; i < bytes.length; i++) {
+                    bytes[i] = (byte) Integer.parseInt(hex.substring(8 + i * 2, 10 + i * 2), 16);
+                }
+                ByteBuffer encoded = ByteBuffer.allocate(bytes.length).order(order);
+                sample.serialize(encoded, 0, version);
+                check(encoded.position() == bytes.length && Arrays.equals(bytes, encoded.array()));
+                ByteBuffer input = ByteBuffer.wrap(bytes).order(order);
+                Wide.Data.Sample decoded = Wide.Data.Sample.deserializeFrom(input, 0, version);
+                check(input.position() == bytes.length && decoded.get_marker() == sample.get_marker());
+                check(decoded.get_value().equals(sample.get_value()));
+                check(Arrays.equals(decoded.get_array(), sample.get_array()));
+                check(decoded.get_sequenceValues().equals(sample.get_sequenceValues()));
+            }
+        }
+    }
+}

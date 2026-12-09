@@ -721,7 +721,7 @@ int    zidl_cdr_skip      (ZidlCdrReader *r, size_t n);
  * Skip `count` fixed-size primitive elements of `elem_wire_size` bytes each
  * (a `sequence<primitive>` body or a primitive array) -- aligns to the
  * element boundary, then advances the cursor by `count * elem_wire_size` in
- * one step. `elem_wire_size` must be 1/2/4/8. The caller has already consumed
+ * one step. `elem_wire_size` must be 1/2/4/8/16. The caller has already consumed
  * any length prefix.
  */
 int    zidl_cdr_skip_primitives(ZidlCdrReader *r, uint32_t count, size_t elem_wire_size);
@@ -729,7 +729,7 @@ int    zidl_cdr_skip_primitives(ZidlCdrReader *r, uint32_t count, size_t elem_wi
 /**
  * Read a primitive sequence's length and check it before allocating its
  * elements: against `bound` (0: unbounded), then that `*count` elements of
- * `elem_wire_size` bytes (1/2/4/8), aligned as the cursor aligns them, fit
+ * `elem_wire_size` bytes (1/2/4/8/16), aligned as the cursor aligns them, fit
  * in the input left -- so `*count * elem_wire_size` fits in `size_t` too.
  * On success it consumes only the length, leaving the reader at the
  * elements' padding for zidl_cdr_read_primitives (or an element loop), and

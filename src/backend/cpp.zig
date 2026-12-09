@@ -84,7 +84,7 @@ pub const CppBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *CppBackend = @ptrCast(@alignCast(ctx));
-        if (!opts.no_typesupport) try @import("codec_validation.zig").validate(self.alloc, spec);
+        if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
         if (opts.split_files) {
@@ -157,7 +157,7 @@ pub fn generateHeader(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = Generator{ .alloc = alloc, .opts = opts, .out = out };
     defer gen.entity_base_ifaces.deinit(alloc);
     try gen.emitHeader(spec);
@@ -174,7 +174,7 @@ pub fn generateCdrSource(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = CdrGenerator{ .alloc = alloc, .opts = opts, .out = out };
     try gen.emitSource(spec);
 }
@@ -287,7 +287,7 @@ const Generator = struct {
             try self.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
         }
         try self.write("#include <cstdint>\n");
-        if (interface.itemsNeedLongFloatGuard(spec.items)) try self.write("#include <float.h>\n");
+        if (self.opts.no_typesupport and interface.itemsUseBinary128(spec.items)) try self.write("#include \"zidl_cdr.h\"\n");
         try self.write("#include <string>\n");
         try self.write("#include <vector>\n");
         if (self.opts.cpp_pmr_containers) try self.write("#include <memory_resource>\n");
@@ -1531,12 +1531,7 @@ const Generator = struct {
                     try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) });
                 }
             },
-            .long_float => |v| {
-                const guarded = interface.needsLongFloatGuard(v);
-                if (guarded) try interface.longFloatGuard(print, self, "constant", c.qualified_name, v);
-                try self.print("constexpr {s} {s}{{{f}L}};\n", .{ cpp_type, c.name, interface.longFloatLiteral(v) });
-                if (guarded) try self.write("#endif\n");
-            },
+            .long_float => |v| try self.print("constexpr {s} {s}{{{{{f}}}}};\n", .{ cpp_type, c.name, interface.binary128Octets(v) }),
             .float => |v| {
                 const resolved = resolveTypeRef(c.type_ref);
                 const suffix: []const u8 = if (resolved == .base) switch (resolved.base) {
@@ -1643,8 +1638,6 @@ const Generator = struct {
         const cpp_type = try self.typeRefToCpp(type_ref);
         defer self.alloc.free(cpp_type);
 
-        const guarded = if (dims.len == 0) interface.guardedLongFloatDefault(default_value, type_ref) else null;
-        if (guarded) |v| try interface.longFloatGuard(print, self, "default for", name, v);
         if (is_optional and dims.len > 0) {
             const array_type = try self.makeArrayType(cpp_type, dims);
             defer self.alloc.free(array_type);
@@ -1670,14 +1663,18 @@ const Generator = struct {
         } else {
             try self.print("{s}{s} {s}{{}};\n", .{ indent, cpp_type, name });
         }
-        if (guarded != null) try self.write("#endif\n");
     }
 
     /// Format an `AnnotationParamValue` as a C++ initializer expression.
     fn formatDefaultValueCpp(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
-            .long_float => |v| interface.cLongFloatDefault(self.alloc, v, cdr_skip.resolveAlias(type_ref)),
+            .long_float => |v| blk: {
+                const resolved = cdr_skip.resolveAlias(type_ref);
+                if (resolved == .base and resolved.base == .long_double)
+                    break :blk std.fmt.allocPrint(self.alloc, "ZidlCdrBinary128{{{{{f}}}}}", .{interface.binary128Octets(v)});
+                break :blk interface.cLongFloatDefault(self.alloc, v, resolved);
+            },
             .float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";
@@ -1819,7 +1816,7 @@ fn stringTypeName(opts: interface.Options) []const u8 {
 /// read only up to a zero unit. Any other default is as written.
 fn memberDefaultCpp(m: ir.StructMember) ?ir.AnnotationParamValue {
     const dv = m.annotations.default_value orelse return null;
-    if (dv == .scoped_name) if (m.annotations.default_constant) |c| if (c == .wide_string) return c;
+    if (dv == .scoped_name) if (m.annotations.default_constant) |c| if (c == .wide_string or c == .long_float) return c;
     return dv;
 }
 
@@ -1856,8 +1853,8 @@ fn classifyFilterFieldKindCpp(tr: ir.TypeRef) CppFilterFieldKind {
         .base => |b| switch (b) {
             .boolean, .octet, .uint8, .char, .wchar, .int8, .short, .int16, .long, .int32, .long_long, .int64, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .int_like,
             .float => .float32,
-            .double, .long_double => .float64,
-            .any, .object, .value_base => .skip,
+            .double => .float64,
+            .long_double, .any, .object, .value_base => .skip,
         },
         .string => .string_like,
         .wstring, .sequence, .map, .fixed_pt => .skip,
@@ -1873,7 +1870,7 @@ fn baseToCppType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "long double",
+        .long_double => "ZidlCdrBinary128",
         .short => "int16_t",
         .long => "int32_t",
         .long_long => "int64_t",
@@ -4628,7 +4625,7 @@ const CdrGenerator = struct {
                 if (std.mem.startsWith(u8, fn_name, "//")) {
                     try self.printI("/* unsupported type for field {s} */\n", .{field_name});
                 } else {
-                    try self.printI("_rc = {s}(_w, {s});\n", .{ fn_name, access });
+                    try self.printI("_rc = {s}(_w, {s}{s});\n", .{ fn_name, if (b == .long_double) "&" else "", access });
                     try self.writeI("if (_rc) return _rc;\n");
                 }
             },
@@ -8561,7 +8558,7 @@ fn baseToCType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "long double",
+        .long_double => "ZidlCdrBinary128",
         .short => "int16_t",
         .long => "int32_t",
         .long_long => "int64_t",
@@ -8628,7 +8625,7 @@ fn baseCWriteFn(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "zidl_cdr_write_u64",
         .float => "zidl_cdr_write_f32",
         .double => "zidl_cdr_write_f64",
-        .long_double => "zidl_cdr_write_f64",
+        .long_double => "zidl_cdr_write_f128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -8648,7 +8645,7 @@ fn baseCReadFn(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "zidl_cdr_read_u64",
         .float => "zidl_cdr_read_f32",
         .double => "zidl_cdr_read_f64",
-        .long_double => "zidl_cdr_read_f64",
+        .long_double => "zidl_cdr_read_f128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -8828,7 +8825,7 @@ fn generateTypeHeader(
         try gen.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
     }
     try gen.write("#include <cstdint>\n");
-    if (interface.typeNeedsLongFloatGuard(td)) try gen.write("#include <float.h>\n");
+    if (opts.no_typesupport and interface.typeUsesBinary128(td)) try gen.write("#include \"zidl_cdr.h\"\n");
     try gen.write("#include <string>\n");
     try gen.write("#include <vector>\n");
     if (opts.cpp_pmr_containers) try gen.write("#include <memory_resource>\n");
@@ -8965,7 +8962,7 @@ pub fn generateSplitFiles(
     spec: *const ir.Spec,
     opts: interface.Options,
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var type_decls = std.ArrayListUnmanaged(ir.TypeDecl).empty;
     defer type_decls.deinit(alloc);
     try collectTypeDeclsFlat(alloc, spec.items, &type_decls);

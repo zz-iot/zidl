@@ -1,0 +1,83 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef __cplusplus
+#include "wide.hpp"
+typedef Data::Sample Sample;
+#define SAMPLE_DEFAULT(v) ((void)0)
+#define SAMPLE_FREE(v) ((void)0)
+#else
+#include "wide.h"
+typedef Data_Sample Sample;
+#define SAMPLE_DEFAULT(v) Data_Sample_default(v)
+#define SAMPLE_FREE(v) Data_Sample_free(v)
+#endif
+
+int main(int argc, char **argv) {
+    static const ZidlCdrBinary128 negative_zero = {{0x80}};
+    static const ZidlCdrBinary128 nan = {{
+        0x7f, 0xff, 0x80, 0, 1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78
+    }};
+    ZidlCdrBinary128 subnormal = {{0}};
+    subnormal.bytes[15] = 1;
+    assert(argc == 2);
+    FILE *vectors = fopen(argv[1], "r");
+    assert(vectors);
+    for (int version = 1; version <= 2; ++version) {
+        for (int little = 0; little <= 1; ++little) {
+            char hex[170];
+            uint8_t wire[84], encoded[84];
+            assert(fscanf(vectors, "%169s", hex) == 1);
+            size_t length = strlen(hex) / 2;
+            for (size_t i = 0; i < length; ++i) {
+                unsigned value;
+                assert(sscanf(hex + 2 * i, "%2x", &value) == 1);
+                wire[i] = (uint8_t)value;
+            }
+#ifdef __cplusplus
+            Sample sample{};
+            Sample decoded{};
+#else
+            Sample sample = {0};
+            Sample decoded = {0};
+#endif
+            SAMPLE_DEFAULT(&sample);
+            sample.marker = 0xab;
+            assert(sample.value.bytes[0] == 0x3f && sample.value.bytes[15] == 1);
+            sample.array[0] = negative_zero;
+            sample.array[1] = nan;
+#ifdef __cplusplus
+            sample.sequenceValues.push_back(subnormal);
+#else
+            sample.sequenceValues._buffer = &subnormal;
+            sample.sequenceValues._length = sample.sequenceValues._maximum = 1;
+#endif
+            ZidlCdrWriter writer;
+            zidl_cdr_writer_init_fixed(&writer, encoded, sizeof encoded, version);
+            zidl_cdr_writer_set_byte_order(&writer, little ? ZIDL_CDR_LE : ZIDL_CDR_BE);
+            assert(zidl_cdr_write_encap(&writer) == 0);
+            assert(Data_Sample_serialize(&writer, &sample) == 0);
+            assert(writer.len == length && memcmp(wire, encoded, length) == 0);
+            ZidlCdrReader reader;
+            assert(zidl_cdr_reader_init(&reader, wire, length) == 0);
+            assert(Data_Sample_deserialize(&reader, &decoded) == 0);
+            assert(reader.pos == length && decoded.marker == sample.marker);
+            assert(memcmp(&decoded.value, &sample.value, 16) == 0);
+            assert(memcmp(&decoded.array[0], &negative_zero, 16) == 0);
+            assert(memcmp(&decoded.array[1], &nan, 16) == 0);
+#ifdef __cplusplus
+            assert(decoded.sequenceValues.size() == 1);
+            assert(memcmp(&decoded.sequenceValues[0], &subnormal, 16) == 0);
+#else
+            assert(decoded.sequenceValues._length == 1);
+            assert(memcmp(decoded.sequenceValues._buffer, &subnormal, 16) == 0);
+#endif
+            SAMPLE_FREE(&decoded);
+            assert(zidl_cdr_reader_init(&reader, wire, length) == 0);
+            assert(Data_Sample_skip(&reader) == 0 && reader.pos == length);
+        }
+    }
+    fclose(vectors);
+    return 0;
+}

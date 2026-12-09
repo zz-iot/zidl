@@ -9350,7 +9350,7 @@ fn baseWriteMethod(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "writeU64",
         .float => "writeF32",
         .double => "writeF64",
-        .long_double => "writeF64",
+        .long_double => "writeF128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -9411,7 +9411,8 @@ fn baseWireSize(b: ast.BaseTypeSpec) ?usize {
         .boolean, .octet, .uint8, .char, .int8 => 1,
         .wchar, .short, .int16, .unsigned_short, .uint16 => 2,
         .long, .int32, .unsigned_long, .uint32, .float => 4,
-        .long_long, .int64, .unsigned_long_long, .uint64, .double, .long_double => 8,
+        .long_long, .int64, .unsigned_long_long, .uint64, .double => 8,
+        .long_double => 16,
         .any, .object, .value_base => null,
     };
 }
@@ -9453,7 +9454,7 @@ fn baseReadMethod(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "readU64",
         .float => "readF32",
         .double => "readF64",
-        .long_double => "readF64",
+        .long_double => "readF128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -13685,7 +13686,7 @@ fn booleanLabelsExhaustive(discriminant: ir.TypeRef, cases: []const ir.UnionCase
 fn validateCodecMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
     try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = !opts.no_typesupport,
-        .reject_long_double = !opts.no_typesupport,
+        .reject_long_double = false,
         .zig_map_keys = true,
     });
 }

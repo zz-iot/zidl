@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .binary128 import Binary128
 from .constants import (
     ENCAP_CDR1_BE,
     ENCAP_CDR1_LE,
@@ -47,6 +48,7 @@ def require_api(required: int) -> None:
 
 __all__ = [
     "API_LEVEL",
+    "Binary128",
     "ByteOrder",
     "CdrBoundsError",
     "CdrError",

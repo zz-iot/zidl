@@ -160,14 +160,14 @@ pub fn Reader(comptime cfg: ReaderConfig) type {
         /// bytes each (a `sequence<primitive>` body or a primitive array) without
         /// touching the bytes -- aligns to the element boundary, then advances the
         /// cursor by `count * elem_wire_size` in one step. `elem_wire_size` must be
-        /// 1/2/4/8. The caller has already consumed any length prefix.
+        /// 1/2/4/8/16. The caller has already consumed any length prefix.
         pub fn skipPrimitives(self: *Self, count: usize, elem_wire_size: usize) !void {
             try cursor.skipPrimitives(&self.pos, self.data.len, 4, count, elem_wire_size, self.cap());
         }
 
         /// Reads a primitive sequence's length, checked before its elements are
         /// allocated: within `bound` (null: unbounded), and with room for its
-        /// elements of `elem_wire_size` bytes (1/2/4/8) in the input left. Reads
+        /// elements of `elem_wire_size` bytes (1/2/4/8/16) in the input left. Reads
         /// only the length; on failure the reader is unchanged
         /// (`primitives.readSequenceCount`).
         pub fn readSequenceCount(self: *Self, elem_wire_size: usize, bound: ?u32) !u32 {

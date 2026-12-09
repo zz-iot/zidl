@@ -3,9 +3,9 @@ import subprocess,tempfile,sys
 exe=Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
  root=Path(root);source=root/'shapes.idl';source.write_text('module M { struct S { long double value; }; };\n')
- for lang in ['c','cpp','java','zig']:
+ for lang in ['java']:
   for split in [False,True]:
-   out=root/(lang+str(split));out.mkdir();args=[str(exe),'-b',lang,'-o',str(out),str(source)]
+   out=root/(lang+str(split));out.mkdir();args=[str(exe),'--generate-zzdds-wrappers','-b',lang,'-o',str(out),str(source)]
    if split:args.insert(1,'--split-files')
    result=subprocess.run(args,capture_output=True,text=True)
    assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,(args,result.stderr)
@@ -23,4 +23,4 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     result=subprocess.run(args,capture_output=True,text=True)
     assert result.returncode and 'UnsupportedZigMapKey' in result.stderr,(args,result.stderr)
     assert not list(out.iterdir())
-print('28 CLI diagnostics/declaration cases passed, including split output with no partial files')
+print('16 CLI diagnostics/declaration cases passed, including split output with no partial files')

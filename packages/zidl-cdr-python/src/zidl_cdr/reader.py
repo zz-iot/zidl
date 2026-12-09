@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import struct
 
+from .binary128 import Binary128
 from .constants import (
     ByteOrder,
     Encapsulation,
@@ -224,6 +225,16 @@ class CdrReader:
 
     def read_f64(self) -> float:
         return self._read_scalar("d", 8)  # type: ignore[return-value]
+
+    def read_f128(self) -> Binary128:
+        pad = (-(self._pos - self._origin)) % self._align_cap
+        start = self._pos + pad
+        end = start + 16
+        if end > self._end:
+            raise CdrTruncatedError("truncated binary128 value")
+        raw = bytes(self._view[start:end])
+        self._pos = end
+        return Binary128(raw[::-1] if self._prefix == "<" else raw)
 
     def read_fixed(self, digits: int, scale: int) -> Decimal:
         n = fixed_byte_count(digits, scale)

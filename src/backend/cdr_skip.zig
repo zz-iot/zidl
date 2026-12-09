@@ -35,7 +35,8 @@ pub fn baseWireSize(b: ast.BaseTypeSpec) ?usize {
         .boolean, .octet, .uint8, .char, .int8 => 1,
         .wchar, .short, .int16, .unsigned_short, .uint16 => 2,
         .long, .int32, .unsigned_long, .uint32, .float => 4,
-        .long_long, .int64, .unsigned_long_long, .uint64, .double, .long_double => 8,
+        .long_long, .int64, .unsigned_long_long, .uint64, .double => 8,
+        .long_double => 16,
         .any, .object, .value_base => null,
     };
 }
@@ -468,7 +469,7 @@ fn baseCReadFn(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "zidl_cdr_read_u64",
         .float => "zidl_cdr_read_f32",
         .double => "zidl_cdr_read_f64",
-        .long_double => "zidl_cdr_read_f64",
+        .long_double => "zidl_cdr_read_f128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -477,7 +478,7 @@ fn baseCType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "long double",
+        .long_double => "ZidlCdrBinary128",
         .short, .int16 => "int16_t",
         .long, .int32 => "int32_t",
         .long_long, .int64 => "int64_t",

@@ -1,0 +1,14 @@
+module Data {
+    typedef long double Quad;
+    const Quad OnePlusUlp = 1.0000000000000000000000000000000001925929944387236;
+    struct Sample {
+        octet marker;
+        @default(OnePlusUlp) Quad value;
+        Quad array[2];
+        sequence<Quad, 4> sequenceValues;
+    };
+    @mutable struct Mutable {
+        @id(1) @key Quad keyValue;
+        @id(2) @optional Quad optionalValue;
+    };
+};
