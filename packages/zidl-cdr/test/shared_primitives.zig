@@ -430,6 +430,7 @@ test "key hash streams primitive and bool arrays in chunks" {
     try testing.expectEqual(fixed.len, h.writer.len);
 }
 
+extern fn zidl_cdr_write_f128(*Writer, *const adapter.Binary128) c_int;
 extern fn shared_binary128_contract() c_int;
 
 test "C ABI preserves IEEE binary128 bit patterns in both XCDR versions and orders" {
@@ -469,6 +470,14 @@ test "native binary128 agrees with the wire encoding and counting and key writer
     var hash: [16]u8 = undefined;
     std.crypto.hash.Md5.hash(&known, &hash, .{});
     try testing.expectEqual(hash, key.finalForType(true));
+
+    var c_key: adapter.KeyHash = undefined;
+    zidl_cdr_key_hash_init(&c_key);
+    try testing.expectEqual(@as(c_int, 0), zidl_cdr_write_u8(&c_key.writer, 0xab));
+    try testing.expectEqual(@as(c_int, 0), zidl_cdr_write_f128(&c_key.writer, &.{ .bytes = big }));
+    var c_hash: [16]u8 = undefined;
+    zidl_cdr_key_hash_finish(&c_key, true, &c_hash);
+    try testing.expectEqual(hash, c_hash);
 }
 
 extern fn shared_binary128_arithmetic() c_int;

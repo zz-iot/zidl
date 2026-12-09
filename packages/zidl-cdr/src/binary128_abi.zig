@@ -137,6 +137,7 @@ export fn zidl_cdr_f128_fma(x: ?*const Binary128, y: ?*const Binary128, z: ?*con
 
 export fn zidl_cdr_f128_scalbn(value: ?*const Binary128, exponent: i32, out: ?*Binary128) c_int {
     const x = (value orelse return invalid).float();
+    // Zig 0.17.1 ldexp can turn signed zero into infinity at large positive exponents.
     (out orelse return invalid).* = .fromFloat(if (x == 0) x else math.scalbn(x, exponent));
     return 0;
 }

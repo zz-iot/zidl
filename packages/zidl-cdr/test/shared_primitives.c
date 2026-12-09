@@ -631,11 +631,11 @@ int shared_binary128_boundaries(void) {
 /* Link this with a normal C compiler against the staged archive. */
 int main(void) {
     const int binary128_status = shared_binary128_contract();
-    if (binary128_status) return 120 + binary128_status;
+    if (binary128_status) return 200 + binary128_status;
     const int arithmetic_status = shared_binary128_arithmetic();
-    if (arithmetic_status) return 140 + arithmetic_status;
+    if (arithmetic_status) return 220 + arithmetic_status;
     const int boundary_status = shared_binary128_boundaries();
-    if (boundary_status) return 161 + boundary_status;
+    if (boundary_status) return 240 + boundary_status;
     const int bulk_status = bulk_primitive_arrays();
     if (bulk_status) return bulk_status;
     extern int fixed_external_contract(void);
