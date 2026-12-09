@@ -1805,6 +1805,7 @@ const Generator = struct {
                     try self.print("{d}", .{v});
                 }
             },
+            .long_float => |v| try self.print("{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
             .float => |v| try self.print("{f}{s}", .{ interface.floatLiteral(v), if (is_float) "f" else "" }),
             .boolean => |v| try self.write(if (v) "true" else "false"),
             .character => |ch| {
@@ -3445,6 +3446,14 @@ const Generator = struct {
     fn formatDefaultValueJava(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| javaIntegerDefault(self.alloc, v, type_ref),
+            .long_float => |v| blk: {
+                const resolved = cdr_skip.resolveAlias(type_ref);
+                if (resolved == .base and resolved.base == .float) {
+                    const single = try interface.checkedFloatCast(f32, v);
+                    break :blk std.fmt.allocPrint(self.alloc, "{f}f", .{interface.floatLiteral(single)});
+                }
+                break :blk std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))});
+            },
             .float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";

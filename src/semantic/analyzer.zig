@@ -445,24 +445,27 @@ pub const Analyzer = struct {
                 return;
             }
         }
-        if (base == .float and value != null) {
-            // References to this constant must observe its assigned binary32
-            // value. Widen only after rounding to the declared precision.
-            const rounded: f32 = switch (value.?) {
-                .integer => |n| @floatFromInt(n),
-                .float => |n| blk: {
-                    if (@abs(n) > std.math.floatMax(f32)) {
-                        try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer {e} is out of range for declared type 'float'", .{n});
+        if (value) |initializer| {
+            // Store the declared precision before publishing the constant.
+            if (base == .float or base == .double or base == .long_double) {
+                const wide: f128 = switch (initializer) {
+                    .integer => |n| @floatFromInt(n),
+                    .float => |n| n,
+                    .long_float => |n| n,
+                    else => unreachable,
+                };
+                if (base == .long_double) {
+                    value = .{ .long_float = wide };
+                } else {
+                    const maximum: f128 = if (base == .float) std.math.floatMax(f32) else std.math.floatMax(f64);
+                    if (@abs(wide) > maximum) {
+                        try self.addDiag(.const_value_out_of_range, constExprSpan(&c.value), "const initializer {e} is out of range for declared type '{s}'", .{ wide, @tagName(base.?) });
                         return;
                     }
-                    break :blk @floatCast(n);
-                },
-                else => unreachable,
-            };
-            value = .{ .float = rounded };
-        } else if (base == .double and value != null and value.? == .integer) {
-            const rounded: f64 = @floatFromInt(value.?.integer);
-            value = .{ .float = rounded };
+                    const rounded: f64 = if (base == .float) @as(f32, @floatCast(wide)) else @floatCast(wide);
+                    value = .{ .float = rounded };
+                }
+            }
         }
         if (value) |v| {
             initializer_length = initializer_length orelse switch (v) {
@@ -1330,7 +1333,7 @@ fn constValueFitsBase(val: ConstValue, bt: ast.BaseTypeSpec) bool {
             else => false,
         },
         .float, .double, .long_double => switch (val) {
-            .integer, .float => true,
+            .integer, .float, .long_float => true,
             else => false,
         },
         // const_eval coerces boolean/char operands to i64 for arithmetic
@@ -2244,4 +2247,28 @@ test "analyzer: double constant references observe binary64 rounding" {
     try testing.expectEqual(@as(usize, 0), a.diagnostics.items.len);
     try testing.expectEqual(@as(f64, 9007199254740992), a.global_scope.lookupLocal("rounded").?.const_value.?.float);
     try testing.expectEqual(@as(f64, 0), a.global_scope.lookupLocal("difference").?.const_value.?.float);
+}
+
+test "analyzer: long double expressions preserve extended precision and range" {
+    var a = try parseAndAnalyze(
+        \\typedef long double Extended;
+        \\const Extended Precise = 1.0 + 8.67361737988403547205962240695953369140625e-19;
+        \\const Extended Delta = Precise - 1.0;
+        \\const Extended Large = 1e400;
+        \\const Extended NegativeZero = -0.0;
+        \\const double DeltaDouble = Precise - 1.0;
+        \\const double TooLarge = Large;
+        \\const float TooLargeSingle = Large;
+        \\const Extended Overflow = 1e4000 * 1e4000;
+    ,
+        testing.allocator,
+    );
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 3), a.diagnostics.items.len);
+    try testing.expectEqual(DiagnosticKind.const_value_out_of_range, a.diagnostics.items[0].kind);
+    try testing.expectEqual(DiagnosticKind.const_value_out_of_range, a.diagnostics.items[1].kind);
+    try testing.expectEqual(DiagnosticKind.const_eval_error, a.diagnostics.items[2].kind);
+    try testing.expectEqual(@as(f128, 0x1p-60), a.global_scope.lookupLocal("delta").?.const_value.?.long_float);
+    try testing.expectEqual(@as(f64, 0x1p-60), a.global_scope.lookupLocal("deltadouble").?.const_value.?.float);
+    try testing.expect(std.math.signbit(a.global_scope.lookupLocal("negativezero").?.const_value.?.long_float));
 }

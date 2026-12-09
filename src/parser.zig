@@ -231,11 +231,6 @@ pub const Parser = struct {
         return std.fmt.parseInt(u64, src, 10);
     }
 
-    /// Decode a floating-point literal token source to `f64`.
-    fn decodeFloat(src: []const u8) f64 {
-        return std.fmt.parseFloat(f64, src) catch 0.0;
-    }
-
     /// Decode C-style escape sequences from `raw` (without surrounding quotes),
     /// appending the decoded bytes to `out`. In a wide literal, `\uhhhh` (1 to
     /// 4 hex digits) is a Unicode character, appended as UTF-8; a high/low
@@ -848,7 +843,7 @@ pub const Parser = struct {
             },
 
             .floating_pt_literal => {
-                const val = decodeFloat(tok.source);
+                const val = try self.alloc.dupe(u8, tok.source);
                 return ast.ConstExpr{ .literal = .{
                     .value = .{ .floating_pt = val },
                     .span = tok.span,

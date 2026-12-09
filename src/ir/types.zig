@@ -22,6 +22,7 @@ const ast = @import("../ast.zig");
 pub const AnnotationParamValue = union(enum) {
     integer: i128,
     float: f64,
+    long_float: f128,
     fixed_pt: []const u8,
     boolean: bool,
     character: u8,
@@ -127,6 +128,25 @@ pub const EnumAnnotations = struct {
 };
 
 // ── Resolved type reference ───────────────────────────────────────────────────
+
+/// Follow dimension-less typedefs to the aliased type. Stops at an array
+/// typedef, which is a distinct (array) type.
+pub fn resolveAlias(tr: TypeRef) TypeRef {
+    var t = tr;
+    while (true) {
+        switch (t) {
+            .named => |td| switch (td) {
+                .typedef => |td2| if (td2.dimensions.len == 0) {
+                    t = td2.type_ref;
+                    continue;
+                },
+                else => {},
+            },
+            else => {},
+        }
+        return t;
+    }
+}
 
 /// A fully resolved type reference.  No scoped names remain — every named
 /// reference is a pointer to the `TypeDecl` node in the IR arena.

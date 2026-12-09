@@ -389,6 +389,83 @@ fn writeFloatLiteral(value: f64, writer: *std.Io.Writer) std.Io.Writer.Error!voi
     if (@trunc(value) == value) try writer.writeAll(".0");
 }
 
+pub fn longFloatLiteral(value: f128) std.fmt.Alt(f128, writeLongFloatLiteral) {
+    return .{ .data = value };
+}
+
+fn writeLongFloatLiteral(value: f128, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print("{e}", .{value});
+}
+
+pub fn checkedFloatCast(comptime T: type, value: f128) error{LongDoubleOutOfRange}!T {
+    if (@abs(value) > std.math.floatMax(T)) return error.LongDoubleOutOfRange;
+    return @floatCast(value);
+}
+
+/// Native binary64 and wider targets need a guard only above binary64 range.
+pub fn needsLongFloatGuard(value: f128) bool {
+    return @abs(value) > std.math.floatMax(f64);
+}
+
+pub fn itemsNeedLongFloatGuard(items: []const ir.ModuleItem) bool {
+    for (items) |item| switch (item) {
+        .module => |module| if (itemsNeedLongFloatGuard(module.items)) return true,
+        .const_ => |c| if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true,
+        .type_decl => |td| if (typeNeedsLongFloatGuard(td)) return true,
+    };
+    return false;
+}
+
+pub fn typeNeedsLongFloatGuard(td: ir.TypeDecl) bool {
+    switch (td) {
+        .interface => |iface| {
+            for (iface.consts) |c| {
+                if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true;
+            }
+            for (iface.type_decls) |nested| {
+                if (typeNeedsLongFloatGuard(nested)) return true;
+            }
+        },
+        .struct_ => |record| for (record.members) |member| {
+            const value = member.annotations.default_constant orelse member.annotations.default_value;
+            if (guardedLongFloatDefault(value, member.type_ref) != null) return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
+pub fn guardedLongFloatDefault(value: ?ir.AnnotationParamValue, type_ref: ir.TypeRef) ?f128 {
+    const dv = value orelse return null;
+    if (dv != .long_float or !needsLongFloatGuard(dv.long_float)) return null;
+    const resolved = ir.resolveAlias(type_ref);
+    if (resolved != .base or resolved.base != .long_double) return null;
+    return dv.long_float;
+}
+
+pub fn longFloatGuard(comptime print: anytype, generator: anytype, kind: []const u8, name: []const u8, value: f128) !void {
+    const split = std.math.frexp(@abs(value));
+    // At the target's highest exponent the largest significand is 1 - 2^-p.
+    // Convert the remaining gap to the minimum precision p required.
+    const precision = 1 - std.math.frexp(1 - split.significand).exponent;
+    try print(
+        generator,
+        "#if LDBL_MAX_EXP < {d} || (LDBL_MAX_EXP == {d} && LDBL_MANT_DIG < {d})\n" ++
+            "#error \"zidl: long double {s} {s} exceeds the target range\"\n#else\n",
+        .{ split.exponent, split.exponent, precision, kind, name },
+    );
+}
+
+/// Format a wide constant used as a default in a native C or C++ field.
+pub fn cLongFloatDefault(alloc: std.mem.Allocator, value: f128, resolved: ir.TypeRef) ![]u8 {
+    if (resolved == .base) switch (resolved.base) {
+        .float => return std.fmt.allocPrint(alloc, "{f}f", .{floatLiteral(try checkedFloatCast(f32, value))}),
+        .double => return std.fmt.allocPrint(alloc, "{f}", .{floatLiteral(try checkedFloatCast(f64, value))}),
+        else => {},
+    };
+    return std.fmt.allocPrint(alloc, "{f}L", .{longFloatLiteral(value)});
+}
+
 /// Map an imported IDL module name to the generated C/C++ include stem.
 /// Most modules use their lowercase name. DDS -> dcps is the only known
 /// historical filename mismatch; add an Options-provided override map here if

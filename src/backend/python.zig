@@ -3226,6 +3226,7 @@ const Generator = struct {
                 },
                 else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
             },
+            .long_float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
             .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "field(default_factory=lambda: Decimal(\"{s}\"))", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
@@ -3373,6 +3374,7 @@ const Generator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_ref, member });
             },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
+            .long_float => |wide| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, wide))}),
             .float => |f| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(f)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),

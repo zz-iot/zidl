@@ -3998,6 +3998,7 @@ const Generator = struct {
                 "pub const {s}: {s} = {d};\n",
                 .{ c.name, zig_type, v },
             ),
+            .long_float => |v| try self.print("pub const {s}: {s} = {f};\n", .{ c.name, zig_type, interface.longFloatLiteral(v) }),
             .float => |v| try self.print(
                 "pub const {s}: {s} = {f};\n",
                 .{ c.name, zig_type, interface.floatLiteral(v) },
@@ -4701,6 +4702,15 @@ const Generator = struct {
     fn formatDefaultValueZig(self: *Generator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .long_float => |v| blk: {
+                const resolved = resolveAlias(type_ref);
+                if (resolved == .base) switch (resolved.base) {
+                    .float => break :blk std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f32, v))}),
+                    .double => break :blk std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
+                    else => {},
+                };
+                break :blk std.fmt.allocPrint(self.alloc, "{f}", .{interface.longFloatLiteral(v)});
+            },
             .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
             .boolean => |v| self.alloc.dupe(u8, if (v) "true" else "false"),
             .character => |v| if (std.ascii.isPrint(v) and v != '\'' and v != '\\')
