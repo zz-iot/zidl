@@ -1533,7 +1533,7 @@ const Generator = struct {
             },
             .long_float => |v| {
                 const guarded = interface.needsLongFloatGuard(v);
-                if (guarded) try interface.longFloatGuard(print, self, c.qualified_name, v);
+                if (guarded) try interface.longFloatGuard(print, self, "constant", c.qualified_name, v);
                 try self.print("constexpr {s} {s}{{{f}L}};\n", .{ cpp_type, c.name, interface.longFloatLiteral(v) });
                 if (guarded) try self.write("#endif\n");
             },
@@ -1643,6 +1643,8 @@ const Generator = struct {
         const cpp_type = try self.typeRefToCpp(type_ref);
         defer self.alloc.free(cpp_type);
 
+        const guarded = if (dims.len == 0) interface.guardedLongFloatDefault(default_value, type_ref) else null;
+        if (guarded) |v| try interface.longFloatGuard(print, self, "default for", name, v);
         if (is_optional and dims.len > 0) {
             const array_type = try self.makeArrayType(cpp_type, dims);
             defer self.alloc.free(array_type);
@@ -1668,6 +1670,7 @@ const Generator = struct {
         } else {
             try self.print("{s}{s} {s}{{}};\n", .{ indent, cpp_type, name });
         }
+        if (guarded != null) try self.write("#endif\n");
     }
 
     /// Format an `AnnotationParamValue` as a C++ initializer expression.

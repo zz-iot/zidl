@@ -534,6 +534,44 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
             )
             assert native.returncode == 0, native.stderr
 
+        cpp_interface = write("wide_interface.idl", """
+            interface WideInterface {
+                const long double Large = 1e400;
+            };
+        """)
+        cpp_default = write("wide_default.idl", """
+            struct WideDefault {
+                @default(1e400) long double value;
+            };
+        """)
+        succeeds(generate(cpp_interface, "cpp", "wide_interface_cpp", ("--no-typesupport", "--generate-interfaces")))
+        succeeds(generate(cpp_default, "cpp", "wide_default_cpp", ("--no-typesupport",)))
+        if cxx:
+            for name, diagnostic in (
+                ("wide_interface", "constant WideInterface::Large"),
+                ("wide_default", "default for value"),
+            ):
+                command = [cxx, "-x", "c++", "-std=c++20", "-I", f"{name}_cpp"]
+                include = f'#include "{name}.hpp"\n'
+                narrow = subprocess.run(
+                    [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
+                    input="#include <float.h>\n#undef LDBL_MAX_EXP\n#define LDBL_MAX_EXP 1024\n" + include,
+                )
+                assert narrow.returncode != 0
+                assert f"long double {diagnostic} exceeds the target range" in narrow.stderr
+                wide = subprocess.run(
+                    [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
+                    input="#include <float.h>\n#undef LDBL_MAX_EXP\n#define LDBL_MAX_EXP 16384\n" + include,
+                )
+                assert wide.returncode == 0, wide.stderr
+                native = subprocess.run(
+                    [*command, "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
+                    cwd=root, text=True, capture_output=True,
+                    input="#if !defined(__LDBL_MAX_EXP__) || __LDBL_MAX_EXP__ > 1329\n"
+                          + include + "#endif\n",
+                )
+                assert native.returncode == 0, native.stderr
+
         limits = write("float_limits.idl", """
             module Floats {
                 typedef float Scale;

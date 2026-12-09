@@ -411,12 +411,39 @@ pub fn itemsNeedLongFloatGuard(items: []const ir.ModuleItem) bool {
     for (items) |item| switch (item) {
         .module => |module| if (itemsNeedLongFloatGuard(module.items)) return true,
         .const_ => |c| if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true,
-        .type_decl => {},
+        .type_decl => |td| if (typeNeedsLongFloatGuard(td)) return true,
     };
     return false;
 }
 
-pub fn longFloatGuard(comptime print: anytype, generator: anytype, name: []const u8, value: f128) !void {
+pub fn typeNeedsLongFloatGuard(td: ir.TypeDecl) bool {
+    switch (td) {
+        .interface => |iface| {
+            for (iface.consts) |c| {
+                if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true;
+            }
+            for (iface.type_decls) |nested| {
+                if (typeNeedsLongFloatGuard(nested)) return true;
+            }
+        },
+        .struct_ => |record| for (record.members) |member| {
+            const value = member.annotations.default_constant orelse member.annotations.default_value;
+            if (guardedLongFloatDefault(value, member.type_ref) != null) return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
+pub fn guardedLongFloatDefault(value: ?ir.AnnotationParamValue, type_ref: ir.TypeRef) ?f128 {
+    const dv = value orelse return null;
+    if (dv != .long_float or !needsLongFloatGuard(dv.long_float)) return null;
+    const resolved = ir.resolveAlias(type_ref);
+    if (resolved != .base or resolved.base != .long_double) return null;
+    return dv.long_float;
+}
+
+pub fn longFloatGuard(comptime print: anytype, generator: anytype, kind: []const u8, name: []const u8, value: f128) !void {
     const split = std.math.frexp(@abs(value));
     // At the target's highest exponent the largest significand is 1 - 2^-p.
     // Convert the remaining gap to the minimum precision p required.
@@ -424,8 +451,8 @@ pub fn longFloatGuard(comptime print: anytype, generator: anytype, name: []const
     try print(
         generator,
         "#if LDBL_MAX_EXP < {d} || (LDBL_MAX_EXP == {d} && LDBL_MANT_DIG < {d})\n" ++
-            "#error \"zidl: long double constant {s} exceeds the target range\"\n#else\n",
-        .{ split.exponent, split.exponent, precision, name },
+            "#error \"zidl: long double {s} {s} exceeds the target range\"\n#else\n",
+        .{ split.exponent, split.exponent, precision, kind, name },
     );
 }
 

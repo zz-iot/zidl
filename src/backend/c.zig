@@ -1523,7 +1523,7 @@ const Generator = struct {
             ),
             .long_float => |v| {
                 const guarded = interface.needsLongFloatGuard(v);
-                if (guarded) try interface.longFloatGuard(print, self, c.qualified_name, v);
+                if (guarded) try interface.longFloatGuard(print, self, "constant", c.qualified_name, v);
                 try self.print("#define {s} (({s}){f}L)\n", .{ c_name, c_type, interface.longFloatLiteral(v) });
                 if (guarded) try self.write("#endif\n");
             },
@@ -5623,6 +5623,8 @@ const CdrGenerator = struct {
                 return;
             };
         }
+        const guarded = interface.guardedLongFloatDefault(dv, m.type_ref);
+        if (guarded) |v| try interface.longFloatGuard(print, self, "default for", m.name, v);
         const dv_str = try self.defaultValueToC(dv, m.type_ref);
         defer self.alloc.free(dv_str);
 
@@ -5664,6 +5666,7 @@ const CdrGenerator = struct {
         } else {
             try self.printI("_v->{s} = {s};\n", .{ m.name, dv_str });
         }
+        if (guarded != null) try self.write("#endif\n");
     }
 
     fn emitNestedStructDefault(
@@ -6020,6 +6023,7 @@ fn generateTypeHeader(
         try gen.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
     }
     try gen.write("#include <stdint.h>\n");
+    if (interface.typeNeedsLongFloatGuard(td)) try gen.write("#include <float.h>\n");
     try gen.write("#include <stdbool.h>\n");
     if (!opts.no_typesupport) {
         switch (td) {
@@ -8725,6 +8729,28 @@ test "native codecs reject dynamic and opaque fields before output" {
     var declarations = try testGenFullOpts("native Handle; struct S { any value; Handle handle; };", "opaque", .{ .no_typesupport = true });
     defer declarations.deinit(testing.allocator);
     try testing.expect(has(declarations.items, "void *value;"));
+}
+
+test "c_backend: native long double default assignments carry a target range guard" {
+    const alloc = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init("struct S { @default(1e400) long double value; };", arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer spec.deinit();
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    var generator = CdrGenerator{ .alloc = alloc, .opts = .{ .input_stem = "wide" }, .out = &out };
+    // Test the emitter directly. The public codec entry point rejects wide fields
+    // until portable binary128 CDR support is available.
+    try generator.emitDefault(spec.items[0].type_decl.struct_);
+    try testing.expect(has(out.items, "long double default for value exceeds the target range"));
+    try testing.expect(has(out.items, "#else\n    _v->value = 1e400L;\n#endif"));
 }
 
 test "codecs reject long double without writing partial output" {
