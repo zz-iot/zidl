@@ -465,9 +465,177 @@ int bulk_primitive_arrays(void) {
     return 0;
 }
 
+int shared_binary128_contract(void) {
+    static const ZidlCdrBinary128 values[] = {
+        {{ 0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }},
+        {{ 0x80 }}, /* negative zero */
+        {{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}, /* subnormal */
+        {{ 0x7f, 0xff }}, /* infinity */
+        {{ 0x7f, 0xff, 0x80, 0, 1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78 }},
+        {{ 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}, /* signaling NaN */
+    };
+    _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 storage must be 16 bytes");
+    _Static_assert(_Alignof(ZidlCdrBinary128) == 1, "binary128 storage must be byte-aligned");
+    for (int version = 1; version <= 2; ++version) {
+        const size_t offset = version == 1 ? 12 : 8;
+        for (int order = 0; order <= 1; ++order) {
+            ZidlCdrWriter w;
+            uint8_t buffer[12 + sizeof values];
+            memset(buffer, 0xcc, sizeof buffer);
+            zidl_cdr_writer_init_fixed(&w, buffer, sizeof buffer, version);
+            zidl_cdr_writer_set_byte_order(&w, order);
+            if (zidl_cdr_write_encap(&w) || zidl_cdr_write_u8(&w, 0xab)) return 1;
+            if (zidl_cdr_write_f128(&w, NULL) != ZIDL_CDR_INVALID || w.len != 5) return 2;
+            for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
+                if (zidl_cdr_write_f128(&w, &values[i])) return 3;
+                for (size_t j = 0; j < 16; ++j) {
+                    if (buffer[offset + i * 16 + j] != values[i].bytes[order ? j : 15 - j]) return 4;
+                }
+            }
+            if (w.len != offset + sizeof values) return 5;
+            for (size_t i = 5; i < offset; ++i) {
+                if (buffer[i] != 0) return 6;
+            }
+
+            ZidlCdrReader r;
+            uint8_t marker;
+            if (zidl_cdr_reader_init(&r, buffer, w.len) || zidl_cdr_read_u8(&r, &marker) || marker != 0xab) return 7;
+            if (zidl_cdr_read_f128(&r, NULL) != ZIDL_CDR_INVALID || r.pos != 5) return 8;
+            ZidlCdrBinary128 out;
+            for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
+                if (zidl_cdr_read_f128(&r, &out) || memcmp(&out, &values[i], sizeof out)) return 9;
+            }
+            if (zidl_cdr_reader_init(&r, buffer, offset + 15) || zidl_cdr_read_u8(&r, &marker)) return 10;
+            out = values[1];
+            if (zidl_cdr_read_f128(&r, &out) != ZIDL_CDR_TRUNCATED ||
+                memcmp(&out, &values[1], sizeof out)) return 11;
+
+            zidl_cdr_writer_init_counting(&w, version);
+            if (zidl_cdr_write_encap(&w) || zidl_cdr_write_u8(&w, 0xab) ||
+                zidl_cdr_write_f128(&w, &values[0]) || w.len != offset + 16) return 12;
+
+            zidl_cdr_writer_init_fixed(&w, buffer, offset + 15, version);
+            if (zidl_cdr_write_encap(&w) || zidl_cdr_write_u8(&w, 0xab)) return 13;
+            if (zidl_cdr_write_f128(&w, &values[0]) != ZIDL_CDR_OVERFLOW || w.len != offset) return 14;
+        }
+    }
+    return 0;
+}
+
+int shared_binary128_arithmetic(void) {
+    ZidlCdrBinary128 one, two, a, out, expected, delta, neg, zero, special;
+    int result;
+    int32_t exponent;
+    float single;
+    double wide;
+    if (zidl_cdr_f128_from_f32(1.0f, &one) || zidl_cdr_f128_from_f64(2.0, &two)) return 1;
+    if (zidl_cdr_f128_nextafter(&one, &two, &a) || a.bytes[15] != 1) return 2;
+    if (zidl_cdr_f128_sub(&a, &one, &delta) || zidl_cdr_f128_scalbn(&one, -112, &expected) ||
+        memcmp(&delta, &expected, sizeof delta)) return 3;
+    if (zidl_cdr_f128_add(&a, &delta, &out) || zidl_cdr_f128_neg(&out, &neg) ||
+        zidl_cdr_f128_fma(&a, &a, &neg, &out) || zidl_cdr_f128_scalbn(&one, -224, &expected) ||
+        memcmp(&out, &expected, sizeof out)) return 4;
+    if (zidl_cdr_f128_mul(&two, &two, &out) || zidl_cdr_f128_sqrt(&out, &out) ||
+        zidl_cdr_f128_div(&out, &two, &out) || memcmp(&out, &one, sizeof out)) return 5;
+    if (zidl_cdr_f128_scalbn(&a, 10000, &out) || zidl_cdr_f128_frexp(&out, &out, &exponent) || exponent != 10001 ||
+        zidl_cdr_f128_scalbn(&out, 1, &out) || memcmp(&out, &a, sizeof out)) return 6;
+    if (zidl_cdr_f128_to_f32(&a, &single) || single != 1.0f ||
+        zidl_cdr_f128_to_f64(&a, &wide) || wide != 1.0) return 7;
+
+    if (zidl_cdr_f128_from_f64(-5.5, &neg) || zidl_cdr_f128_fmod(&neg, &two, &out) ||
+        zidl_cdr_f128_to_f64(&out, &wide) || wide != -1.5) return 8;
+    if (zidl_cdr_f128_floor(&neg, &out) || zidl_cdr_f128_to_f64(&out, &wide) || wide != -6.0) return 9;
+    if (zidl_cdr_f128_ceil(&neg, &out) || zidl_cdr_f128_to_f64(&out, &wide) || wide != -5.0) return 10;
+    if (zidl_cdr_f128_trunc(&neg, &out) || zidl_cdr_f128_to_f64(&out, &wide) || wide != -5.0) return 11;
+    if (zidl_cdr_f128_from_f64(-0.0, &zero) || zidl_cdr_f128_copysign(&one, &zero, &out) ||
+        zidl_cdr_f128_abs(&out, &out) || memcmp(&out, &one, sizeof out)) return 12;
+    if (zidl_cdr_f128_frexp(&zero, &out, &exponent) || exponent != 0 ||
+        memcmp(&out, &zero, sizeof out) || out.bytes[0] != 0x80) return 13;
+    if (zidl_cdr_f128_classify(&zero, &result) || result != ZIDL_F128_ZERO ||
+        zidl_cdr_f128_nextafter(&zero, &one, &out) || zidl_cdr_f128_classify(&out, &result) ||
+        result != ZIDL_F128_SUBNORMAL) return 14;
+    if (zidl_cdr_f128_div(&one, &zero, &special) || zidl_cdr_f128_classify(&special, &result) ||
+        result != ZIDL_F128_INFINITE || special.bytes[0] != 0xff) return 15;
+    if (zidl_cdr_f128_fmod(&one, &zero, &special) || zidl_cdr_f128_classify(&special, &result) ||
+        result != ZIDL_F128_NAN || zidl_cdr_f128_compare(&special, &one, &result) ||
+        result != ZIDL_F128_UNORDERED) return 16;
+    if (zidl_cdr_f128_compare(&a, &one, &result) || result != ZIDL_F128_GREATER ||
+        zidl_cdr_f128_compare(&one, &a, &result) || result != ZIDL_F128_LESS ||
+        zidl_cdr_f128_compare(&one, &one, &result) || result != ZIDL_F128_EQUAL ||
+        zidl_cdr_f128_classify(&one, &result) || result != ZIDL_F128_NORMAL) return 17;
+    out = one;
+    if (zidl_cdr_f128_add(&out, NULL, &out) != ZIDL_CDR_INVALID ||
+        zidl_cdr_f128_frexp(&out, &out, NULL) != ZIDL_CDR_INVALID ||
+        memcmp(&out, &one, sizeof out)) return 18;
+    if (zidl_cdr_f128_scalbn(&zero, INT32_MAX, &out) || memcmp(&out, &zero, sizeof out) ||
+        zidl_cdr_f128_scalbn(&one, INT32_MAX, &out) || zidl_cdr_f128_classify(&out, &result) ||
+        result != ZIDL_F128_INFINITE) return 19;
+    if (zidl_cdr_f128_scalbn(&one, -53, &out) || zidl_cdr_f128_add(&one, &out, &out) ||
+        zidl_cdr_f128_to_f64(&out, &wide) || wide != 1.0 ||
+        zidl_cdr_f128_nextafter(&out, &two, &out) ||
+        zidl_cdr_f128_to_f64(&out, &wide) || wide != 0x1.0000000000001p0) return 20;
+    return 0;
+}
+
+int shared_binary128_boundaries(void) {
+    static const ZidlCdrBinary128 one = {{ 0x3f, 0xff }};
+    static const ZidlCdrBinary128 two = {{ 0x40 }};
+    static const ZidlCdrBinary128 zero = {{ 0 }};
+    static const ZidlCdrBinary128 negative_zero = {{ 0x80 }};
+    static const ZidlCdrBinary128 min_normal = {{ 0, 1 }};
+    static const ZidlCdrBinary128 min_subnormal = {{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
+    static const ZidlCdrBinary128 negative_min_subnormal = {{ 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
+    static const ZidlCdrBinary128 max_finite = {{
+        0x7f, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    }};
+    static const ZidlCdrBinary128 infinity = {{ 0x7f, 0xff }};
+    ZidlCdrBinary128 value, out;
+    double wide;
+    float single;
+    uint64_t wide_bits;
+    uint32_t single_bits;
+
+    /* Half the smallest binary64 subnormal ties to even (negative zero). */
+    if (zidl_cdr_f128_scalbn(&one, -1075, &value) || zidl_cdr_f128_neg(&value, &out) ||
+        zidl_cdr_f128_to_f64(&out, &wide)) return 1;
+    memcpy(&wide_bits, &wide, sizeof wide_bits);
+    if (wide_bits != UINT64_C(0x8000000000000000)) return 2;
+    if (zidl_cdr_f128_nextafter(&value, &one, &value) || zidl_cdr_f128_to_f64(&value, &wide)) return 3;
+    memcpy(&wide_bits, &wide, sizeof wide_bits);
+    if (wide_bits != UINT64_C(1)) return 4;
+
+    /* The same midpoint and its next neighbor for binary32. */
+    if (zidl_cdr_f128_scalbn(&one, -150, &value) || zidl_cdr_f128_neg(&value, &out) ||
+        zidl_cdr_f128_to_f32(&out, &single)) return 5;
+    memcpy(&single_bits, &single, sizeof single_bits);
+    if (single_bits != UINT32_C(0x80000000)) return 6;
+    if (zidl_cdr_f128_nextafter(&value, &one, &value) || zidl_cdr_f128_to_f32(&value, &single)) return 7;
+    memcpy(&single_bits, &single, sizeof single_bits);
+    if (single_bits != UINT32_C(1)) return 8;
+
+    if (zidl_cdr_f128_scalbn(&min_normal, -112, &out) || memcmp(&out, &min_subnormal, sizeof out) ||
+        zidl_cdr_f128_scalbn(&negative_min_subnormal, -1, &out) || memcmp(&out, &negative_zero, sizeof out)) return 9;
+    if (zidl_cdr_f128_scalbn(&one, 112, &value) || zidl_cdr_f128_add(&value, &one, &value) ||
+        zidl_cdr_f128_fmod(&value, &two, &out) || memcmp(&out, &one, sizeof out)) return 10;
+    if (zidl_cdr_f128_neg(&two, &value) || zidl_cdr_f128_fmod(&value, &two, &out) ||
+        memcmp(&out, &negative_zero, sizeof out)) return 11;
+    if (zidl_cdr_f128_nextafter(&max_finite, &infinity, &out) || memcmp(&out, &infinity, sizeof out) ||
+        zidl_cdr_f128_nextafter(&infinity, &zero, &out) || memcmp(&out, &max_finite, sizeof out)) return 12;
+    if (zidl_cdr_f128_nextafter(&min_subnormal, &zero, &out) || memcmp(&out, &zero, sizeof out) ||
+        zidl_cdr_f128_nextafter(&negative_min_subnormal, &zero, &out) ||
+        memcmp(&out, &negative_zero, sizeof out)) return 13;
+    return 0;
+}
+
 #ifdef ZIDL_CDR_SHARED_CONSUMER
 /* Link this with a normal C compiler against the staged archive. */
 int main(void) {
+    const int binary128_status = shared_binary128_contract();
+    if (binary128_status) return 200 + binary128_status;
+    const int arithmetic_status = shared_binary128_arithmetic();
+    if (arithmetic_status) return 220 + arithmetic_status;
+    const int boundary_status = shared_binary128_boundaries();
+    if (boundary_status) return 240 + boundary_status;
     const int bulk_status = bulk_primitive_arrays();
     if (bulk_status) return bulk_status;
     extern int fixed_external_contract(void);

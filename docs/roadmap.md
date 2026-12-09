@@ -85,10 +85,10 @@ Features*.
   support ships. Use Zig `f128` in Zig bindings and a caller-owned 16-byte
   value with a documented byte order across the `zidl_cdr` C ABI. C, C++,
   Java, Python, and Rust bindings can wrap that value in their own types.
-  Start with scalar CDR encode/decode and bit-for-bit cross-language round
-  trips, then add typed bulk operations with scalar/bulk wire parity. Provide
-  text and binary64 conversions through the C ABI, with Zig-backed arithmetic
-  as needed.
+  Scalar CDR and C ABI arithmetic and binary32/binary64 conversions are
+  implemented. Add text conversions, typed bulk operations with scalar/bulk
+  wire parity, and generated lossless bindings with bit-for-bit cross-language
+  round trips.
 
 ### C backend
 

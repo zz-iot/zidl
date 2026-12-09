@@ -230,6 +230,10 @@ pub const KeyHashWriter = struct {
         try self.writeU64(@bitCast(v));
     }
 
+    pub fn writeF128(self: *KeyHashWriter, v: f128) !void {
+        try primitives.writeUnsigned(self, u128, @bitCast(v), self.pos, 4, .big);
+    }
+
     pub fn writeFixed(self: *KeyHashWriter, comptime D: u8, comptime S: u8, value: f64) !void {
         comptime if (D < 1 or D > 31) @compileError("fixed<D,S>: D must be 1..31");
         comptime if (S > D) @compileError("fixed<D,S>: S must be <= D");

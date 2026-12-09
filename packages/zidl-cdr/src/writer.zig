@@ -211,6 +211,11 @@ pub fn Writer(comptime cfg: WriterConfig) type {
             try self.put(u64, @bitCast(v));
         }
 
+        /// Write the IEEE binary128 bit pattern, including any NaN payload.
+        pub fn writeF128(self: *Self, v: f128) !void {
+            try self.put(u128, @bitCast(v));
+        }
+
         /// A `fixed<D,S>` value as packed BCD (alignment 1).
         pub fn writeFixed(self: *Self, comptime D: u8, comptime S: u8, value: f64) !void {
             comptime if (D < 1 or D > 31) @compileError("fixed<D,S>: D must be 1..31");
