@@ -530,7 +530,8 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 [*command, "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
                 cwd=root, text=True, capture_output=True,
                 input="#include <float.h>\n#if LDBL_MAX_EXP > 1329\n" + include
-                      + f"long double read_large(void) {{ return {constant}; }}\n#endif\n",
+                      + f"long double read_large(void) {{ return {constant}; }}\n"
+                      "#else\ntypedef long double native_long_double;\n#endif\n",
             )
             assert native.returncode == 0, native.stderr
 
