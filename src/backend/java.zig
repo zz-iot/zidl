@@ -412,7 +412,7 @@ const Generator = struct {
 
     // ── Struct ────────────────────────────────────────────────────────────────
 
-    fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
+    fn emitStruct(self: *Generator, s: *ir.Struct) !void {
         const pfx = self.opts.type_prefix;
         const cls_kw = if (self.top_level and self.depth == 0) "public class" else "public static class";
         try self.ind();
@@ -530,7 +530,7 @@ const Generator = struct {
 
     // ── Union ─────────────────────────────────────────────────────────────────
 
-    fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+    fn emitUnion(self: *Generator, u: *ir.Union) !void {
         const pfx = self.opts.type_prefix;
         const disc_java = try self.typeRefToJava(u.discriminant, &.{});
         defer self.alloc.free(disc_java);
