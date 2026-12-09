@@ -33,7 +33,7 @@ from .key_hash import KeyHashWriter, compute_key_hash
 from .reader import CdrReader, EmHeader
 from .writer import CdrWriter
 
-API_LEVEL = 1
+API_LEVEL = 2
 
 
 def require_api(required: int) -> None:

@@ -1,8 +1,8 @@
 # Unsupported codec values
 
 Standalone generated codecs map IDL `long double` to lossless IEEE binary128.
-Java middleware wrappers report `UnsupportedLongDoubleCdrValue` for encoded
-binary128 fields pending JNI support. C map values still have separate
+Java middleware wrappers and Zig C ABI generation report
+`UnsupportedLongDoubleCdrValue` pending binary128 conversion at those boundaries. C map values still have separate
 restrictions. Constants and standalone aliases do not introduce codec roots.
 Aliases reached from encoded fields receive value-family validation.
 

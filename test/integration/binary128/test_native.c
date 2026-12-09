@@ -21,6 +21,13 @@ int main(int argc, char **argv) {
     }};
     ZidlCdrBinary128 subnormal = {{0}};
     subnormal.bytes[15] = 1;
+#ifndef __cplusplus
+    static const Data_Quad constant = Data_OnePlusUlp_INIT;
+    Data_Mutable optional_sample = {0};
+    Data_Mutable_set_optionalValue(&optional_sample, constant);
+    assert(Data_Mutable_has_optionalValue(&optional_sample));
+    assert(memcmp(&optional_sample.optionalValue, &Data_OnePlusUlp, 16) == 0);
+#endif
     assert(argc == 2);
     FILE *vectors = fopen(argv[1], "r");
     assert(vectors);

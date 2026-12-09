@@ -622,7 +622,13 @@ const Generator = struct {
                 // _set_ macros use scalar assignment; skip for array-backed fields
                 // (fixed-length arrays and bounded strings/wstrings).
                 const is_array_backed = m.dimensions.len > 0 or typeRefIsArrayBacked(m.type_ref);
-                if (!is_array_backed) {
+                const resolved = cdr_skip.resolveAlias(m.type_ref);
+                if (!is_array_backed and resolved == .base and resolved.base == .long_double) {
+                    try self.print(
+                        "#define {s}_set_{s}(p, v) ((p)->{s} = (v), (void)((p)->_present |= (1ULL << {d}u)))\n",
+                        .{ c_name, m.name, m.name, bit_idx },
+                    );
+                } else if (!is_array_backed) {
                     const ct = try self.typeRefToC(m.type_ref);
                     defer self.alloc.free(ct);
                     try self.print(
@@ -1521,7 +1527,11 @@ const Generator = struct {
                 "#define {s} (({s}){f})\n",
                 .{ c_name, c_type, interface.cIntegerLiteral(v) },
             ),
-            .long_float => |v| try self.print("#define {s} (({s}){{{{{f}}}}})\n", .{ c_name, c_type, interface.binary128Octets(v) }),
+            .long_float => |v| {
+                // C static storage requires an initializer list for this aggregate.
+                try self.print("#define {s}_INIT {{{{{f}}}}}\n", .{ c_name, interface.binary128Octets(v) });
+                try self.print("#define {s} (({s}){s}_INIT)\n", .{ c_name, c_type, c_name });
+            },
             .float => |v| try self.print(
                 "#define {s} (({s}){f})\n",
                 .{ c_name, c_type, interface.floatLiteral(v) },

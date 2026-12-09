@@ -430,6 +430,10 @@ const Generator = struct {
             );
         }
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .struct_ = s })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
 
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
@@ -538,6 +542,10 @@ const Generator = struct {
             .{ cls_kw_u, pfx, u.name },
         );
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .union_ = u })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
         try self.ind();
@@ -1752,6 +1760,10 @@ const Generator = struct {
         try self.ind();
         try self.print("{s} {s}{s} {{\n", .{ cls_kw_c, pfx, c.name });
         self.depth += 1;
+        if (interface.typeRefUsesBinary128(c.type_ref)) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
         try self.ind();
         try self.print("private {s}{s}() {{}}\n", .{ pfx, c.name });
         try self.ind();

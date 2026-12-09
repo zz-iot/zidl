@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 
 /** Stateless Java CDR buffer operations. Byte order belongs to the caller. */
 public final class Cdr {
-    public static final int API_LEVEL = 2;
+    public static final int API_LEVEL = 3;
 
     /** Immutable IEEE 754 binary128 bits, with the most significant word first. */
     public static final class Binary128 implements java.io.Serializable {

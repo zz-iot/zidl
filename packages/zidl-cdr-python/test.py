@@ -59,7 +59,8 @@ def _wire_u32_le(*words: int) -> bytes:
 
 class ApiAndEncapsulationTests(unittest.TestCase):
     def test_require_api(self) -> None:
-        self.assertEqual(API_LEVEL, 1)
+        self.assertEqual(API_LEVEL, 2)
+        require_api(2)
         require_api(1)
         for bad in (0, -1, API_LEVEL + 1, True, False):
             with self.assertRaises(RuntimeError):

@@ -2267,11 +2267,11 @@ pub fn build(b: *std.Build) void {
             });
             module.addCSourceFile(.{
                 .file = b.path(if (cpp) "test/integration/binary128/test_native.cpp" else "test/integration/binary128/test_native.c"),
-                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror" },
+                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror", "-pedantic-errors" },
             });
             module.addCSourceFile(.{
                 .file = native_dir.path(b, if (cpp) "wide_cdr.cpp" else "wide_cdr.c"),
-                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror" },
+                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror", "-pedantic-errors" },
             });
             module.addIncludePath(native_dir);
             module.addIncludePath(b.path("packages/zidl-cdr/include"));

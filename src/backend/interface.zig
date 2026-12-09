@@ -444,7 +444,7 @@ pub fn typeRefUsesBinary128(tr: ir.TypeRef) bool {
         .base => |b| b == .long_double,
         .sequence => |s| typeRefUsesBinary128(s.element.*),
         .map => |m| typeRefUsesBinary128(m.key.*) or typeRefUsesBinary128(m.value.*),
-        // Named declarations arrange their own includes.
+        .named => |td| if (td == .typedef) typeRefUsesBinary128(td.typedef.type_ref) else false,
         else => false,
     };
 }

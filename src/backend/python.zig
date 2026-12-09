@@ -430,9 +430,10 @@ const Generator = struct {
         if (self.opts.generate_interfaces) {
             try self.write("import importlib\nimport weakref\n");
         }
-        if (!self.opts.no_typesupport or interface.itemsUseBinary128(self.spec.items)) {
+        const wide = interface.itemsUseBinary128(self.spec.items);
+        if (!self.opts.no_typesupport or wide) {
             try self.write("\nimport zidl_cdr\n\n");
-            try self.write("zidl_cdr.require_api(1)\n");
+            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (wide) 2 else 1)});
         }
         if (self.spec.imports.len > 0) {
             try self.write("\n");
