@@ -70,7 +70,7 @@ pub const CBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *CBackend = @ptrCast(@alignCast(ctx));
-        if (!opts.no_typesupport) try @import("codec_validation.zig").validate(self.alloc, spec);
+        if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
         if (opts.split_files) {
@@ -120,7 +120,7 @@ pub fn generateHeader(
 ) !void {
     if (itemsHaveMaps(spec.items) and (opts.generate_interfaces or opts.generate_zzdds_wrappers)) return error.UnsupportedCMapBindings;
 
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = Generator{
         .alloc = alloc,
         .opts = opts,
@@ -244,7 +244,7 @@ const Generator = struct {
             try self.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
         }
         try self.write("#include <stdint.h>\n");
-        if (interface.itemsNeedLongFloatGuard(spec.items)) try self.write("#include <float.h>\n");
+        if (self.opts.no_typesupport and interface.itemsUseBinary128(spec.items)) try self.write("#include \"zidl_cdr.h\"\n");
         try self.write("#include <stdbool.h>\n");
         if (!self.opts.no_typesupport) {
             try self.write("#include \"zidl_cdr.h\"\n");
@@ -622,7 +622,13 @@ const Generator = struct {
                 // _set_ macros use scalar assignment; skip for array-backed fields
                 // (fixed-length arrays and bounded strings/wstrings).
                 const is_array_backed = m.dimensions.len > 0 or typeRefIsArrayBacked(m.type_ref);
-                if (!is_array_backed) {
+                const resolved = cdr_skip.resolveAlias(m.type_ref);
+                if (!is_array_backed and resolved == .base and resolved.base == .long_double) {
+                    try self.print(
+                        "#define {s}_set_{s}(p, v) ((p)->{s} = (v), (void)((p)->_present |= (1ULL << {d}u)))\n",
+                        .{ c_name, m.name, m.name, bit_idx },
+                    );
+                } else if (!is_array_backed) {
                     const ct = try self.typeRefToC(m.type_ref);
                     defer self.alloc.free(ct);
                     try self.print(
@@ -1522,10 +1528,9 @@ const Generator = struct {
                 .{ c_name, c_type, interface.cIntegerLiteral(v) },
             ),
             .long_float => |v| {
-                const guarded = interface.needsLongFloatGuard(v);
-                if (guarded) try interface.longFloatGuard(print, self, "constant", c.qualified_name, v);
-                try self.print("#define {s} (({s}){f}L)\n", .{ c_name, c_type, interface.longFloatLiteral(v) });
-                if (guarded) try self.write("#endif\n");
+                // C static storage requires an initializer list for this aggregate.
+                try self.print("#define ZIDL_INIT_{s} {{{{{f}}}}}\n", .{ c_name, interface.binary128Octets(v) });
+                try self.print("#define {s} (({s})ZIDL_INIT_{s})\n", .{ c_name, c_type, c_name });
             },
             .float => |v| try self.print(
                 "#define {s} (({s}){f})\n",
@@ -2116,7 +2121,7 @@ fn baseToCType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "long double",
+        .long_double => "ZidlCdrBinary128",
         .short => "int16_t",
         .long => "int32_t",
         .long_long => "int64_t",
@@ -2156,8 +2161,8 @@ fn classifyFilterFieldKindC(tr: ir.TypeRef) CFilterFieldKind {
         .base => |b| switch (b) {
             .boolean, .octet, .uint8, .char, .wchar, .int8, .short, .int16, .long, .int32, .long_long, .int64, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .int_like,
             .float => .float32,
-            .double, .long_double => .float64,
-            .any, .object, .value_base => .skip,
+            .double => .float64,
+            .long_double, .any, .object, .value_base => .skip,
         },
         .string => .string_like,
         .wstring, .sequence, .map, .fixed_pt => .skip,
@@ -2240,7 +2245,7 @@ pub fn generateCdrSource(
 ) !void {
     if (itemsHaveMaps(spec.items) and (opts.generate_interfaces or opts.generate_zzdds_wrappers)) return error.UnsupportedCMapBindings;
 
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = CdrGenerator{
         .alloc = alloc,
         .opts = opts,
@@ -4524,7 +4529,7 @@ const CdrGenerator = struct {
                 if (std.mem.startsWith(u8, fn_name, "//")) {
                     try self.printI("/* unsupported type for field {s} */\n", .{field_name});
                 } else {
-                    try self.printI("_rc = {s}(_w, {s});\n", .{ fn_name, access });
+                    try self.printI("_rc = {s}(_w, {s}{s});\n", .{ fn_name, if (b == .long_double) "&" else "", access });
                     try self.writeI("if (_rc) return _rc;\n");
                 }
             },
@@ -5623,8 +5628,6 @@ const CdrGenerator = struct {
                 return;
             };
         }
-        const guarded = interface.guardedLongFloatDefault(dv, m.type_ref);
-        if (guarded) |v| try interface.longFloatGuard(print, self, "default for", m.name, v);
         const dv_str = try self.defaultValueToC(dv, m.type_ref);
         defer self.alloc.free(dv_str);
 
@@ -5666,7 +5669,6 @@ const CdrGenerator = struct {
         } else {
             try self.printI("_v->{s} = {s};\n", .{ m.name, dv_str });
         }
-        if (guarded != null) try self.write("#endif\n");
     }
 
     fn emitNestedStructDefault(
@@ -5741,7 +5743,12 @@ const CdrGenerator = struct {
     fn defaultValueToC(self: *CdrGenerator, dv: ir.AnnotationParamValue, type_ref: ir.TypeRef) ![]u8 {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
-            .long_float => |v| interface.cLongFloatDefault(self.alloc, v, cdr_skip.resolveAlias(type_ref)),
+            .long_float => |v| blk: {
+                const resolved = cdr_skip.resolveAlias(type_ref);
+                if (resolved == .base and resolved.base == .long_double)
+                    break :blk std.fmt.allocPrint(self.alloc, "((ZidlCdrBinary128){{{{{f}}}}})", .{interface.binary128Octets(v)});
+                break :blk interface.cLongFloatDefault(self.alloc, v, resolved);
+            },
             .float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";
@@ -5816,7 +5823,7 @@ fn baseCWriteFn(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "zidl_cdr_write_u64",
         .float => "zidl_cdr_write_f32",
         .double => "zidl_cdr_write_f64",
-        .long_double => "zidl_cdr_write_f64",
+        .long_double => "zidl_cdr_write_f128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -5837,7 +5844,7 @@ fn baseCReadFn(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "zidl_cdr_read_u64",
         .float => "zidl_cdr_read_f32",
         .double => "zidl_cdr_read_f64",
-        .long_double => "zidl_cdr_read_f64",
+        .long_double => "zidl_cdr_read_f128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -6023,7 +6030,7 @@ fn generateTypeHeader(
         try gen.print("#ifndef {s}\n#define {s}\n\n", .{ guard, guard });
     }
     try gen.write("#include <stdint.h>\n");
-    if (interface.typeNeedsLongFloatGuard(td)) try gen.write("#include <float.h>\n");
+    if (opts.no_typesupport and interface.typeUsesBinary128(td)) try gen.write("#include \"zidl_cdr.h\"\n");
     try gen.write("#include <stdbool.h>\n");
     if (!opts.no_typesupport) {
         switch (td) {
@@ -6167,7 +6174,7 @@ pub fn generateSplitFiles(
 ) !void {
     if (itemsHaveMaps(spec.items) and (opts.generate_interfaces or opts.generate_zzdds_wrappers)) return error.UnsupportedCMapBindings;
 
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validate(alloc, spec);
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     // Collect all named type declarations in source order.
     var type_decls = std.ArrayListUnmanaged(ir.TypeDecl).empty;
     defer type_decls.deinit(alloc);
@@ -8729,61 +8736,6 @@ test "native codecs reject dynamic and opaque fields before output" {
     var declarations = try testGenFullOpts("native Handle; struct S { any value; Handle handle; };", "opaque", .{ .no_typesupport = true });
     defer declarations.deinit(testing.allocator);
     try testing.expect(has(declarations.items, "void *value;"));
-}
-
-test "c_backend: native long double default assignments carry a target range guard" {
-    const alloc = testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    var parser = parser_mod.Parser.init("struct S { @default(1e400) long double value; };", arena.allocator());
-    const ast_spec = try parser.parseSpecification();
-    var analyzer = try semantic_mod.Analyzer.init(alloc);
-    defer analyzer.deinit();
-    try analyzer.analyze(&ast_spec);
-    var spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
-    defer spec.deinit();
-
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(alloc);
-    var generator = CdrGenerator{ .alloc = alloc, .opts = .{ .input_stem = "wide" }, .out = &out };
-    // Test the emitter directly. The public codec entry point rejects wide fields
-    // until portable binary128 CDR support is available.
-    try generator.emitDefault(spec.items[0].type_decl.struct_);
-    try testing.expect(has(out.items, "long double default for value exceeds the target range"));
-    try testing.expect(has(out.items, "#else\n    _v->value = 1e400L;\n#endif"));
-}
-
-test "codecs reject long double without writing partial output" {
-    const backends = @import("root.zig");
-    const sources = [_][]const u8{
-        "struct S { long double value; };",
-        "typedef long double Wide; struct S { sequence<Wide> values; };",
-        "union U switch(long) { case 0: long number; default: long double value; };",
-        "struct S { map<long, long double> values; };",
-    };
-    for (sources) |source| {
-        var arena = std.heap.ArenaAllocator.init(testing.allocator);
-        defer arena.deinit();
-        var parser = parser_mod.Parser.init(source, arena.allocator());
-        const ast_spec = try parser.parseSpecification();
-        var analyzer = try semantic_mod.Analyzer.init(testing.allocator);
-        defer analyzer.deinit();
-        try analyzer.analyze(&ast_spec);
-        var spec = try ir.build(testing.allocator, &ast_spec, analyzer.global_scope, &.{});
-        defer spec.deinit();
-        inline for (.{ generateHeader, generateCdrSource, backends.cpp.generateHeader, backends.cpp.generateCdrSource, backends.zig.generateFile, backends.java.generateFile }) |generate| {
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(testing.allocator);
-            try testing.expectError(error.UnsupportedLongDoubleCdrValue, generate(testing.allocator, &spec, .{ .input_stem = "unsupported" }, &out));
-            try testing.expectEqual(@as(usize, 0), out.items.len);
-        }
-        if (std.mem.indexOf(u8, source, "map<") == null) inline for (.{ generateHeader, backends.cpp.generateHeader, backends.zig.generateFile, backends.java.generateFile }) |generate| {
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(testing.allocator);
-            try generate(testing.allocator, &spec, .{ .input_stem = "declarations", .no_typesupport = true }, &out);
-            try testing.expect(out.items.len != 0);
-        };
-    }
 }
 
 test "c_backend: @standalone constructors are declared with an allocator overload" {

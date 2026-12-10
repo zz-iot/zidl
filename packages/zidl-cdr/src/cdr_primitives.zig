@@ -264,7 +264,7 @@ pub fn readBools(data: []const u8, pos: *usize, values: []bool) error{ EndOfStre
 /// An unsupported width fails before anything is read, a count over the
 /// bound before its body is checked.
 pub fn readSequenceCount(data: []const u8, pos: *usize, origin: usize, alignment_cap: usize, order: ByteOrder, width: usize, bound: ?u32) error{ EndOfStream, InvalidPrimitiveSize, SequenceTooLong }!u32 {
-    if (!isArrayWidth(width)) return error.InvalidPrimitiveSize;
+    if (!isArrayWidth(width) and width != 16) return error.InvalidPrimitiveSize;
     var next = pos.*;
     const count = try readUnsigned(u32, data, &next, origin, alignment_cap, order);
     if (bound) |b| if (count > b) return error.SequenceTooLong;

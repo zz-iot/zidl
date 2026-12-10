@@ -1456,6 +1456,13 @@ const Builder = struct {
             } else if (std.ascii.eqlIgnoreCase(name, "default")) {
                 result.default_value = try extractDefaultParam(self.alloc, &a.params, scope, type_ref);
                 result.default_constant = try self.resolveDefaultConstant(&a.params, scope);
+                if (ir.resolveAlias(type_ref) == .base and ir.resolveAlias(type_ref).base == .long_double) {
+                    result.default_value = widenBinary128Default(result.default_value);
+                    result.default_constant = widenBinary128Default(result.default_constant);
+                }
+                if (result.default_constant) |value| {
+                    if (value == .long_float) result.default_value = value;
+                }
             } else if (std.ascii.eqlIgnoreCase(name, "bound") or
                 std.ascii.eqlIgnoreCase(name, "max"))
             {
@@ -1814,6 +1821,15 @@ fn extractDefaultParam(
         return .{ .long_float = value.long_float };
     }
     return extractAnnotationParamValue(alloc, expr);
+}
+
+fn widenBinary128Default(value: ?ir.AnnotationParamValue) ?ir.AnnotationParamValue {
+    const v = value orelse return null;
+    return switch (v) {
+        .integer => |i| .{ .long_float = @floatFromInt(i) },
+        .float => |f| .{ .long_float = f },
+        else => v,
+    };
 }
 
 fn isFloatingLiteral(expr: *const ast.ConstExpr) bool {

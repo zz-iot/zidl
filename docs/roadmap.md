@@ -80,15 +80,12 @@ Features*.
 - **XTypes union labels** — TypeObject metadata stores signed 32-bit labels. A union
   label outside that range cannot be encoded in this metadata.
 
-- **Portable binary128 for IDL `long double`** — make the lossless mapping the
-  default for generated constants, defaults, and fields when binary128 CDR
-  support ships. Use Zig `f128` in Zig bindings and a caller-owned 16-byte
-  value with a documented byte order across the `zidl_cdr` C ABI. C, C++,
-  Java, Python, and Rust bindings can wrap that value in their own types.
-  Scalar CDR and C ABI arithmetic and binary32/binary64 conversions are
-  implemented. Add text conversions, typed bulk operations with scalar/bulk
-  wire parity, and generated lossless bindings with bit-for-bit cross-language
-  round trips.
+- **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
+  `f128` and portable IEEE 754 bit representations in the other standalone
+  bindings. Add decimal text conversions, typed bulk operations with
+  scalar/bulk wire parity, and binary128 support in middleware adapters.
+  Add content-filter evaluation for binary128 fields, which C, C++, and Java
+  filter tables currently skip.
 
 ### C backend
 

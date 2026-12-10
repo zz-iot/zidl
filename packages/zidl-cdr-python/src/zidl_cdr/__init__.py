@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .binary128 import Binary128
 from .constants import (
     ENCAP_CDR1_BE,
     ENCAP_CDR1_LE,
@@ -32,7 +33,7 @@ from .key_hash import KeyHashWriter, compute_key_hash
 from .reader import CdrReader, EmHeader
 from .writer import CdrWriter
 
-API_LEVEL = 1
+API_LEVEL = 2
 
 
 def require_api(required: int) -> None:
@@ -47,6 +48,7 @@ def require_api(required: int) -> None:
 
 __all__ = [
     "API_LEVEL",
+    "Binary128",
     "ByteOrder",
     "CdrBoundsError",
     "CdrError",

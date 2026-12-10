@@ -3,15 +3,25 @@ import subprocess,tempfile,sys
 exe=Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
  root=Path(root);source=root/'shapes.idl';source.write_text('module M { struct S { long double value; }; };\n')
- for lang in ['c','cpp','java','zig']:
+ for lang in ['java']:
   for split in [False,True]:
-   out=root/(lang+str(split));out.mkdir();args=[str(exe),'-b',lang,'-o',str(out),str(source)]
+   out=root/(lang+str(split));out.mkdir();args=[str(exe),'--generate-zzdds-wrappers','-b',lang,'-o',str(out),str(source)]
    if split:args.insert(1,'--split-files')
    result=subprocess.run(args,capture_output=True,text=True)
    assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,(args,result.stderr)
    assert not list(out.iterdir()),(args,list(out.iterdir()))
    result=subprocess.run(args+['--no-typesupport'],capture_output=True,text=True)
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
+ for idl in [
+  'module M { typedef long double Wide; struct S { @optional Wide value; }; };',
+  'module M { typedef long double Wide; interface Calc { Wide scale(in Wide x); }; };',
+ ]:
+  source.write_text(idl)
+  for flag in ['--no-typesupport','--split-files']:
+   out=Path(tempfile.mkdtemp(dir=root))
+   result=subprocess.run([str(exe),'-b','zig','--generate-interfaces','--zig-generate-c-api',flag,'-o',str(out),str(source)],capture_output=True,text=True)
+   assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,result.stderr
+   assert not list(out.iterdir())
  for key in ['string<4>','wstring','wstring<4>']:
   source.write_text(f'module M {{ typedef {key} Key; struct S {{ map<Key,long> values; }}; }};\n')
   for split in [False,True]:
@@ -23,4 +33,4 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     result=subprocess.run(args,capture_output=True,text=True)
     assert result.returncode and 'UnsupportedZigMapKey' in result.stderr,(args,result.stderr)
     assert not list(out.iterdir())
-print('28 CLI diagnostics/declaration cases passed, including split output with no partial files')
+print('20 CLI diagnostics/declaration cases passed, including split output with no partial files')

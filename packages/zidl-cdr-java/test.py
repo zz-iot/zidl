@@ -38,7 +38,7 @@ def main():
         with zipfile.ZipFile(jar) as archive:
             manifest = archive.read('META-INF/MANIFEST.MF')
             assert b'Implementation-Version: 1.2.3\r\n' in manifest
-            assert b'Zidl-Cdr-Api-Level: 2\r\n' in manifest
+            assert b'Zidl-Cdr-Api-Level: 3\r\n' in manifest
             assert archive.read('META-INF/LICENSE')
             for name in archive.namelist():
                 if name.endswith('.class'):

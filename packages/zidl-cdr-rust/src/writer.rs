@@ -684,6 +684,15 @@ impl<O: CdrOutput> CdrWriter<O> {
         self.write_scalar(b)
     }
 
+    /// Write an IEEE binary128 value without changing its bits.
+    pub fn write_f128(&mut self, value: crate::Binary128) -> Result<()> {
+        let mut bytes = value.0;
+        if self.order == ByteOrder::Little {
+            bytes.reverse();
+        }
+        self.write_scalar(bytes)
+    }
+
     /// Write an exact `Fixed<D, S>` as packed BCD (alignment 1).
     pub fn write_fixed<const D: u8, const S: u8>(&mut self, value: Fixed<D, S>) -> Result<()> {
         let mut buf = [0u8; 16];

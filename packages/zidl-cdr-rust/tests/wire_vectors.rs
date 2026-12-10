@@ -42,7 +42,8 @@ fn wire_u32_le(words: &[u32]) -> Vec<u8> {
 
 #[test]
 fn api_level_checks() {
-    assert_eq!(API_LEVEL, 1);
+    assert_eq!(API_LEVEL, 2);
+    const _: () = require_api::<2>();
     const _: () = require_api::<1>();
     assert_eq!(check_api(1), Ok(()));
     assert_eq!(check_api(0), Err(CdrError::UnsupportedEncoding));

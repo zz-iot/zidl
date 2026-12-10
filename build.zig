@@ -300,6 +300,9 @@ pub fn build(b: *std.Build) void {
         run_rust_nostd.step.dependOn(&run_rust_std.step);
         rust_runtime_tests.dependOn(&run_rust_nostd.step);
     }
+    const binary128_step = b.step("test-binary128", "Check generated binary128 bindings against wire vectors");
+    test_step.dependOn(binary128_step);
+    const binary128_idl = b.path("test/integration/binary128/wide.idl");
     if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
         const rust_exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
         const rust_cdr_tests = b.step("test-rust-cdr", "Test zidl -b rust generated CDR, known-answer vectors, and split files");
@@ -327,6 +330,28 @@ pub fn build(b: *std.Build) void {
             "packages/zidl-cdr-rust/src/key_hash.rs",
         };
         for (rust_rt_srcs) |p| build_zidl_cdr_rlib.addFileInput(b.path(p));
+
+        {
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "rust", "-o" });
+            const dir = gen.addOutputDirectoryArg("binary128-rust");
+            gen.addFileArg(binary128_idl);
+            const lib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=wide" });
+            lib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            lib.addFileArg(dir.path(b, "wide.rs"));
+            lib.addArg("-o");
+            const wide_rlib = lib.addOutputFileArg("libwide.rlib");
+            const test_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            test_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            test_bin.addPrefixedFileArg("--extern=wide=", wide_rlib);
+            test_bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            test_bin.addFileInput(b.path("test/integration/binary128/vectors.txt"));
+            test_bin.addFileArg(b.path("test/integration/binary128/test_rust.rs"));
+            test_bin.addArg("-o");
+            const run = std.Build.Step.Run.create(b, "run binary128 Rust vectors");
+            run.addFileArg(test_bin.addOutputFileArg(b.fmt("test_binary128_rust{s}", .{rust_exe_suffix})));
+            binary128_step.dependOn(&run.step);
+        }
 
         // 1. xcdr_known_answer vectors (XCDR1 & XCDR2 exact wire parity)
         {
@@ -2193,6 +2218,97 @@ pub fn build(b: *std.Build) void {
         run.addFileArg(b.path("test/integration/codec_diagnostics/test.py"));
         run.addArtifactArg(exe);
         step.dependOn(&run.step);
+    }
+
+    {
+        const step = binary128_step;
+        const gen = gens.run();
+        gen.addArgs(&.{ "-b", "zig", "-o" });
+        const dir = gen.addOutputDirectoryArg("binary128-zig");
+        gen.addFileArg(binary128_idl);
+        const imports: []const std.Build.Module.Import = &.{
+            .{ .name = "zidl_cdr", .module = runtimes.codec },
+            .{ .name = "zidl_bindings", .module = runtimes.bindings },
+        };
+        const wide = b.createModule(.{
+            .root_source_file = dir.path(b, "wide.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = imports,
+        });
+        const binary128_tests = b.addTest(.{
+            .name = "zidl-binary128-zig",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/integration/binary128/test.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .imports = &.{
+                    .{ .name = "zidl_cdr", .module = runtimes.codec },
+                    .{ .name = "wide", .module = wide },
+                },
+            }),
+        });
+        step.dependOn(&b.addRunArtifact(binary128_tests).step);
+
+        const vectors = b.path("test/integration/binary128/vectors.txt");
+        for ([_][]const u8{ "c", "cpp" }) |language| {
+            const cpp = std.mem.eql(u8, language, "cpp");
+            const native_gen = gens.run();
+            native_gen.addArgs(&.{ "-b", language, "-o" });
+            const native_dir = native_gen.addOutputDirectoryArg(b.fmt("binary128-{s}", .{language}));
+            native_gen.addFileArg(binary128_idl);
+            const module = b.createModule(.{
+                .root_source_file = null,
+                .target = target,
+                .optimize = .Debug,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+                .link_libcpp = cpp,
+            });
+            module.addCSourceFile(.{
+                .file = b.path(if (cpp) "test/integration/binary128/test_native.cpp" else "test/integration/binary128/test_native.c"),
+                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror", "-pedantic-errors" },
+            });
+            module.addCSourceFile(.{
+                .file = native_dir.path(b, if (cpp) "wide_cdr.cpp" else "wide_cdr.c"),
+                .flags = if (cpp) &.{ "-std=c++17", "-Wall", "-Werror" } else &.{ "-std=c99", "-Wall", "-Werror", "-pedantic-errors" },
+            });
+            module.addIncludePath(native_dir);
+            module.addIncludePath(b.path("packages/zidl-cdr/include"));
+            linkCdr(module, cdr_library);
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = b.fmt("zidl-binary128-{s}", .{language}), .root_module = module }));
+            run.addFileArg(vectors);
+            step.dependOn(&run.step);
+        }
+        if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+            const py_gen = gens.run();
+            py_gen.addArgs(&.{ "-b", "python", "-o" });
+            const py_dir = py_gen.addOutputDirectoryArg("binary128-python");
+            py_gen.addFileArg(binary128_idl);
+            const run = b.addSystemCommand(&.{ python, "-B" });
+            run.addFileArg(b.path("test/integration/binary128/test_python.py"));
+            run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run.addDirectoryArg(py_dir);
+            run.addFileArg(vectors);
+            step.dependOn(&run.step);
+        }
+        const javac = b.findProgram(.{ .names = &.{"javac"} });
+        const java = b.findProgram(.{ .names = &.{"java"} });
+        if (javac != null and java != null) {
+            const java_gen = gens.run();
+            java_gen.addArgs(&.{ "-b", "java", "-o" });
+            const java_dir = java_gen.addOutputDirectoryArg("binary128-java");
+            java_gen.addFileArg(binary128_idl);
+            const compile = javaCommand(b, &.{ javac.?, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            const classes = compile.addOutputDirectoryArg("binary128-java-classes");
+            compile.addFileArg(java_dir.path(b, "Wide.java"));
+            compile.addFileArg(b.path("test/integration/binary128/WideTest.java"));
+            const run = javaCommand(b, &.{ java.?, "-cp" }, java_cdr);
+            run.addDirectoryArg(classes);
+            run.addArg("WideTest");
+            run.addFileArg(vectors);
+            step.dependOn(&run.step);
+        }
     }
 
     // ── XCDR known-answer checks ──────────────────────────────────────────────

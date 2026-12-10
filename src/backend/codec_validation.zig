@@ -9,6 +9,7 @@ pub fn validate(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
 pub const Options = struct {
     reject_dynamic: bool = true,
     reject_long_double: bool = true,
+    check_interface_types: bool = false,
     zig_map_keys: bool = false,
 };
 
@@ -29,7 +30,8 @@ const Visitor = struct {
             .type_decl => |td| switch (td) {
                 // Native and interface declarations are valid opaque binding
                 // declarations. They are rejected only as encoded value fields.
-                .native, .interface => {},
+                .native => {},
+                .interface => if (self.opts.check_interface_types) try self.named(td),
                 .typedef => |td_alias| {
                     // A standalone alias is a binding declaration, not a codec
                     // root. Reaching it from an encoded field still validates
@@ -64,7 +66,21 @@ const Visitor = struct {
             },
             .exception => |e| for (e.members) |m| try self.ref(m.type_ref),
             .typedef => |t| try self.ref(t.type_ref),
-            .native, .interface => if (self.opts.reject_dynamic) {
+            .interface => |iface| {
+                if (self.opts.reject_dynamic) return error.UnsupportedOpaqueCdrValue;
+                if (self.opts.check_interface_types) {
+                    for (iface.bases) |base| try self.named(base);
+                    for (iface.type_decls) |nested| try self.named(nested);
+                    for (iface.attributes) |attr| try self.ref(attr.type_ref);
+                    for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
+                        for (ops) |op| {
+                            if (op.return_type) |ret| try self.ref(ret);
+                            for (op.params) |param| try self.ref(param.type_ref);
+                        }
+                    }
+                }
+            },
+            .native => if (self.opts.reject_dynamic) {
                 return error.UnsupportedOpaqueCdrValue;
             },
             else => {},

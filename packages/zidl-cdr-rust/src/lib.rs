@@ -22,6 +22,23 @@ pub use constants::{
 pub use error::{CdrError, Result};
 pub use fixed::{decode_fixed_mantissa, encode_fixed_mantissa_into, fixed_byte_count, Fixed};
 pub use key_hash::{compute_key_hash, KeyHashOutput, KeyHashWriter};
+/// IEEE 754 binary128 bits in most-significant-byte-first order.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Binary128(pub [u8; 16]);
+
+impl Binary128 {
+    pub const ZERO: Self = Self([0; 16]);
+
+    pub const fn from_bits(bits: u128) -> Self {
+        Self(bits.to_be_bytes())
+    }
+
+    pub const fn to_bits(self) -> u128 {
+        u128::from_be_bytes(self.0)
+    }
+}
+
 pub use reader::{CdrReader, EmHeader};
 pub use writer::{CdrOutput, CdrPrimitive, CdrWriter, CountingOutput, FixedOutput, VecOutput};
 
@@ -36,7 +53,7 @@ pub enum FilterFieldValue {
 }
 
 /// Runtime API compatibility level (independent of crate release version).
-pub const API_LEVEL: u32 = 1;
+pub const API_LEVEL: u32 = 2;
 
 /// Compile-time API compatibility check emitted by `zidl -b rust` generated modules:
 ///

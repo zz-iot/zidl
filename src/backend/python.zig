@@ -45,7 +45,7 @@ pub const PythonBackend = struct {
     ) anyerror!void {
         const self: *PythonBackend = @ptrCast(@alignCast(ctx));
         if (!opts.no_typesupport) {
-            try codec_validation.validate(self.alloc, spec);
+            try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         }
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -430,9 +430,10 @@ const Generator = struct {
         if (self.opts.generate_interfaces) {
             try self.write("import importlib\nimport weakref\n");
         }
-        if (!self.opts.no_typesupport) {
+        const wide = interface.itemsUseBinary128(self.spec.items);
+        if (!self.opts.no_typesupport or wide) {
             try self.write("\nimport zidl_cdr\n\n");
-            try self.write("zidl_cdr.require_api(1)\n");
+            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (wide) 2 else 1)});
         }
         if (self.spec.imports.len > 0) {
             try self.write("\n");
@@ -3178,7 +3179,8 @@ const Generator = struct {
         return switch (tr) {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "bool",
-                .float, .double, .long_double => "float",
+                .float, .double => "float",
+                .long_double => "zidl_cdr.Binary128",
                 .char, .wchar => "str",
                 .any, .object, .value_base => "Any",
                 else => "int",
@@ -3226,7 +3228,10 @@ const Generator = struct {
                 },
                 else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
             },
-            .long_float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
+            .long_float => |v| if (resolved == .base and resolved.base == .long_double)
+                std.fmt.allocPrint(self.alloc, "zidl_cdr.Binary128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))})
+            else
+                std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
             .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "field(default_factory=lambda: Decimal(\"{s}\"))", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
@@ -3261,7 +3266,8 @@ const Generator = struct {
         return switch (resolved) {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "False",
-                .float, .double, .long_double => "0.0",
+                .float, .double => "0.0",
+                .long_double => "zidl_cdr.Binary128()",
                 .char, .wchar => "\"\\x00\"",
                 .any, .object, .value_base => "None",
                 else => "0",
@@ -3316,7 +3322,8 @@ const Generator = struct {
         return switch (resolved) {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "False",
-                .float, .double, .long_double => "0.0",
+                .float, .double => "0.0",
+                .long_double => "zidl_cdr.Binary128()",
                 .char, .wchar => "\"\\x00\"",
                 .any, .object, .value_base => "None",
                 else => "0",
@@ -3374,7 +3381,7 @@ const Generator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_ref, member });
             },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
-            .long_float => |wide| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, wide))}),
+            .long_float => |wide| std.fmt.allocPrint(self.alloc, "zidl_cdr.Binary128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(wide))}),
             .float => |f| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(f)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
@@ -3444,7 +3451,8 @@ fn baseWriteFn(b: ast.BaseTypeSpec) ?[]const u8 {
         .unsigned_long_long, .uint64 => "write_u64",
         .float => "write_f32",
         .double => "write_f64",
-        .long_double, .any, .object, .value_base => null,
+        .long_double => "write_f128",
+        .any, .object, .value_base => null,
     };
 }
 
@@ -3463,7 +3471,8 @@ fn baseReadFn(b: ast.BaseTypeSpec) ?[]const u8 {
         .unsigned_long_long, .uint64 => "read_u64",
         .float => "read_f32",
         .double => "read_f64",
-        .long_double, .any, .object, .value_base => null,
+        .long_double => "read_f128",
+        .any, .object, .value_base => null,
     };
 }
 
@@ -3618,7 +3627,7 @@ fn genPy(alloc: std.mem.Allocator, source: []const u8, opts: interface.Options) 
     var ir_spec = try ir.build(alloc, &ast_spec, az.global_scope, &.{});
     defer ir_spec.deinit();
     if (!opts.no_typesupport) {
-        try codec_validation.validate(alloc, &ir_spec);
+        try codec_validation.validateWithOptions(alloc, &ir_spec, .{ .reject_long_double = false });
     }
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);

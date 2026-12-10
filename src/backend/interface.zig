@@ -402,58 +402,65 @@ pub fn checkedFloatCast(comptime T: type, value: f128) error{LongDoubleOutOfRang
     return @floatCast(value);
 }
 
-/// Native binary64 and wider targets need a guard only above binary64 range.
-pub fn needsLongFloatGuard(value: f128) bool {
-    return @abs(value) > std.math.floatMax(f64);
-}
-
-pub fn itemsNeedLongFloatGuard(items: []const ir.ModuleItem) bool {
+pub fn itemsUseBinary128(items: []const ir.ModuleItem) bool {
     for (items) |item| switch (item) {
-        .module => |module| if (itemsNeedLongFloatGuard(module.items)) return true,
-        .const_ => |c| if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true,
-        .type_decl => |td| if (typeNeedsLongFloatGuard(td)) return true,
+        .module => |m| if (itemsUseBinary128(m.items)) return true,
+        .const_ => |c| if (typeRefUsesBinary128(c.type_ref)) return true,
+        .type_decl => |td| if (typeUsesBinary128(td)) return true,
     };
     return false;
 }
 
-pub fn typeNeedsLongFloatGuard(td: ir.TypeDecl) bool {
+pub fn typeUsesBinary128(td: ir.TypeDecl) bool {
     switch (td) {
         .interface => |iface| {
-            for (iface.consts) |c| {
-                if (c.value == .long_float and needsLongFloatGuard(c.value.long_float)) return true;
-            }
-            for (iface.type_decls) |nested| {
-                if (typeNeedsLongFloatGuard(nested)) return true;
+            for (iface.consts) |c| if (typeRefUsesBinary128(c.type_ref)) return true;
+            for (iface.type_decls) |nested| if (typeUsesBinary128(nested)) return true;
+            for (iface.attributes) |attr| if (typeRefUsesBinary128(attr.type_ref)) return true;
+            for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
+                for (ops) |op| {
+                    if (op.return_type) |ret| if (typeRefUsesBinary128(ret)) return true;
+                    for (op.params) |param| if (typeRefUsesBinary128(param.type_ref)) return true;
+                }
             }
         },
-        .struct_ => |record| for (record.members) |member| {
-            const value = member.annotations.default_constant orelse member.annotations.default_value;
-            if (guardedLongFloatDefault(value, member.type_ref) != null) return true;
+        .struct_ => |s| for (s.members) |m| {
+            if (typeRefUsesBinary128(m.type_ref)) return true;
         },
+        .exception => |e| for (e.members) |m| {
+            if (typeRefUsesBinary128(m.type_ref)) return true;
+        },
+        .union_ => |u| for (u.cases) |c| {
+            if (typeRefUsesBinary128(c.type_ref)) return true;
+        },
+        .typedef => |t| return typeRefUsesBinary128(t.type_ref),
         else => {},
     }
     return false;
 }
 
-pub fn guardedLongFloatDefault(value: ?ir.AnnotationParamValue, type_ref: ir.TypeRef) ?f128 {
-    const dv = value orelse return null;
-    if (dv != .long_float or !needsLongFloatGuard(dv.long_float)) return null;
-    const resolved = ir.resolveAlias(type_ref);
-    if (resolved != .base or resolved.base != .long_double) return null;
-    return dv.long_float;
+pub fn typeRefUsesBinary128(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .base => |b| b == .long_double,
+        .sequence => |s| typeRefUsesBinary128(s.element.*),
+        .map => |m| typeRefUsesBinary128(m.key.*) or typeRefUsesBinary128(m.value.*),
+        .named => |td| if (td == .typedef) typeRefUsesBinary128(td.typedef.type_ref) else false,
+        else => false,
+    };
 }
 
-pub fn longFloatGuard(comptime print: anytype, generator: anytype, kind: []const u8, name: []const u8, value: f128) !void {
-    const split = std.math.frexp(@abs(value));
-    // At the target's highest exponent the largest significand is 1 - 2^-p.
-    // Convert the remaining gap to the minimum precision p required.
-    const precision = 1 - std.math.frexp(1 - split.significand).exponent;
-    try print(
-        generator,
-        "#if LDBL_MAX_EXP < {d} || (LDBL_MAX_EXP == {d} && LDBL_MANT_DIG < {d})\n" ++
-            "#error \"zidl: long double {s} {s} exceeds the target range\"\n#else\n",
-        .{ split.exponent, split.exponent, precision, kind, name },
-    );
+/// The binary128 octets in the canonical ABI order, suitable for a C initializer.
+pub fn binary128Octets(value: f128) std.fmt.Alt(f128, writeBinary128Octets) {
+    return .{ .data = value };
+}
+
+fn writeBinary128Octets(value: f128, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    var bytes: [16]u8 = undefined;
+    std.mem.writeInt(u128, &bytes, @bitCast(value), .big);
+    for (bytes, 0..) |byte, i| {
+        if (i != 0) try writer.writeAll(", ");
+        try writer.print("0x{X:0>2}", .{byte});
+    }
 }
 
 /// Format a wide constant used as a default in a native C or C++ field.
@@ -463,7 +470,7 @@ pub fn cLongFloatDefault(alloc: std.mem.Allocator, value: f128, resolved: ir.Typ
         .double => return std.fmt.allocPrint(alloc, "{f}", .{floatLiteral(try checkedFloatCast(f64, value))}),
         else => {},
     };
-    return std.fmt.allocPrint(alloc, "{f}L", .{longFloatLiteral(value)});
+    return std.fmt.allocPrint(alloc, "{{{{{f}}}}}", .{binary128Octets(value)});
 }
 
 /// Map an imported IDL module name to the generated C/C++ include stem.

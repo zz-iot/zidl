@@ -475,21 +475,20 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         for backend in ("c", "cpp", "java", "python", "rust", "zig"):
             succeeds(generate(extended, backend, f"extended_{backend}", ("--no-typesupport",)))
         header = (root / "extended_cpp" / "extended_use.hpp").read_text()
-        assert "Delta{8.673617379884035" in header and "e-19L};" in header
+        assert "Delta{{0x3F, 0xC3," in header
         assert "Narrowed{0.0000000000000000008673617379884035}" in header
         java = (root / "extended_java" / "Extended_use.java").read_text()
         assert "this.value = 0.0000000000000000008673617379884035;" in java
         for backend, filename, literal, zero in (
-            ("cpp", "extended_use.hpp", "8.673617379884035472059622406959534e-19L", "-0e0L"),
+            ("cpp", "extended_use.hpp", "0x3F, 0xC3", "0x80, 0x00"),
             ("zig", "extended_use.zig", "8.673617379884035472059622406959534e-19", "-0e0"),
-            ("java", "Extended_use.java", "0.0000000000000000008673617379884035", "-0.0"),
-            ("python", "extended_use.py", "0.0000000000000000008673617379884035", "-0.0"),
-            ("rust", "extended_use.rs", "0.0000000000000000008673617379884035_f64", "-0.0_f64"),
+            ("java", "Extended_use.java", "0x3FC3000000000000L", "0x8000000000000000L"),
+            ("python", "extended_use.py", "0x3FC30000000000000000000000000000", "0x80000000000000000000000000000000"),
+            ("rust", "extended_use.rs", "0x3FC30000000000000000000000000000", "0x80000000000000000000000000000000"),
         ):
             source = (root / f"extended_{backend}" / filename).read_text()
             lines = source.splitlines()
-            named_value = "Delta" if backend in ("cpp", "zig") else literal
-            assert any("namedWide" in line and named_value in line for line in lines), backend
+            assert any("namedWide" in line and literal in line for line in lines), backend
             assert any("inlineWide" in line and literal in line for line in lines), backend
             assert any("signedZero" in line and zero in line for line in source.splitlines()), backend
 
@@ -499,41 +498,8 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
                 const long double AboveDoubleMax = 1.7976931348623158e308;
             };
         """)
-        for backend in ("c", "cpp", "zig"):
+        for backend in ("c", "cpp", "java", "python", "rust", "zig"):
             succeeds(generate(extended_range, backend, f"range_{backend}", ("--no-typesupport",)))
-        for backend in ("java", "python", "rust"):
-            fails(generate(extended_range, backend, "fail", ("--no-typesupport",)), "LongDoubleOutOfRange")
-
-        for compiler, language, standard, directory, header, constant in (
-            (cc, "c", "c11", "range_c", "extended_range.h", "ExtendedRange_Large"),
-            (cxx, "c++", "c++20", "range_cpp", "extended_range.hpp", "ExtendedRange::Large"),
-        ):
-            if not compiler:
-                continue
-            include = f'#include "{header}"\n'
-            command = [compiler, "-x", language, f"-std={standard}", "-I", directory]
-            narrow = subprocess.run(
-                [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
-                input="#include <float.h>\n#undef LDBL_MAX_EXP\n#undef LDBL_MANT_DIG\n"
-                      "#define LDBL_MAX_EXP 1024\n#define LDBL_MANT_DIG 53\n" + include,
-            )
-            assert narrow.returncode != 0
-            for name in ("Large", "AboveDoubleMax"):
-                assert f"constant ExtendedRange::{name} exceeds the target range" in narrow.stderr
-            wide = subprocess.run(
-                [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
-                input="#include <float.h>\n#undef LDBL_MAX_EXP\n#undef LDBL_MANT_DIG\n"
-                      "#define LDBL_MAX_EXP 16384\n#define LDBL_MANT_DIG 64\n" + include,
-            )
-            assert wide.returncode == 0, wide.stderr
-            native = subprocess.run(
-                [*command, "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
-                cwd=root, text=True, capture_output=True,
-                input="#include <float.h>\n#if LDBL_MAX_EXP > 1329\n" + include
-                      + f"long double read_large(void) {{ return {constant}; }}\n"
-                      "#else\ntypedef long double native_long_double;\n#endif\n",
-            )
-            assert native.returncode == 0, native.stderr
 
         cpp_interface = write("wide_interface.idl", """
             interface WideInterface {
@@ -548,33 +514,17 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         succeeds(generate(cpp_interface, "cpp", "wide_interface_cpp", ("--no-typesupport", "--generate-interfaces")))
         succeeds(generate(cpp_default, "cpp", "wide_default_cpp", ("--no-typesupport",)))
         succeeds(generate(cpp_default, "cpp", "wide_default_split", ("--no-typesupport", "--split-files")))
-        assert "#include <float.h>" in (root / "wide_default_split" / "WideDefault.hpp").read_text()
         if cxx:
-            for directory, header, diagnostic in (
-                ("wide_interface_cpp", "wide_interface.hpp", "constant WideInterface::Large"),
-                ("wide_default_cpp", "wide_default.hpp", "default for value"),
-                ("wide_default_split", "WideDefault.hpp", "default for value"),
+            for directory, header in (
+                ("wide_interface_cpp", "wide_interface.hpp"),
+                ("wide_default_cpp", "wide_default.hpp"),
+                ("wide_default_split", "WideDefault.hpp"),
             ):
-                command = [cxx, "-x", "c++", "-std=c++20", "-I", directory]
-                include = f'#include "{header}"\n'
-                narrow = subprocess.run(
-                    [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
-                    input="#include <float.h>\n#undef LDBL_MAX_EXP\n#define LDBL_MAX_EXP 1024\n" + include,
+                subprocess.run(
+                    [cxx, "-x", "c++", "-std=c++20", "-I", directory, "-I", cdr_include,
+                     "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
+                    cwd=root, text=True, input=f'#include "{header}"\n', check=True,
                 )
-                assert narrow.returncode != 0
-                assert f"long double {diagnostic} exceeds the target range" in narrow.stderr
-                wide = subprocess.run(
-                    [*command, "-E", "-"], cwd=root, text=True, capture_output=True,
-                    input="#include <float.h>\n#undef LDBL_MAX_EXP\n#define LDBL_MAX_EXP 16384\n" + include,
-                )
-                assert wide.returncode == 0, wide.stderr
-                native = subprocess.run(
-                    [*command, "-Werror", "-pedantic-errors", "-fsyntax-only", "-"],
-                    cwd=root, text=True, capture_output=True,
-                    input="#if !defined(__LDBL_MAX_EXP__) || __LDBL_MAX_EXP__ > 1329\n"
-                          + include + "#endif\n",
-                )
-                assert native.returncode == 0, native.stderr
 
         limits = write("float_limits.idl", """
             module Floats {

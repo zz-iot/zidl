@@ -307,6 +307,15 @@ impl<'a> CdrReader<'a> {
         })
     }
 
+    /// Read an IEEE binary128 value without changing its bits.
+    pub fn read_f128(&mut self) -> Result<crate::Binary128> {
+        let mut bytes = self.read_scalar_bytes::<16>()?;
+        if self.order == ByteOrder::Little {
+            bytes.reverse();
+        }
+        Ok(crate::Binary128(bytes))
+    }
+
     /// Read an exact `Fixed<D, S>` from packed BCD (alignment 1).
     pub fn read_fixed<const D: u8, const S: u8>(&mut self) -> Result<Fixed<D, S>> {
         let n = fixed_byte_count(D, S)?;

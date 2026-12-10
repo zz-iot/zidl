@@ -80,7 +80,7 @@ pub const JavaBackend = struct {
     ) anyerror!void {
         const self: *JavaBackend = @ptrCast(@alignCast(ctx));
 
-        if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_dynamic = false });
+        if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
         const io = std.Io.Threaded.global_single_threaded.io();
 
         if (opts.split_files) {
@@ -141,7 +141,7 @@ pub fn generateFile(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false });
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
 
     var cross_file = try CrossFileResolver.build(alloc, spec, opts);
     defer cross_file.deinit(alloc);
@@ -412,7 +412,7 @@ const Generator = struct {
 
     // ── Struct ────────────────────────────────────────────────────────────────
 
-    fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
+    fn emitStruct(self: *Generator, s: *ir.Struct) !void {
         const pfx = self.opts.type_prefix;
         const cls_kw = if (self.top_level and self.depth == 0) "public class" else "public static class";
         try self.ind();
@@ -430,6 +430,10 @@ const Generator = struct {
             );
         }
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .struct_ = s })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
 
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
@@ -526,7 +530,7 @@ const Generator = struct {
 
     // ── Union ─────────────────────────────────────────────────────────────────
 
-    fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+    fn emitUnion(self: *Generator, u: *ir.Union) !void {
         const pfx = self.opts.type_prefix;
         const disc_java = try self.typeRefToJava(u.discriminant, &.{});
         defer self.alloc.free(disc_java);
@@ -538,6 +542,10 @@ const Generator = struct {
             .{ cls_kw_u, pfx, u.name },
         );
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .union_ = u })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
         try self.ind();
@@ -1449,7 +1457,7 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
-    fn emitException(self: *Generator, ex: *const ir.Exception) !void {
+    fn emitException(self: *Generator, ex: *ir.Exception) !void {
         const pfx = self.opts.type_prefix;
         const cls_kw_ex = if (self.top_level and self.depth == 0) "public class" else "public static class";
         try self.ind();
@@ -1458,6 +1466,11 @@ const Generator = struct {
             .{ cls_kw_ex, pfx, ex.name },
         );
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .exception = ex })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
+
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
 
@@ -1752,6 +1765,10 @@ const Generator = struct {
         try self.ind();
         try self.print("{s} {s}{s} {{\n", .{ cls_kw_c, pfx, c.name });
         self.depth += 1;
+        if (interface.typeRefUsesBinary128(c.type_ref)) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
         try self.ind();
         try self.print("private {s}{s}() {{}}\n", .{ pfx, c.name });
         try self.ind();
@@ -1776,7 +1793,7 @@ const Generator = struct {
             .base => |b| b == .float,
             else => false,
         };
-        const is_double = type_ref == .base and (type_ref.base == .double or type_ref.base == .long_double);
+        const is_double = type_ref == .base and type_ref.base == .double;
 
         switch (val) {
             .enumerator => |name| {
@@ -1805,7 +1822,7 @@ const Generator = struct {
                     try self.print("{d}", .{v});
                 }
             },
-            .long_float => |v| try self.print("{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
+            .long_float => |v| try self.print("new io.zidl.cdr.Cdr.Binary128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v)),
             .float => |v| try self.print("{f}{s}", .{ interface.floatLiteral(v), if (is_float) "f" else "" }),
             .boolean => |v| try self.write(if (v) "true" else "false"),
             .character => |ch| {
@@ -2717,7 +2734,8 @@ const Generator = struct {
                     .char, .octet, .int8, .uint8 => try self.write("_buf.get();\n"),
                     .short, .int16, .unsigned_short, .uint16, .wchar => try self.write("_buf.getShort();\n"),
                     .long, .int32, .unsigned_long, .uint32, .float => try self.write("_buf.getInt();\n"),
-                    .long_long, .int64, .unsigned_long_long, .uint64, .double, .long_double => try self.write("_buf.getLong();\n"),
+                    .long_long, .int64, .unsigned_long_long, .uint64, .double => try self.write("_buf.getLong();\n"),
+                    .long_double => try self.write("io.zidl.cdr.Cdr.skipF128(_buf);\n"),
                     .any, .object, .value_base => try self.write("throw new IllegalArgumentException(\"unsupported CDR skip type\");\n"),
                 }
             },
@@ -2851,7 +2869,8 @@ const Generator = struct {
                     .long, .int32, .unsigned_long, .uint32 => try self.print("_buf.putInt({s});\n", .{access}),
                     .long_long, .int64, .unsigned_long_long, .uint64 => try self.print("_buf.putLong({s});\n", .{access}),
                     .float => try self.print("_buf.putFloat({s});\n", .{access}),
-                    .double, .long_double => try self.print("_buf.putDouble({s});\n", .{access}),
+                    .double => try self.print("_buf.putDouble({s});\n", .{access}),
+                    .long_double => try self.print("io.zidl.cdr.Cdr.writeF128(_buf, {s});\n", .{access}),
                     .any, .object, .value_base => try self.print("// TODO: any/object {s}\n", .{access}),
                 }
             },
@@ -3448,6 +3467,8 @@ const Generator = struct {
             .integer => |v| javaIntegerDefault(self.alloc, v, type_ref),
             .long_float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
+                if (resolved == .base and resolved.base == .long_double)
+                    break :blk std.fmt.allocPrint(self.alloc, "new io.zidl.cdr.Cdr.Binary128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v));
                 if (resolved == .base and resolved.base == .float) {
                     const single = try interface.checkedFloatCast(f32, v);
                     break :blk std.fmt.allocPrint(self.alloc, "{f}f", .{interface.floatLiteral(single)});
@@ -3508,7 +3529,8 @@ const Generator = struct {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "false",
                 .float => "0.0f",
-                .double, .long_double => "0.0",
+                .double => "0.0",
+                .long_double => "io.zidl.cdr.Cdr.Binary128.ZERO",
                 .char, .wchar => "'\\0'",
                 .any, .object, .value_base => "null",
                 else => "0",
@@ -3560,6 +3582,9 @@ const Generator = struct {
         defer self.alloc.free(base);
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(self.alloc);
+        const resolved = cdr_skip.resolveAlias(elem);
+        const wide = resolved == .base and resolved.base == .long_double;
+        if (wide) try buf.appendSlice(self.alloc, "io.zidl.cdr.Cdr.zeroBinary128Array(");
         try buf.appendSlice(self.alloc, "new ");
         // Java can't create generic arrays: use the raw type (an unchecked
         // conversion when assigned to e.g. `List<Integer>[]`).
@@ -3570,6 +3595,7 @@ const Generator = struct {
             defer self.alloc.free(s);
             try buf.appendSlice(self.alloc, s);
         }
+        if (wide) try buf.append(self.alloc, ')');
         return buf.toOwnedSlice(self.alloc);
     }
 
@@ -4431,10 +4457,16 @@ const CrossFileResolver = struct {
     }
 };
 
+fn javaBinary128Words(value: f128) struct { u64, u64 } {
+    const bits: u128 = @bitCast(value);
+    return .{ @truncate(bits >> 64), @truncate(bits) };
+}
+
 fn baseToJavaType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
-        .double, .long_double => "double",
+        .double => "double",
+        .long_double => "io.zidl.cdr.Cdr.Binary128",
         .short, .int16, .unsigned_short, .uint16 => "short",
         .long, .int32, .unsigned_long, .uint32 => "int",
         .long_long, .int64, .unsigned_long_long, .uint64 => "long",
@@ -4450,7 +4482,8 @@ fn baseToJavaType(b: ast.BaseTypeSpec) []const u8 {
 fn baseToJavaBoxedType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "Float",
-        .double, .long_double => "Double",
+        .double => "Double",
+        .long_double => "io.zidl.cdr.Cdr.Binary128",
         .short, .int16, .unsigned_short, .uint16 => "Short",
         .long, .int32, .unsigned_long, .uint32 => "Integer",
         .long_long, .int64, .unsigned_long_long, .uint64 => "Long",
@@ -4493,7 +4526,8 @@ fn baseCdrReadExpr(b: ast.BaseTypeSpec) []const u8 {
         .long, .int32, .unsigned_long, .uint32 => "_buf.getInt()",
         .long_long, .int64, .unsigned_long_long, .uint64 => "_buf.getLong()",
         .float => "_buf.getFloat()",
-        .double, .long_double => "_buf.getDouble()",
+        .double => "_buf.getDouble()",
+        .long_double => "io.zidl.cdr.Cdr.readF128(_buf)",
         .any, .object, .value_base => "null",
     };
 }
@@ -8103,7 +8137,8 @@ fn classifyFilterFieldKindJava(tr: ir.TypeRef) JavaFilterFieldKind {
         .string_ => .string_like,
         .enum_ => .int_like,
         .scalar => switch (resolveScalarBase(tr)) {
-            .float, .double, .long_double => .float_like,
+            .float, .double => .float_like,
+            .long_double => .skip,
             else => .int_like,
         },
         .nested_struct, .seq_scalar, .seq_string, .seq_struct => .skip,
@@ -9318,7 +9353,7 @@ pub fn generateSplitFiles(
     spec: *const ir.Spec,
     opts: interface.Options,
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false });
+    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
 
     const class_name = try stemToClassName(alloc, opts.input_stem);
     defer alloc.free(class_name);
@@ -9857,6 +9892,10 @@ test "java: exception" {
     try testGen(alloc,
         \\exception MyError { long code; string message; };
     , "test", "public void set_message(String message)");
+    try testGen(alloc,
+        \\typedef long double Quad;
+        \\exception WideError { Quad detail; };
+    , "test", "static { io.zidl.cdr.Cdr.requireApi(3); }");
 }
 
 test "java: struct inheritance" {

@@ -1,16 +1,10 @@
 # Unsupported codec values
 
-`UnsupportedLongDoubleCdrValue` rejects encoded IDL `long double` values in
-C, C++, Java and Zig. XTypes maps this family to Float128; the existing codecs
-instead used eight-byte double operations (or produced incompatible native
-types). Explicit rejection prevents narrowing or silently wrong wire bytes.
-Supporting the representation requires a separate codec implementation.
-
-`--no-typesupport` still permits the existing declaration-only mappings.
-It does not expand their capabilities: for example, C's map value restrictions
-still reject `long double` map values. Constants and standalone aliases do not introduce codec roots. Aliases reached
-from encoded fields still receive complete value-family validation; binding-only
-interface-sequence aliases remain usable alongside ordinary value codecs.
+Standalone generated codecs map IDL `long double` to lossless IEEE binary128.
+Java middleware wrappers and Zig C ABI generation report
+`UnsupportedLongDoubleCdrValue` pending binary128 conversion at those boundaries. C map values still have
+separate restrictions. Constants and standalone aliases do not introduce codec roots.
+Aliases reached from encoded fields receive value-family validation.
 
 `UnsupportedZigMapKey` rejects key representations the current Zig mapping
 cannot hash with correct content semantics: bounded narrow strings, wide

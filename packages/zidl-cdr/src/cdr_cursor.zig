@@ -35,7 +35,7 @@ pub fn skipPrimitives(pos: *usize, len: usize, origin: usize, count: usize, wire
     // An empty sequence has no leading element padding.
     if (count == 0) return;
     switch (wire_size) {
-        1, 2, 4, 8 => {},
+        1, 2, 4, 8, 16 => {},
         else => return error.InvalidPrimitiveSize,
     }
     if (wire_size > 1) try alignPosition(pos, len, origin, @min(wire_size, alignment_cap));

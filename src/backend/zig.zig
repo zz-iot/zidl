@@ -9350,7 +9350,7 @@ fn baseWriteMethod(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "writeU64",
         .float => "writeF32",
         .double => "writeF64",
-        .long_double => "writeF64",
+        .long_double => "writeF128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -9411,7 +9411,8 @@ fn baseWireSize(b: ast.BaseTypeSpec) ?usize {
         .boolean, .octet, .uint8, .char, .int8 => 1,
         .wchar, .short, .int16, .unsigned_short, .uint16 => 2,
         .long, .int32, .unsigned_long, .uint32, .float => 4,
-        .long_long, .int64, .unsigned_long_long, .uint64, .double, .long_double => 8,
+        .long_long, .int64, .unsigned_long_long, .uint64, .double => 8,
+        .long_double => 16,
         .any, .object, .value_base => null,
     };
 }
@@ -9453,7 +9454,7 @@ fn baseReadMethod(b: ast.BaseTypeSpec) []const u8 {
         .unsigned_long_long, .uint64 => "readU64",
         .float => "readF32",
         .double => "readF64",
-        .long_double => "readF64",
+        .long_double => "readF128",
         .any, .object, .value_base => "// unsupported",
     };
 }
@@ -13683,11 +13684,34 @@ fn booleanLabelsExhaustive(discriminant: ir.TypeRef, cases: []const ir.UnionCase
 }
 
 fn validateCodecMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
+    const c_abi = opts.zig_generate_c_api or itemsHaveCallbackInterfaceOperations(spec.items);
+    // A native f128 does not share the C binary128 aggregate's layout or calling convention.
+    if (c_abi) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
+        .reject_dynamic = false,
+        .check_interface_types = true,
+    });
     try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = !opts.no_typesupport,
-        .reject_long_double = !opts.no_typesupport,
+        .reject_long_double = false,
         .zig_map_keys = true,
     });
+}
+
+test "zig_backend: binary128 is refused before generating an incompatible C ABI" {
+    const sources = [_][]const u8{
+        "struct S { @optional long double value; };",
+        "typedef long double Quad; interface Calc { Quad scale(in Quad x); };",
+        "struct Payload { long double value; }; interface Calc { void submit(in Payload p); };",
+        "interface Calc { attribute long double factor; };",
+        "interface Base { void submit(in long double x); }; interface Derived : Base {};",
+    };
+    for (sources) |source| {
+        try testing.expectError(error.UnsupportedLongDoubleCdrValue, testGenOpts(source, "wide", .{
+            .generate_interfaces = true,
+            .zig_generate_c_api = true,
+            .no_typesupport = true,
+        }));
+    }
 }
 
 test "zig_backend: unsupported map keys fail before output even without codecs" {
