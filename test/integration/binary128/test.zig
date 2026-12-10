@@ -52,11 +52,14 @@ test "lossless defaults, scalar and collection codecs, counting, and structural 
 test "mutable binary128 uses NEXTINT and canonical keys are bit exact" {
     const sample: Wide.Mutable = .{ .keyValue = @bitCast(payload_nan), .optionalValue = @bitCast(negative_zero) };
     var buffer: [64]u8 = undefined;
-    var writer = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, .big);
+    var writer = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, .little);
     try writer.writeEncapHeaderMutable();
     try Wide.Mutable.serialize(&writer, sample);
-    try testing.expectEqual(@as(u32, 0x40000001), std.mem.readInt(u32, writer.bytes()[8..12], .big));
-    try testing.expectEqual(@as(u32, 16), std.mem.readInt(u32, writer.bytes()[12..16], .big));
+    var vectors = std.mem.tokenizeScalar(u8, @embedFile("vectors.txt"), '\n');
+    for (0..4) |_| _ = vectors.next();
+    const hex = vectors.next() orelse return error.MissingVector;
+    var expected_wire: [56]u8 = undefined;
+    try testing.expectEqualSlices(u8, try std.fmt.hexToBytes(&expected_wire, hex), writer.bytes());
     var reader = try cdr.CdrReader.init(writer.bytes());
     var decoded: Wide.Mutable = .{};
     try Wide.Mutable.deserializeInto(&decoded, &reader, testing.allocator);

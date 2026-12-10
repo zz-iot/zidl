@@ -12,6 +12,14 @@ public class WideTest {
         if (!condition) throw new AssertionError("binary128 wire or value mismatch");
     }
 
+    private static byte[] payload(String hex) {
+        byte[] bytes = new byte[hex.length() / 2 - 4];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(hex.substring(8 + i * 2, 10 + i * 2), 16);
+        }
+        return bytes;
+    }
+
     public static void main(String[] args) throws Exception {
         Iterator<String> vectors = Files.readAllLines(Paths.get(args[0])).iterator();
         Wide.Data.Sample sample = new Wide.Data.Sample();
@@ -32,10 +40,7 @@ public class WideTest {
                 check(io.zidl.cdr.Cdr.readF128(scalar).equals(nan));
                 // Generated Java codecs select little-endian CDR.
                 if (order == ByteOrder.BIG_ENDIAN) continue;
-                byte[] bytes = new byte[hex.length() / 2 - 4];
-                for (int i = 0; i < bytes.length; i++) {
-                    bytes[i] = (byte) Integer.parseInt(hex.substring(8 + i * 2, 10 + i * 2), 16);
-                }
+                byte[] bytes = payload(hex);
                 ByteBuffer encoded = ByteBuffer.allocate(bytes.length).order(order);
                 sample.serialize(encoded, 0, version);
                 check(encoded.position() == bytes.length && Arrays.equals(bytes, encoded.array()));
@@ -47,5 +52,19 @@ public class WideTest {
                 check(decoded.get_sequenceValues().equals(sample.get_sequenceValues()));
             }
         }
+
+        byte[] mutableBytes = payload(vectors.next());
+        Wide.Data.Mutable mutable = new Wide.Data.Mutable();
+        mutable.set_keyValue(nan);
+        mutable.set_optionalValue(zero);
+        ByteBuffer encoded = ByteBuffer.allocate(mutableBytes.length).order(ByteOrder.LITTLE_ENDIAN);
+        mutable.serialize(encoded, 0, 2);
+        check(encoded.position() == mutableBytes.length && Arrays.equals(mutableBytes, encoded.array()));
+        ByteBuffer input = ByteBuffer.wrap(mutableBytes).order(ByteOrder.LITTLE_ENDIAN);
+        Wide.Data.Mutable decoded = Wide.Data.Mutable.deserializeFrom(input, 0, 2);
+        check(input.position() == mutableBytes.length);
+        check(decoded.get_keyValue().equals(nan));
+        check(decoded.get_optionalValue().equals(zero));
+        check(new Wide.Data.WideError(nan).get_detail().equals(nan));
     }
 }

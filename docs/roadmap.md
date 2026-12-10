@@ -84,6 +84,8 @@ Features*.
   `f128` and portable IEEE 754 bit representations in the other standalone
   bindings. Add decimal text conversions, typed bulk operations with
   scalar/bulk wire parity, and binary128 support in middleware adapters.
+  Add content-filter evaluation for binary128 fields, which C, C++, and Java
+  filter tables currently skip.
 
 ### C backend
 

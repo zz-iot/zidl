@@ -1457,7 +1457,7 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
-    fn emitException(self: *Generator, ex: *const ir.Exception) !void {
+    fn emitException(self: *Generator, ex: *ir.Exception) !void {
         const pfx = self.opts.type_prefix;
         const cls_kw_ex = if (self.top_level and self.depth == 0) "public class" else "public static class";
         try self.ind();
@@ -1466,6 +1466,11 @@ const Generator = struct {
             .{ cls_kw_ex, pfx, ex.name },
         );
         self.depth += 1;
+        if (interface.typeUsesBinary128(.{ .exception = ex })) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
+        }
+
         try self.ind();
         try self.write("private static final long serialVersionUID = 1L;\n");
 
@@ -9887,6 +9892,10 @@ test "java: exception" {
     try testGen(alloc,
         \\exception MyError { long code; string message; };
     , "test", "public void set_message(String message)");
+    try testGen(alloc,
+        \\typedef long double Quad;
+        \\exception WideError { Quad detail; };
+    , "test", "static { io.zidl.cdr.Cdr.requireApi(3); }");
 }
 
 test "java: struct inheritance" {

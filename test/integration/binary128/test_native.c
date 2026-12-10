@@ -22,7 +22,8 @@ int main(int argc, char **argv) {
     ZidlCdrBinary128 subnormal = {{0}};
     subnormal.bytes[15] = 1;
 #ifndef __cplusplus
-    static const Data_Quad constant = Data_OnePlusUlp_INIT;
+    static const Data_Quad constant = ZIDL_INIT_Data_OnePlusUlp;
+    assert(Data_OnePlusUlp_INIT.bytes[0] == 0x40);
     Data_Mutable optional_sample = {0};
     Data_Mutable_set_optionalValue(&optional_sample, constant);
     assert(Data_Mutable_has_optionalValue(&optional_sample));
@@ -85,6 +86,33 @@ int main(int argc, char **argv) {
             assert(Data_Sample_skip(&reader) == 0 && reader.pos == length);
         }
     }
+#ifndef __cplusplus
+    char mutable_hex[113];
+    uint8_t mutable_wire[56], mutable_encoded[56];
+    assert(fscanf(vectors, "%112s", mutable_hex) == 1 && strlen(mutable_hex) == 112);
+    for (size_t i = 0; i < sizeof mutable_wire; ++i) {
+        unsigned value;
+        assert(sscanf(mutable_hex + 2 * i, "%2x", &value) == 1);
+        mutable_wire[i] = (uint8_t)value;
+    }
+    Data_Mutable mutable_sample = {0}, mutable_decoded = {0};
+    mutable_sample.keyValue = nan;
+    Data_Mutable_set_optionalValue(&mutable_sample, negative_zero);
+    ZidlCdrWriter mutable_writer;
+    zidl_cdr_writer_init_fixed(&mutable_writer, mutable_encoded, sizeof mutable_encoded, 2);
+    zidl_cdr_writer_set_byte_order(&mutable_writer, ZIDL_CDR_LE);
+    assert(zidl_cdr_write_encap_kind(&mutable_writer, ZIDL_EXT_MUTABLE) == 0);
+    assert(Data_Mutable_serialize(&mutable_writer, &mutable_sample) == 0);
+    assert(mutable_writer.len == sizeof mutable_wire);
+    assert(memcmp(mutable_wire, mutable_encoded, sizeof mutable_wire) == 0);
+    ZidlCdrReader mutable_reader;
+    assert(zidl_cdr_reader_init(&mutable_reader, mutable_wire, sizeof mutable_wire) == 0);
+    assert(Data_Mutable_deserialize(&mutable_reader, &mutable_decoded) == 0);
+    assert(mutable_reader.pos == sizeof mutable_wire);
+    assert(memcmp(&mutable_decoded.keyValue, &nan, sizeof nan) == 0);
+    assert(Data_Mutable_has_optionalValue(&mutable_decoded));
+    assert(memcmp(&mutable_decoded.optionalValue, &negative_zero, sizeof negative_zero) == 0);
+#endif
     fclose(vectors);
     return 0;
 }

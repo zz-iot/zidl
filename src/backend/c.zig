@@ -1529,8 +1529,8 @@ const Generator = struct {
             ),
             .long_float => |v| {
                 // C static storage requires an initializer list for this aggregate.
-                try self.print("#define {s}_INIT {{{{{f}}}}}\n", .{ c_name, interface.binary128Octets(v) });
-                try self.print("#define {s} (({s}){s}_INIT)\n", .{ c_name, c_type, c_name });
+                try self.print("#define ZIDL_INIT_{s} {{{{{f}}}}}\n", .{ c_name, interface.binary128Octets(v) });
+                try self.print("#define {s} (({s})ZIDL_INIT_{s})\n", .{ c_name, c_type, c_name });
             },
             .float => |v| try self.print(
                 "#define {s} (({s}){f})\n",
