@@ -185,6 +185,31 @@ int zidl_cdr_f128_from_f64(double value, ZidlCdrBinary128 *out);
 int zidl_cdr_f128_to_f32(const ZidlCdrBinary128 *value, float *out);
 int zidl_cdr_f128_to_f64(const ZidlCdrBinary128 *value, double *out);
 
+/** Sufficient buffer capacity for zidl_cdr_f128_to_decimal, including NUL. */
+#define ZIDL_CDR_F128_DECIMAL_CAPACITY 54
+/** Maximum input length in bytes for zidl_cdr_f128_from_decimal. */
+#define ZIDL_CDR_F128_DECIMAL_MAX_INPUT_LEN 32768
+
+/**
+ * Parse exactly len ASCII bytes. Accepts an optional sign, decimal digits
+ * with an optional point (at least one digit), and an optional e/E exponent
+ * with signed or unsigned digits. Also accepts signed, case-insensitive
+ * inf, infinity, and nan. NaNs become a canonical quiet NaN. Numeric rounding
+ * uses round-to-nearest, ties-to-even. Overflow gives signed infinity and
+ * underflow yields a subnormal or signed zero. Empty or oversized input,
+ * invalid syntax, and null pointers return ZIDL_CDR_INVALID.
+ */
+int zidl_cdr_f128_from_decimal(const char *text, size_t len, ZidlCdrBinary128 *out);
+
+/**
+ * Write locale-independent, NUL-terminated scientific notation that reads
+ * back to the same finite binary128 bits, including signed zero. Special
+ * values are written as inf, -inf, or nan (NaN sign and payload are lost).
+ * Returns ZIDL_CDR_OVERFLOW if capacity is too small, or ZIDL_CDR_INVALID
+ * for null pointers. Neither decimal conversion modifies output on error.
+ */
+int zidl_cdr_f128_to_decimal(const ZidlCdrBinary128 *value, char *buffer, size_t capacity);
+
 int zidl_cdr_f128_add(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
 int zidl_cdr_f128_sub(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
 int zidl_cdr_f128_mul(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);

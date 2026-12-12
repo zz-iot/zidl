@@ -577,6 +577,70 @@ int shared_binary128_arithmetic(void) {
     return 0;
 }
 
+int shared_binary128_decimal(void) {
+    static const ZidlCdrBinary128 values[] = {
+        {{0}}, {{0x80}}, {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}, {{0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+        {{0, 1}}, {{0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+        {{0x7f, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+          0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
+        {{0x7f, 0xff}}, {{0xff, 0xff}},
+    };
+    char buffer[ZIDL_CDR_F128_DECIMAL_CAPACITY];
+    ZidlCdrBinary128 out;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
+        if (zidl_cdr_f128_to_decimal(&values[i], buffer, sizeof buffer) ||
+            zidl_cdr_f128_from_decimal(buffer, strlen(buffer), &out) ||
+            memcmp(&out, &values[i], sizeof out)) return 1;
+    }
+
+    const char *ulp = "1.0000000000000000000000000000000001925929944387236";
+    if (zidl_cdr_f128_from_decimal(ulp, strlen(ulp), &out) ||
+        memcmp(&out, &values[5], sizeof out)) return 2;
+    const char *halfway = "1.00000000000000000000000000000000009629649721936179265279889712924636592690508241076940876199693977832794189453125";
+    const ZidlCdrBinary128 one = {{0x3f, 0xff}};
+    if (zidl_cdr_f128_from_decimal(halfway, strlen(halfway), &out) ||
+        memcmp(&out, &one, sizeof out)) return 3;
+    if (zidl_cdr_f128_from_decimal("-1e9999", 7, &out) ||
+        memcmp(&out, &values[8], sizeof out)) return 4;
+    if (zidl_cdr_f128_from_decimal("-1e-9999", 8, &out) ||
+        memcmp(&out, &values[1], sizeof out)) return 5;
+    if (zidl_cdr_f128_from_decimal("+InfINity", 9, &out) ||
+        memcmp(&out, &values[7], sizeof out)) return 6;
+    const ZidlCdrBinary128 payload_nan = {{0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+    if (zidl_cdr_f128_to_decimal(&payload_nan, buffer, sizeof buffer) || strcmp(buffer, "nan") ||
+        zidl_cdr_f128_from_decimal("-NaN", 4, &out) ||
+        out.bytes[0] != 0x7f || out.bytes[1] != 0xff || !(out.bytes[2] & 0x80)) return 7;
+
+    out = one;
+    const char *invalid[] = {"", " ", "+", ".", "1e+", "0x1p0", "1_2", "1,2", " 1", "1 ", "nan(1)"};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        if (zidl_cdr_f128_from_decimal(invalid[i], strlen(invalid[i]), &out) != ZIDL_CDR_INVALID ||
+            memcmp(&out, &one, sizeof out)) return 8;
+    }
+    if (zidl_cdr_f128_from_decimal("1\0x", 3, &out) != ZIDL_CDR_INVALID ||
+        zidl_cdr_f128_from_decimal(NULL, 1, &out) != ZIDL_CDR_INVALID ||
+        zidl_cdr_f128_from_decimal("1", 1, NULL) != ZIDL_CDR_INVALID ||
+        memcmp(&out, &one, sizeof out)) return 9;
+    char short_buffer[] = "xx";
+    if (zidl_cdr_f128_to_decimal(&one, short_buffer, 1) != ZIDL_CDR_OVERFLOW ||
+        strcmp(short_buffer, "xx") ||
+        zidl_cdr_f128_to_decimal(NULL, short_buffer, sizeof short_buffer) != ZIDL_CDR_INVALID ||
+        zidl_cdr_f128_to_decimal(&one, NULL, sizeof short_buffer) != ZIDL_CDR_INVALID) return 10;
+
+    char long_text[ZIDL_CDR_F128_DECIMAL_MAX_INPUT_LEN + 1];
+    const char exponent[] = "e-32760";
+    const size_t exponent_pos = sizeof long_text - sizeof exponent;
+    memset(long_text, '0', sizeof long_text);
+    long_text[0] = '1';
+    memcpy(long_text + exponent_pos, exponent, sizeof exponent - 1);
+    if (zidl_cdr_f128_from_decimal(long_text, sizeof long_text - 1, &out) ||
+        memcmp(&out, &one, sizeof out)) return 11;
+    out = values[1];
+    if (zidl_cdr_f128_from_decimal(long_text, sizeof long_text, &out) != ZIDL_CDR_INVALID ||
+        memcmp(&out, &values[1], sizeof out)) return 12;
+    return 0;
+}
+
 int shared_binary128_boundaries(void) {
     static const ZidlCdrBinary128 one = {{ 0x3f, 0xff }};
     static const ZidlCdrBinary128 two = {{ 0x40 }};
@@ -634,6 +698,8 @@ int main(void) {
     if (binary128_status) return 200 + binary128_status;
     const int arithmetic_status = shared_binary128_arithmetic();
     if (arithmetic_status) return 220 + arithmetic_status;
+    const int decimal_status = shared_binary128_decimal();
+    if (decimal_status != 0) return 180 + decimal_status;
     const int boundary_status = shared_binary128_boundaries();
     if (boundary_status) return 240 + boundary_status;
     const int bulk_status = bulk_primitive_arrays();
