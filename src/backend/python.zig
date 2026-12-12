@@ -2193,7 +2193,7 @@ const Generator = struct {
             try self.printI("with _w.optional({s} is not None, member_id={d}, must_understand={s}) as _present:\n", .{
                 access,
                 member_id,
-                if (m.annotations.must_understand) "True" else "False",
+                if (m.annotations.wireMustUnderstand()) "True" else "False",
             });
             self.depth += 1;
             try self.writeI("if _present:\n");
@@ -2220,13 +2220,13 @@ const Generator = struct {
         if (fixed_lc) |lc| {
             try self.printI("with _w.emheader({d}, {s}, fixed_lc={d}):\n", .{
                 member_id,
-                if (m.annotations.must_understand) "True" else "False",
+                if (m.annotations.wireMustUnderstand()) "True" else "False",
                 lc,
             });
         } else {
             try self.printI("with _w.emheader({d}, {s}):\n", .{
                 member_id,
-                if (m.annotations.must_understand) "True" else "False",
+                if (m.annotations.wireMustUnderstand()) "True" else "False",
             });
         }
         self.depth += 1;
@@ -3781,6 +3781,15 @@ test "python: --split-files, --python-package, --type-prefix, and zzdds wrappers
     defer alloc.free(pkg_init);
     try testing.expect(std.mem.indexOf(u8, pkg_init, "from .demo import") != null);
     try testing.expect(std.mem.indexOf(u8, pkg_init, "Demo_KeyedTypeSupport") != null);
+}
+
+test "python: a @mutable key member's EMHEADER carries must-understand, in the sample and the key" {
+    const out = try genPy(testing.allocator, "@mutable struct K { @key long id; long v; };", .{ .input_stem = "k" });
+    defer testing.allocator.free(out);
+    // The key in serialize and serialize_key; the plain member once.
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, out, "_w.emheader(0, True, "));
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, out, "_w.emheader(0, False, "));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "_w.emheader(1, False, "));
 }
 
 test "python: comprehensive IDL constructs (mutable, defaults, bitset inheritance, exceptions, unions, arrays, maps)" {

@@ -167,6 +167,22 @@ Marks a member that, if present, must be understood by the receiver.
 zidl: pre-interpreted into `MemberAnnotations.must_understand`.
 Reflected in `MemberFlag` as `FLAG_IS_MUST_UNDERSTAND` in the TypeObject.
 
+On the wire, a `@key` member is must-understand too: XTypes 1.3 fixes a key
+member's must-understand attribute at true (§7.2.2.4.4.4.8; M_FLAG per §7.4.3.5.3), so
+every backend sets M_FLAG in a `@mutable` type's EMHEADER1 for it, in samples and
+serialized keys (`MemberAnnotations.wireMustUnderstand()`). OpenDDS does the same;
+Cyclone DDS does not, citing RTI Connext readers. The members of a keyless struct
+used as a key are not flagged as keys; they keep their own `@must_understand`.
+
+The TypeObject `FLAG_IS_MUST_UNDERSTAND` stays explicit-only. XTypes 1.3 defines it
+and `IS_KEY` as separate member flags (Annex B, `MemberFlag`) and does not have one
+imply the other; Cyclone's and OpenDDS's TypeObjects keep it explicit-only too, and
+type hashes must match theirs. zidl targets XTypes 1.3, not 1.4, whose TypeObject
+rules break type-hash compatibility. So for a key member the wire (M_FLAG set) and the TypeObject (flag clear) differ.
+
+`@must_understand(FALSE)`, `@key(FALSE)` and `@optional(FALSE)` mean false. A key member shall never
+be optional, so `@key @optional` is rejected.
+
 ### @default_literal
 Marks one enumerator as the default within an enumeration.
 

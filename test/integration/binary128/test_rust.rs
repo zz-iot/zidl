@@ -1,4 +1,4 @@
-use wide::Data::Sample;
+use wide::Data::{Mutable, Sample};
 use zidl_cdr::{Binary128, ByteOrder, CdrReader, CdrWriter, XcdrVersion};
 
 fn main() {
@@ -29,4 +29,21 @@ fn main() {
             assert_eq!(reader.remaining(), 0);
         }
     }
+    // Mutable, XCDR2 little-endian: the key member's EMHEADER carries
+    // M_FLAG (XTypes 1.3 7.2.2.4.4.4.8), the optional member's does not.
+    let hex = vectors.next().unwrap();
+    let wire: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let mutable = Mutable {
+        keyValue: Binary128::from_bits(0x7fff80000123456789abcdef12345678),
+        optionalValue: Some(Binary128::from_bits(0x80000000000000000000000000000000)),
+    };
+    let mut storage = [0u8; 84];
+    let mut writer = CdrWriter::new_fixed(&mut storage, XcdrVersion::Xcdr2, ByteOrder::Little);
+    mutable.serialize(&mut writer).unwrap();
+    assert_eq!(writer.written(), &wire[4..]);
+    let mut reader = CdrReader::from_bytes(&wire).unwrap();
+    assert_eq!(Mutable::deserialize(&mut reader).unwrap(), mutable);
 }

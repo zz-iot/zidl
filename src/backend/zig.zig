@@ -4960,7 +4960,7 @@ const Generator = struct {
             m.name = path;
             const idx = field.index;
             const member_id: u32 = memberIdAt(m, idx);
-            const mu_flag = m.annotations.must_understand;
+            const mu_flag = m.annotations.wireMustUnderstand();
             const mu_str = if (mu_flag) "true" else "false";
             if (m.annotations.is_optional) {
                 // Optional member: only emit EMHEADER when value is present.
@@ -5034,7 +5034,7 @@ const Generator = struct {
                 defer self.alloc.free(cap.capture);
                 defer self.alloc.free(cap.access);
                 try self.ind();
-                try self.print("        {{ const _scope = try writer.beginOptionalMember({d}, {}, value.{s} != null);\n", .{ m.annotations.memberId(@intCast(field.index)), m.annotations.must_understand, m.name });
+                try self.print("        {{ const _scope = try writer.beginOptionalMember({d}, {}, value.{s} != null);\n", .{ m.annotations.memberId(@intCast(field.index)), m.annotations.wireMustUnderstand(), m.name });
                 try self.ind();
                 try self.write("        defer writer.cancelOptionalMember(_scope);\n");
                 try self.ind();
