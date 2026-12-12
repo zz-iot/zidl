@@ -16,7 +16,10 @@ pub const Binary128 = extern struct {
     }
 };
 
+const overflow: c_int = -1;
 const invalid: c_int = -3;
+// A longer significand could cancel an exponent that parseFloat has clamped.
+const max_decimal_input_len = 32 * 1024;
 
 export fn zidl_cdr_f128_from_f32(value: f32, out: ?*Binary128) c_int {
     (out orelse return invalid).* = .fromFloat(value);
@@ -37,6 +40,42 @@ export fn zidl_cdr_f128_to_f32(value: ?*const Binary128, out: ?*f32) c_int {
 export fn zidl_cdr_f128_to_f64(value: ?*const Binary128, out: ?*f64) c_int {
     const input = value orelse return invalid;
     (out orelse return invalid).* = @floatCast(input.float());
+    return 0;
+}
+
+export fn zidl_cdr_f128_from_decimal(text: ?[*]const u8, len: usize, out: ?*Binary128) c_int {
+    if (len == 0 or len > max_decimal_input_len) return invalid;
+    const input = (text orelse return invalid)[0..len];
+    const result = out orelse return invalid;
+
+    // Keep the ABI grammar decimal-only even though parseFloat accepts Zig literals.
+    const unsigned = if (input[0] == '+' or input[0] == '-') input[1..] else input;
+    const value = if (std.ascii.eqlIgnoreCase(unsigned, "nan"))
+        math.nan(f128)
+    else if (std.ascii.eqlIgnoreCase(unsigned, "inf") or std.ascii.eqlIgnoreCase(unsigned, "infinity"))
+        if (input[0] == '-') -math.inf(f128) else math.inf(f128)
+    else value: {
+        for (input) |byte| switch (byte) {
+            '0'...'9', '.', 'e', 'E', '+', '-' => {},
+            else => return invalid,
+        };
+        break :value std.fmt.parseFloat(f128, input) catch return invalid;
+    };
+    result.* = .fromFloat(value);
+    return 0;
+}
+
+export fn zidl_cdr_f128_to_decimal(value: ?*const Binary128, buffer: ?[*]u8, capacity: usize) c_int {
+    const input = (value orelse return invalid).float();
+    const output = buffer orelse return invalid;
+    var scratch: [std.fmt.float.bufferSize(.scientific, f128)]u8 = undefined;
+    const rendered = if (math.isNan(input))
+        "nan"
+    else
+        std.fmt.float.render(&scratch, input, .{ .mode = .scientific }) catch unreachable;
+    if (capacity <= rendered.len) return overflow;
+    @memcpy(output[0..rendered.len], rendered);
+    output[rendered.len] = 0;
     return 0;
 }
 

@@ -491,3 +491,9 @@ extern fn shared_binary128_boundaries() c_int;
 test "C ABI binary128 operations preserve range boundaries and signed underflow" {
     try testing.expectEqual(@as(c_int, 0), shared_binary128_boundaries());
 }
+
+extern fn shared_binary128_decimal() c_int;
+
+test "C ABI binary128 decimal conversions preserve finite values and validate input" {
+    try testing.expectEqual(@as(c_int, 0), shared_binary128_decimal());
+}
