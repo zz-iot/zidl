@@ -1765,7 +1765,7 @@ const Generator = struct {
         if (m.annotations.is_optional) {
             try self.printI("_w.with_optional({d}, {s}, self.{s}.is_some(), |_w| {{\n", .{
                 member_id,
-                if (m.annotations.must_understand) "true" else "false",
+                if (m.annotations.wireMustUnderstand()) "true" else "false",
                 fname,
             });
             self.depth += 1;
@@ -1795,13 +1795,13 @@ const Generator = struct {
             if (fixed_lc) |lc| {
                 try self.printI("_w.with_emheader({d}, {s}, ::core::option::Option::Some({d}), |_w| {{\n", .{
                     member_id,
-                    if (m.annotations.must_understand) "true" else "false",
+                    if (m.annotations.wireMustUnderstand()) "true" else "false",
                     lc,
                 });
             } else {
                 try self.printI("_w.with_emheader({d}, {s}, ::core::option::Option::None, |_w| {{\n", .{
                     member_id,
-                    if (m.annotations.must_understand) "true" else "false",
+                    if (m.annotations.wireMustUnderstand()) "true" else "false",
                 });
             }
             self.depth += 1;
@@ -1817,13 +1817,13 @@ const Generator = struct {
         if (fixed_lc) |lc| {
             try self.printI("_w.with_emheader({d}, {s}, ::core::option::Option::Some({d}), |_w| {{\n", .{
                 member_id,
-                if (m.annotations.must_understand) "true" else "false",
+                if (m.annotations.wireMustUnderstand()) "true" else "false",
                 lc,
             });
         } else {
             try self.printI("_w.with_emheader({d}, {s}, ::core::option::Option::None, |_w| {{\n", .{
                 member_id,
-                if (m.annotations.must_understand) "true" else "false",
+                if (m.annotations.wireMustUnderstand()) "true" else "false",
             });
         }
         self.depth += 1;
@@ -3144,6 +3144,25 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     try testing.expect(std.mem.indexOf(u8, code, "pub const HAS_KEY: bool = true;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn compute_key_hash") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn get_field_from_cdr") != null);
+}
+
+test "rust backend: a @mutable key member's EMHEADER carries must-understand, in the sample and the key" {
+    const testing = std.testing;
+    const src =
+        \\@mutable struct K { @key long id; long v; @optional long o; @optional @must_understand string s; string t; };
+        \\@appendable struct A { @optional @must_understand long o; };
+    ;
+    const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "k" });
+    defer testing.allocator.free(code);
+    // The key in serialize and serialize_key_value; the plain member once.
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, code, "_w.with_emheader(0, true, "));
+    try testing.expectEqual(@as(usize, 0), std.mem.count(u8, code, "_w.with_emheader(0, false, "));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "_w.with_emheader(1, false, "));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "_w.with_emheader(4, false, "));
+    // Optional members keep their own flag, fixed and variable length alike.
+    try testing.expect(std.mem.indexOf(u8, code, "2, false, ") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "3, true, ") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_w.with_optional(0, true, ") != null);
 }
 
 test "rust backend: --no-typesupport emits zero zidl_cdr references" {

@@ -2102,7 +2102,7 @@ const CdrGenerator = struct {
             const idx = field.index;
             try self.openWireField(field, true, true);
             const member_id: u32 = memberIdAtCpp(m, idx);
-            const mu: u8 = if (m.annotations.must_understand) 1 else 0;
+            const mu: u8 = if (m.annotations.wireMustUnderstand()) 1 else 0;
             if (m.annotations.is_optional) {
                 try self.printI("if (_v->{s}.has_value()) {{\n", .{m.name});
                 self.indent_depth += 1;
@@ -2211,7 +2211,7 @@ const CdrGenerator = struct {
         try self.print("static int {s}_optional_write_{d}{s}(ZidlCdrWriter *_w, {s} *_v) {{\n", .{ c_name, id, suffix, owner_type });
         try self.writeI("ZidlCdrOptionalWrite _scope;\n");
         try self.printI("bool _present = _v->{s}.has_value();\n", .{m.name});
-        try self.printI("int _rc = zidl_cdr_begin_optional_write(_w, {d}, {d}, _present, &_scope);\n", .{ id, @intFromBool(m.annotations.must_understand) });
+        try self.printI("int _rc = zidl_cdr_begin_optional_write(_w, {d}, {d}, _present, &_scope);\n", .{ id, @intFromBool(m.annotations.wireMustUnderstand()) });
         try self.writeI("if (_rc) return _rc;\n");
         try self.writeI("struct _restore { ZidlCdrWriter *w; const ZidlCdrOptionalWrite *s; ~_restore() { zidl_cdr_cancel_optional_write(w, s); } } _guard{_w, &_scope};\n");
         try self.printI("if (_present) _rc = {s}_optional_write_value_{d}{s}(_w, _v);\n", .{ c_name, id, suffix });

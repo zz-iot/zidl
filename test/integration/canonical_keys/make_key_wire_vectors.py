@@ -20,7 +20,9 @@ for order in (0, 1):
         body = bytearray()
         for member, payload, lc in fields:
             body.extend(bytes((-len(body)) % 4))
-            body.extend(u32(member | ((4 if lc is None else lc) << 28)))
+            # Every member here is a key member, whose must-understand is
+            # true (XTypes 1.3 7.2.2.4.4.4.8): its EMHEADER1 carries M_FLAG.
+            body.extend(u32(0x80000000 | member | ((4 if lc is None else lc) << 28)))
             if lc is None: body.extend(u32(len(payload)))
             body.extend(payload)
         return u32(len(body)) + body

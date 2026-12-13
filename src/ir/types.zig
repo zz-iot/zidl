@@ -114,6 +114,16 @@ pub const MemberAnnotations = struct {
     pub fn memberId(self: MemberAnnotations, fallback: u32) u32 {
         return self.resolved_id orelse self.id orelse fallback;
     }
+
+    /// Whether the member's wire header carries must-understand:
+    /// `@must_understand`, or a key member, whose must-understand attribute
+    /// XTypes 1.3 fixes at true (7.2.2.4.4.4.8; M_FLAG per 7.4.3.5.3).
+    /// TypeObject member flags keep `@must_understand` alone: 1.3 defines
+    /// IS_MUST_UNDERSTAND and IS_KEY as separate flags (Annex B), and type
+    /// hashes must match Cyclone's and OpenDDS's, which do the same.
+    pub fn wireMustUnderstand(self: MemberAnnotations) bool {
+        return self.must_understand or self.is_key;
+    }
 };
 
 /// Pre-interpreted annotations on an enum or bitmask declaration.

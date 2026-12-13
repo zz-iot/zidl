@@ -32,8 +32,10 @@ class Wire:
     def end(self, pos):
         self.data[pos:pos+4] = self.word(len(self.data) - pos - 4)
 
-    def member(self, member_id, emit, lc=None):
-        self.u32(member_id | ((4 if lc is None else lc) << 28))
+    def member(self, member_id, emit, lc=None, key=False):
+        # A key member's must-understand is true (XTypes 1.3 7.2.2.4.4.4.8),
+        # so its EMHEADER1 carries M_FLAG.
+        self.u32(member_id | ((4 if lc is None else lc) << 28) | (0x80000000 if key else 0))
         pos = self.begin() if lc is None else None
         emit()
         if pos is not None:
@@ -64,7 +66,7 @@ def mutable(w, key, text="blue"):
     pos = w.begin()
     if not key:
         w.member(0, lambda: w.u32(99), 2)
-    w.member(8, lambda: w.text(text))
+    w.member(8, lambda: w.text(text), key=True)
     if not key:
         w.member(9, lambda: w.u32(77), 2)
     w.end(pos)
@@ -99,8 +101,8 @@ def root_bridge(w, key):
 
 def root_mut(w, key):
     pos = w.begin()
-    w.member(0, lambda: mut_bridge(w, key))
-    w.member(1, lambda: w.u32(33), 2)
+    w.member(0, lambda: mut_bridge(w, key), key=True)
+    w.member(1, lambda: w.u32(33), 2, key=True)
     if not key:
         w.member(2, lambda: w.u32(66), 2)
     w.end(pos)

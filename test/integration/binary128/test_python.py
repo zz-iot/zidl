@@ -17,3 +17,10 @@ for version in (XcdrVersion.XCDR1, XcdrVersion.XCDR2):
         expected = bytes.fromhex(next(vectors))
         assert sample.to_cdr(version=version, order=order) == expected
         assert Wide.Sample.from_cdr(expected) == sample
+
+# Mutable, XCDR2 little-endian: the key member's EMHEADER carries M_FLAG
+# (XTypes 1.3 7.2.2.4.4.4.8), the optional member's does not.
+mutable_expected = bytes.fromhex(next(vectors))
+mutable = Wide.Mutable(keyValue=nan, optionalValue=zero)
+assert mutable.to_cdr(version=XcdrVersion.XCDR2, order=ByteOrder.LITTLE) == mutable_expected
+assert Wide.Mutable.from_cdr(mutable_expected) == mutable

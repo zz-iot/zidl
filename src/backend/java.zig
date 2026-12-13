@@ -1876,7 +1876,7 @@ const Generator = struct {
             m.name = access_name;
             const idx = field.index;
             const member_id: u32 = memberIdAtJava(m, idx);
-            const mu_flag = m.annotations.must_understand;
+            const mu_flag = m.annotations.wireMustUnderstand();
             const lc_opt = lcForJavaTypeRef(m.type_ref, m.dimensions);
             // Variable-length EMHEADER word (LC=4, always followed by NEXTINT):
             const vword: u32 = (if (mu_flag) @as(u32, 0x8000_0000) else 0) | 0x4000_0000 | member_id;
@@ -1986,7 +1986,7 @@ const Generator = struct {
                 m.name = access_name;
                 if (m.annotations.is_optional) {
                     try self.ind();
-                    try self.print("    {{ int _parentBase = _cdrBase; int _optOffset = _cdrBeginOptionalWrite(_buf, _cdrBase, _xcdrVersion, {d}, {}, this.{s} != null);\n", .{ m.annotations.memberId(@intCast(field.index)), m.annotations.must_understand, m.name });
+                    try self.print("    {{ int _parentBase = _cdrBase; int _optOffset = _cdrBeginOptionalWrite(_buf, _cdrBase, _xcdrVersion, {d}, {}, this.{s} != null);\n", .{ m.annotations.memberId(@intCast(field.index)), m.annotations.wireMustUnderstand(), m.name });
                     try self.ind();
                     try self.write("    if (_xcdrVersion == 1) _cdrBase = _buf.position();\n");
                     try self.ind();

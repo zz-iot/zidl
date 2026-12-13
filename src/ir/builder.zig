@@ -1423,11 +1423,11 @@ const Builder = struct {
         for (annotations) |*a| {
             const name = simpleName(a.name.parts);
             if (std.ascii.eqlIgnoreCase(name, "key")) {
-                result.is_key = true;
+                result.is_key = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "optional")) {
-                result.is_optional = true;
+                result.is_optional = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "must_understand")) {
-                result.must_understand = true;
+                result.must_understand = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "id")) {
                 if (result.id != null) return error.DuplicateMemberIdAnnotation;
                 const expr = try annotationValueExpr(&a.params);
@@ -1477,8 +1477,23 @@ const Builder = struct {
             }
         }
         if (result.id != null and result.hash_id != null) return error.ConflictingMemberIdAnnotations;
+        // XTypes 1.3 7.2.2.4.4.4.8: key members shall never be optional.
+        if (result.is_key and result.is_optional) return error.OptionalKeyMember;
         result.raw = try raw.toOwnedSlice(self.alloc);
         return result;
+    }
+
+    /// A boolean annotation's value: TRUE when it has none, as `@key`.
+    fn boolAnnotation(self: *Builder, params: *const ast.AnnotationApplParams, scope: *const Scope) !bool {
+        if (params.* == .none) return true;
+        const expr = try annotationValueExpr(params);
+        var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
+        const cv = const_eval.evaluate(expr, scope, self.alloc, &tmp) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAnnotationValue;
+        return switch (cv) {
+            .boolean => |b| b,
+            else => error.InvalidAnnotationValue,
+        };
     }
 
     fn interpretEnumAnnotations(self: *Builder, annotations: []const ast.AnnotationAppl) !ir.EnumAnnotations {
@@ -2130,6 +2145,22 @@ test "builder: @key member annotation" {
     try testing.expect(!s.members[1].annotations.is_key);
 }
 
+test "builder: @key and @must_understand take their boolean value; a key is must-understand on the wire" {
+    var ir_spec = try testBuild(
+        \\const boolean ON = TRUE;
+        \\struct Msg { @key(TRUE) long a; @key(FALSE) long b; @key(ON) long c; @must_understand(FALSE) long d; @must_understand long e; long f; };
+    );
+    defer ir_spec.deinit();
+
+    const s = ir_spec.items[1].type_decl.struct_;
+    const want = [_][2]bool{ .{ true, true }, .{ false, false }, .{ true, true }, .{ false, false }, .{ false, true }, .{ false, false } };
+    for (s.members, want) |m, w| {
+        try testing.expectEqual(w[0], m.annotations.is_key);
+        try testing.expectEqual(w[1], m.annotations.wireMustUnderstand());
+    }
+    try testing.expect(!s.members[0].annotations.must_understand);
+}
+
 test "builder: @appendable type annotation" {
     var ir_spec = try testBuild(
         \\@appendable struct Foo { long x; };
@@ -2612,6 +2643,12 @@ test "builder: invalid, duplicate, reserved and overflowing member IDs are rejec
     try testing.expectError(error.DuplicateMemberId, testBuild("struct S { @hashid(\"x\") long a; @hashid(\"x\") long b; };"));
     try testing.expectError(error.ConflictingMemberIdAnnotations, testBuild("struct S { @id(1) @hashid long a; };"));
     try testing.expectError(error.DuplicateMemberIdAnnotation, testBuild("struct S { @id(1) @id(2) long a; };"));
+    try testing.expectError(error.OptionalKeyMember, testBuild("struct S { @key @optional long a; };"));
+    var not_optional = try testBuild("struct S { @key @optional(FALSE) long a; };");
+    defer not_optional.deinit();
+    try testing.expect(!not_optional.items[0].type_decl.struct_.members[0].annotations.is_optional);
+    try testing.expectError(error.InvalidAnnotationValue, testBuild("struct S { @key(3) long a; };"));
+    try testing.expectError(error.InvalidAnnotationValue, testBuild("struct S { @must_understand(UNDEFINED) long a; };"));
     try testing.expectError(error.InvalidMemberId, testBuild("struct S { @id(-1) long a; };"));
     try testing.expectError(error.ReservedMemberId, testBuild("struct S { @id(0x0fffc000) long a; };"));
     try testing.expectError(error.MemberIdOverflow, testBuild("struct S { @id(0x0fffbfff) long a; long b; };"));

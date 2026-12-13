@@ -18,6 +18,27 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Key members are must-understand on the wire.** Every backend now sets the EMHEADER1
+  M_FLAG for `@key` members of `@mutable` types, in samples and serialized keys, as
+  XTypes requires (1.3 §7.2.2.4.4.4.8: key members always have their must-understand
+  attribute set). Previously only `@must_understand` set it, so a key member went out
+  as, for example, `0x40000001` instead of `0xc0000001`. OpenDDS writes keys the same
+  way; Cyclone DDS does not, citing RTI Connext readers that reject must-understand
+  on key members they do not expect, which no interop test here covers yet.
+  - zidl readers decode a known member whatever its flag. A reader whose type lacks a
+    member that is a key in the writer's type now drops the sample, as XTypes requires,
+    where it used to skip the member.
+  - Key hashes do not change: they use the FINAL key holder. TypeObjects and their
+    hashes do not change either: `IS_MUST_UNDERSTAND` stays explicit-only. XTypes 1.3
+    defines it and `IS_KEY` as separate member flags (Annex B), and Cyclone and
+    OpenDDS keep it explicit-only, so type hashes keep matching theirs.
+  - Members of a keyless struct used as a key keep their own flags: only members marked
+    `@key` are must-understand.
+
+- `@key(FALSE)`, `@must_understand(FALSE)` and `@optional(FALSE)` now mean false; any
+  value but a boolean is an error. `@key @optional` is rejected: key members shall never
+  be optional.
+
 - **Zig `_toml_applied` removed.** Under `--zig-generate-toml-config`, `deinit` and
   `applyToml`'s release of a string's old value follow the rule every generated struct
   already uses: a string is owned unless it is empty or still its static `@default`, which

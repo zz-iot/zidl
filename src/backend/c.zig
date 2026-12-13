@@ -2393,7 +2393,7 @@ const CdrGenerator = struct {
             const idx = field.index;
             try self.openWireField(field, true, true);
             const member_id: u32 = memberIdAtC(m, idx);
-            const mu: u8 = if (m.annotations.must_understand) 1 else 0;
+            const mu: u8 = if (m.annotations.wireMustUnderstand()) 1 else 0;
             if (m.annotations.is_optional) {
                 // @mutable + @optional: only emit EMHEADER when the bit is set in _present.
                 const bit_idx = optBitIdxForMember(field.owner.*, idx);
@@ -2516,7 +2516,7 @@ const CdrGenerator = struct {
         try self.printI("bool _present = (_v->_present & (1ULL << {d}u)) != 0;\n", .{optBitIdxForMember(field.owner.*, field.index)});
         // Nothing reserved for an absent member: its loan data is NULL.
         if (self.builderReserves(m)) try self.printI("if (!_present) memset(&{s}, 0, sizeof {s});\n", .{ access, access });
-        try self.printI("int _rc = zidl_cdr_begin_optional_write(_w, {d}, {d}, _present, &_scope);\n", .{ id, @intFromBool(m.annotations.must_understand) });
+        try self.printI("int _rc = zidl_cdr_begin_optional_write(_w, {d}, {d}, _present, &_scope);\n", .{ id, @intFromBool(m.annotations.wireMustUnderstand()) });
         try self.writeI("if (_rc) return _rc;\n");
 
         try self.printI("if (_present) _rc = {s}_optional_write_value_{d}{s}(_w, _v);\n", .{ c_name, id, suffix });
