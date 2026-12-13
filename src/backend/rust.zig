@@ -3149,7 +3149,8 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
 test "rust backend: a @mutable key member's EMHEADER carries must-understand, in the sample and the key" {
     const testing = std.testing;
     const src =
-        \\@mutable struct K { @key long id; long v; };
+        \\@mutable struct K { @key long id; long v; @optional long o; @optional @must_understand string s; string t; };
+        \\@appendable struct A { @optional @must_understand long o; };
     ;
     const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "k" });
     defer testing.allocator.free(code);
@@ -3157,6 +3158,11 @@ test "rust backend: a @mutable key member's EMHEADER carries must-understand, in
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, code, "_w.with_emheader(0, true, "));
     try testing.expectEqual(@as(usize, 0), std.mem.count(u8, code, "_w.with_emheader(0, false, "));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "_w.with_emheader(1, false, "));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "_w.with_emheader(4, false, "));
+    // Optional members keep their own flag, fixed and variable length alike.
+    try testing.expect(std.mem.indexOf(u8, code, "2, false, ") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "3, true, ") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_w.with_optional(0, true, ") != null);
 }
 
 test "rust backend: --no-typesupport emits zero zidl_cdr references" {

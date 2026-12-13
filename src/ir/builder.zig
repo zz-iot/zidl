@@ -1488,10 +1488,8 @@ const Builder = struct {
         if (params.* == .none) return true;
         const expr = try annotationValueExpr(params);
         var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
-        const cv = const_eval.evaluate(expr, scope, self.alloc, &tmp) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => return error.InvalidAnnotationValue,
-        };
+        const cv = const_eval.evaluate(expr, scope, self.alloc, &tmp) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAnnotationValue;
         return switch (cv) {
             .boolean => |b| b,
             else => error.InvalidAnnotationValue,
@@ -2650,6 +2648,7 @@ test "builder: invalid, duplicate, reserved and overflowing member IDs are rejec
     defer not_optional.deinit();
     try testing.expect(!not_optional.items[0].type_decl.struct_.members[0].annotations.is_optional);
     try testing.expectError(error.InvalidAnnotationValue, testBuild("struct S { @key(3) long a; };"));
+    try testing.expectError(error.InvalidAnnotationValue, testBuild("struct S { @must_understand(UNDEFINED) long a; };"));
     try testing.expectError(error.InvalidMemberId, testBuild("struct S { @id(-1) long a; };"));
     try testing.expectError(error.ReservedMemberId, testBuild("struct S { @id(0x0fffc000) long a; };"));
     try testing.expectError(error.MemberIdOverflow, testBuild("struct S { @id(0x0fffbfff) long a; long b; };"));
