@@ -431,9 +431,9 @@ const Generator = struct {
             try self.write("import importlib\nimport weakref\n");
         }
         const wide = interface.itemsUseBinary128(self.spec.items);
+        const bulk = !self.opts.no_typesupport and cdr_skip.itemsUseBinary128Bulk(self.spec.items);
         if (!self.opts.no_typesupport or wide) {
             try self.write("\nimport zidl_cdr\n\n");
-            const bulk = !self.opts.no_typesupport and cdr_skip.itemsUseBinary128Bulk(self.spec.items);
             try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (bulk) 3 else if (wide) 2 else 1)});
         }
         if (self.spec.imports.len > 0) {

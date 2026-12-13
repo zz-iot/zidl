@@ -75,8 +75,12 @@ test "generated collections still accept scalar-only readers and writers" {
         pub fn readF128(self: *@This()) !f128 {
             return self.inner.readF128();
         }
+        pub fn skipPrimitives(self: *@This(), count: usize, width: usize) !void {
+            if (width > 8) return error.InvalidPrimitiveSize;
+            try self.inner.skipPrimitives(count, width);
+        }
     };
-    const seq = [_]f128{@bitCast(one_plus_ulp)};
+    var seq = [_]f128{@bitCast(one_plus_ulp)};
     const sample: Wide.Sample = .{
         .marker = 0xab,
         .array = .{ @bitCast(negative_zero), @bitCast(payload_nan) },
@@ -98,6 +102,18 @@ test "generated collections still accept scalar-only readers and writers" {
     try testing.expectEqual(scalar.inner.len, reader.inner.pos);
     try testing.expectEqual(@as([2]u128, @bitCast(sample.array)), @as([2]u128, @bitCast(decoded.array)));
     try testing.expectEqual(one_plus_ulp, @as(u128, @bitCast(decoded.sequenceValues.slice()[0])));
+
+    scalar.inner = cdr.RuntimeWriter.initFixed(&scalar_buffer, .xcdr2, .little);
+    try scalar.inner.writeEncapHeader();
+    try Wide.Unbounded.serialize(&scalar, .{
+        .values = .{ ._length = seq.len, ._maximum = seq.len, ._buffer = &seq },
+    });
+    reader.inner = try cdr.CdrReader.init(scalar.inner.bytes());
+    var unbounded: Wide.Unbounded = .{};
+    defer unbounded.deinit(testing.allocator);
+    try Wide.Unbounded.deserializeInto(&unbounded, &reader, testing.allocator);
+    try testing.expectEqual(@as(u32, seq.len), unbounded.values._length);
+    try testing.expectEqual(one_plus_ulp, @as(u128, @bitCast(unbounded.values._buffer.?[0])));
 }
 
 test "truncated unbounded binary128 sequence fails before allocation" {

@@ -70,17 +70,14 @@ pub fn itemsUseBinary128Bulk(items: []const ir.ModuleItem) bool {
 
 fn typeUsesBinary128Bulk(td: ir.TypeDecl) bool {
     switch (td) {
-        .struct_ => |s| for (s.members) |m| {
-            if (refUsesBinary128Bulk(m.type_ref, m.dimensions.len != 0)) return true;
-        },
-        .exception => |e| for (e.members) |m| {
-            if (refUsesBinary128Bulk(m.type_ref, m.dimensions.len != 0)) return true;
+        .struct_ => |s| {
+            if (s.base) |base| if (typeUsesBinary128Bulk(base)) return true;
+            for (s.members) |m| {
+                if (refUsesBinary128Bulk(m.type_ref, m.dimensions.len != 0)) return true;
+            }
         },
         .union_ => |u| for (u.cases) |c| {
             if (refUsesBinary128Bulk(c.type_ref, c.dimensions.len != 0)) return true;
-        },
-        .interface => |iface| for (iface.type_decls) |nested| {
-            if (typeUsesBinary128Bulk(nested)) return true;
         },
         else => {},
     }

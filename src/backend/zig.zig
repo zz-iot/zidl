@@ -8202,7 +8202,7 @@ const Generator = struct {
                     } else {
                         if (base == .long_double) {
                             try self.ind();
-                            try self.print("{s}if (@hasDecl(@TypeOf(reader.*), \"skipPrimitives\")) {{\n", .{ii});
+                            try self.print("{s}if (@hasDecl(@TypeOf(reader.*), \"readF128Array\") and @hasDecl(@TypeOf(reader.*), \"skipPrimitives\")) {{\n", .{ii});
                         }
                         const probe_indent = if (base == .long_double) try std.fmt.allocPrint(self.alloc, "{s}    ", .{ii}) else try self.alloc.dupe(u8, ii);
                         defer self.alloc.free(probe_indent);

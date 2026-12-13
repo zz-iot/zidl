@@ -451,6 +451,34 @@ def main(zidl, cdr_include, cc="", cxx="", *coverage_command):
         fails(generate(floats, out="fail"), "out of range for declared type 'float'")
 
 
+        scalar_wide = write("scalar_wide.idl", """
+            module Wide {
+                struct Scalar { long double value; };
+                exception Failure { long double details[2]; };
+                interface Hidden { struct Nested { long double details[2]; }; };
+            };
+        """)
+        write("wide_base.idl", """
+            module Wide {
+                struct Base { long double values[2]; };
+            };
+        """)
+        inherited_wide = write("inherited_wide.idl", """
+            import "wide_base.idl";
+            module Wide {
+                struct Derived : Base { long count; };
+            };
+        """)
+        for backend, extension, api_check in (
+            ("python", "py", "zidl_cdr.require_api({level})"),
+            ("rust", "rs", "zidl_cdr::require_api::<{level}>()"),
+        ):
+            for name, level in ((scalar_wide, 2), (inherited_wide, 3)):
+                output = f"wide_api_{level}_{backend}"
+                succeeds(generate(name, backend, output))
+                source = (root / output / f"{Path(name).stem}.{extension}").read_text()
+                assert api_check.format(level=level) in source, (backend, name)
+
         write("shared/extended.idl", """
             module Extended {
                 typedef long double Precision;
