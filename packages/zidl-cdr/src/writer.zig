@@ -245,6 +245,11 @@ pub fn Writer(comptime cfg: WriterConfig) type {
             self.pos += total;
         }
 
+        /// Write a binary128 array body with the same bits as scalar writes.
+        pub fn writeF128Array(self: *Self, values: []const f128) !void {
+            try self.writePrimitiveArray(f128, values);
+        }
+
         /// Reserves `count` primitives of `width` bytes (1/2/4/8) as
         /// `writePrimitiveArray` would write them (padding zeroed,
         /// all-or-nothing), leaving the elements to fill in place through

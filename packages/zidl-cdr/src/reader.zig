@@ -183,6 +183,11 @@ pub fn Reader(comptime cfg: ReaderConfig) type {
             try primitives.readArray(self.data, &self.pos, 4, self.cap(), self.order(), primitives.nativeArrayWidth(T), values.len, std.mem.sliceAsBytes(values).ptr);
         }
 
+        /// Read a binary128 array body without changing any element bits.
+        pub fn readF128Array(self: *Self, values: []f128) !void {
+            try self.readPrimitiveArray(f128, values);
+        }
+
         /// Consumes `count` primitives of `width` bytes (1/2/4/8) as
         /// `readPrimitiveArray` would, but returns a view of them in the input
         /// rather than copying them; valid while the input is. Failure leaves

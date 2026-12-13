@@ -7949,7 +7949,7 @@ const Generator = struct {
                         try self.print("{s}try writer.writeU32(4 + @as(u32, @intCast({s})) * {d});\n", .{ extra, length, width });
                     }
                 }
-                if (!self.canonical_key and cdr_skip.bulkBase(seq.element.*) != null) {
+                if (!self.canonical_key and cdr_skip.copyBulkBase(seq.element.*) != null) {
                     if (seq.bound != null) {
                         try self.ind();
                         try self.print("{s}try writer.writeU32(@intCast({s}.slice().len));\n", .{ extra, access });
@@ -8188,29 +8188,41 @@ const Generator = struct {
                 }
                 try self.ind();
                 try self.print("{s}const {s} = try reader.readU32();\n", .{ ii, n });
-                if (cdr_skip.bulkBase(seq.element.*)) |base| {
+                if (cdr_skip.copyBulkBase(seq.element.*)) |base| {
                     const ty = try self.typeRefToZig(seq.element.*);
                     defer self.alloc.free(ty);
                     if (seq.bound) |bound| {
                         try self.ind();
                         try self.print("{s}if ({s} > {d}) return error.SequenceTooLong;\n", .{ ii, n, bound });
-                        try self.ind();
-                        try self.print("{s}try reader.readPrimitiveArray({s}, {s}.buf[0..{s}]);\n", .{ ii, ty, out_expr, n });
+                        const slice = try std.fmt.allocPrint(self.alloc, "{s}.buf[0..{s}]", .{ out_expr, n });
+                        defer self.alloc.free(slice);
+                        try self.emitBulkRead(base, ty, slice, ii);
                         try self.ind();
                         try self.print("{s}{s}.len = {s};\n", .{ ii, out_expr, n });
                     } else {
+                        if (base == .long_double) {
+                            try self.ind();
+                            try self.print("{s}if (@hasDecl(@TypeOf(reader.*), \"skipPrimitives\")) {{\n", .{ii});
+                        }
+                        const probe_indent = if (base == .long_double) try std.fmt.allocPrint(self.alloc, "{s}    ", .{ii}) else try self.alloc.dupe(u8, ii);
+                        defer self.alloc.free(probe_indent);
                         try self.ind();
-                        try self.print("{s}var _bulk_probe = reader.*;\n", .{ii});
+                        try self.print("{s}var _bulk_probe = reader.*;\n", .{probe_indent});
                         try self.ind();
-                        try self.print("{s}try _bulk_probe.skipPrimitives({s}, {d});\n", .{ ii, n, cdr_skip.baseWireSize(base).? });
+                        try self.print("{s}try _bulk_probe.skipPrimitives({s}, {d});\n", .{ probe_indent, n, cdr_skip.baseWireSize(base).? });
+                        if (base == .long_double) {
+                            try self.ind();
+                            try self.print("{s}}}\n", .{ii});
+                        }
                         try self.ind();
                         try self.print("{s}if ({s} > 0) {{\n", .{ ii, n });
                         try self.ind();
                         try self.print("{s}    const {s} = try allocator.alloc({s}, {s});\n", .{ ii, buf, ty, n });
                         try self.ind();
                         try self.print("{s}    errdefer allocator.free({s});\n", .{ ii, buf });
-                        try self.ind();
-                        try self.print("{s}    try reader.readPrimitiveArray({s}, {s});\n", .{ ii, ty, buf });
+                        const body_indent = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ii});
+                        defer self.alloc.free(body_indent);
+                        try self.emitBulkRead(base, ty, buf, body_indent);
                         try self.ind();
                         try self.print("{s}    {s} = .{{ ._length = {s}, ._maximum = {s}, ._buffer = {s}.ptr, ._release = true }};\n", .{ ii, out_expr, n, n, buf });
                         try self.ind();
@@ -8667,10 +8679,16 @@ const Generator = struct {
         defer self.alloc.free(ty);
         const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
         defer self.alloc.free(inner);
+        const binary128 = cdr_skip.copyBulkBase(elem) == .long_double;
+        const method = if (binary128) "writeF128Array" else "writePrimitiveArray";
         try self.ind();
-        try self.print("{s}if (@hasDecl(@TypeOf(writer.*), \"writePrimitiveArray\")) {{\n", .{extra});
+        try self.print("{s}if (@hasDecl(@TypeOf(writer.*), \"{s}\")) {{\n", .{ extra, method });
         try self.ind();
-        try self.print("{s}try writer.writePrimitiveArray({s}, {s});\n", .{ inner, ty, slice });
+        if (binary128) {
+            try self.print("{s}try writer.writeF128Array({s});\n", .{ inner, slice });
+        } else {
+            try self.print("{s}try writer.writePrimitiveArray({s}, {s});\n", .{ inner, ty, slice });
+        }
         try self.ind();
         try self.print("{s}}} else {{\n", .{extra});
         try self.ind();
@@ -8692,7 +8710,7 @@ const Generator = struct {
             try self.emitWriteForTypeRef(elem_tr, access, extra);
             return;
         }
-        if (!self.canonical_key and dims.len == 1 and cdr_skip.bulkBase(elem_tr) != null) {
+        if (!self.canonical_key and dims.len == 1 and cdr_skip.copyBulkBase(elem_tr) != null) {
             const slice = try std.fmt.allocPrint(self.alloc, "{s}[0..]", .{access});
             defer self.alloc.free(slice);
             return self.emitBulkWrite(elem_tr, slice, extra);
@@ -8738,6 +8756,22 @@ const Generator = struct {
         }
     }
 
+    fn emitBulkRead(self: *Generator, base: ast.BaseTypeSpec, ty: []const u8, slice: []const u8, extra: []const u8) anyerror!void {
+        try self.ind();
+        if (base != .long_double) {
+            return self.print("{s}try reader.readPrimitiveArray({s}, {s});\n", .{ extra, ty, slice });
+        }
+        try self.print("{s}if (@hasDecl(@TypeOf(reader.*), \"readF128Array\")) {{\n", .{extra});
+        try self.ind();
+        try self.print("{s}    try reader.readF128Array({s});\n", .{ extra, slice });
+        try self.ind();
+        try self.print("{s}}} else {{\n", .{extra});
+        try self.ind();
+        try self.print("{s}    for ({s}) |*_bulk_element| _bulk_element.* = try reader.readF128();\n", .{ extra, slice });
+        try self.ind();
+        try self.print("{s}}}\n", .{extra});
+    }
+
     fn emitReadArrayDims(self: *Generator, elem_tr: ir.TypeRef, base_access: []const u8, dims: []const u64, extra: []const u8, depth: usize) anyerror!void {
         if (dims.len == 0) {
             if (arrayTypedefOf(elem_tr)) |t| return self.emitReadArrayDims(t.type_ref, base_access, t.dimensions, extra, depth);
@@ -8746,11 +8780,14 @@ const Generator = struct {
             try self.emitReadForTypeRef(elem_tr, base_access, extra);
             return;
         }
-        if (dims.len == 1 and cdr_skip.bulkBase(elem_tr) != null) {
-            const ty = try self.typeRefToZig(elem_tr);
-            defer self.alloc.free(ty);
-            try self.ind();
-            return self.print("{s}try reader.readPrimitiveArray({s}, {s}[0..]);\n", .{ extra, ty, base_access });
+        if (dims.len == 1) {
+            if (cdr_skip.copyBulkBase(elem_tr)) |base| {
+                const ty = try self.typeRefToZig(elem_tr);
+                defer self.alloc.free(ty);
+                const slice = try std.fmt.allocPrint(self.alloc, "{s}[0..]", .{base_access});
+                defer self.alloc.free(slice);
+                return self.emitBulkRead(base, ty, slice, extra);
+            }
         }
         const idx = try self.arrayVar("_i", depth);
         defer self.alloc.free(idx);

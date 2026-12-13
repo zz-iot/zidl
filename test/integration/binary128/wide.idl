@@ -9,6 +9,7 @@ module Data {
         Quad array[2];
         sequence<Quad, 4> sequenceValues;
     };
+    struct Unbounded { sequence<Quad> values; };
     @mutable struct Mutable {
         @id(1) @key Quad keyValue;
         @id(2) @optional Quad optionalValue;

@@ -4668,7 +4668,11 @@ const CdrGenerator = struct {
                 try self.printI("_rc = zidl_cdr_write_u32(_w, (uint32_t){s}.size());\n", .{access});
                 try self.writeI("if (_rc) return _rc;\n");
                 if (if (self.canonical_key) null else cppBulkSequenceBase(seq.element.*)) |base| {
-                    try self.printI("_rc = zidl_cdr_write_primitives(_w, {s}.data(), {s}.size(), {d}u); if (_rc) return _rc;\n", .{ access, access, cdr_skip.baseWireSize(base).? });
+                    if (base == .long_double) {
+                        try self.printI("_rc = zidl_cdr_write_f128_array(_w, {s}.data(), {s}.size()); if (_rc) return _rc;\n", .{ access, access });
+                    } else {
+                        try self.printI("_rc = zidl_cdr_write_primitives(_w, {s}.data(), {s}.size(), {d}u); if (_rc) return _rc;\n", .{ access, access, cdr_skip.baseWireSize(base).? });
+                    }
                 } else {
                     try self.printI("{{ uint32_t {s}; for ({s} = 0; {s} < (uint32_t){s}.size(); {s}++) {{\n", .{ si, si, si, access, si });
                     self.indent_depth += 1;
@@ -4816,9 +4820,11 @@ const CdrGenerator = struct {
             return self.emitWriteForTypeRef(elem_tr, "_elem", access);
         }
         if (dims.len == 1) {
-            if (cdr_skip.bulkBase(elem_tr)) |base| {
+            if (cdr_skip.copyBulkBase(elem_tr)) |base| {
                 if (base == .boolean) {
                     try self.printI("_rc = zidl_cdr_write_bool_array(_w, &({s})[0], {d}u); if (_rc) return _rc;\n", .{ access, dims[0] });
+                } else if (base == .long_double) {
+                    try self.printI("_rc = zidl_cdr_write_f128_array(_w, &({s})[0], {d}u); if (_rc) return _rc;\n", .{ access, dims[0] });
                 } else {
                     try self.printI("_rc = zidl_cdr_write_primitives(_w, &({s})[0], {d}u, {d}u); if (_rc) return _rc;\n", .{ access, dims[0], cdr_skip.baseWireSize(base).? });
                 }
@@ -5009,7 +5015,11 @@ const CdrGenerator = struct {
                 try self.writeI("if (_rc) return _rc;\n");
                 try self.printI("{s}.resize({s});\n", .{ lval, sl });
                 if (cppBulkSequenceBase(seq.element.*)) |base| {
-                    try self.printI("_rc = zidl_cdr_read_primitives(_r, {s}.data(), {s}, {d}u); if (_rc) return _rc;\n", .{ lval, sl, cdr_skip.baseWireSize(base).? });
+                    if (base == .long_double) {
+                        try self.printI("_rc = zidl_cdr_read_f128_array(_r, {s}.data(), {s}); if (_rc) return _rc;\n", .{ lval, sl });
+                    } else {
+                        try self.printI("_rc = zidl_cdr_read_primitives(_r, {s}.data(), {s}, {d}u); if (_rc) return _rc;\n", .{ lval, sl, cdr_skip.baseWireSize(base).? });
+                    }
                 } else {
                     try self.printI("{{ uint32_t {s}; for ({s} = 0; {s} < {s}; {s}++) {{\n", .{ si, si, si, sl, si });
                     self.indent_depth += 1;
@@ -5175,9 +5185,11 @@ const CdrGenerator = struct {
             return self.emitReadForTypeRef(elem_tr, field_name, lval);
         }
         if (dims.len == 1) {
-            if (cdr_skip.bulkBase(elem_tr)) |base| {
+            if (cdr_skip.copyBulkBase(elem_tr)) |base| {
                 if (base == .boolean) {
                     try self.printI("_rc = zidl_cdr_read_bool_array(_r, &({s})[0], {d}u); if (_rc) return _rc;\n", .{ lval, dims[0] });
+                } else if (base == .long_double) {
+                    try self.printI("_rc = zidl_cdr_read_f128_array(_r, &({s})[0], {d}u); if (_rc) return _rc;\n", .{ lval, dims[0] });
                 } else {
                     try self.printI("_rc = zidl_cdr_read_primitives(_r, &({s})[0], {d}u, {d}u); if (_rc) return _rc;\n", .{ lval, dims[0], cdr_skip.baseWireSize(base).? });
                 }
@@ -9020,7 +9032,7 @@ const semantic_mod = @import("../semantic/root.zig");
 /// Parse `source`, analyse, build IR, generate C++ header into a returned buffer.
 /// Caller must call `.deinit(testing.allocator)` on the returned ArrayList.
 fn cppBulkSequenceBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
-    const base = cdr_skip.bulkBase(tr) orelse return null;
+    const base = cdr_skip.copyBulkBase(tr) orelse return null;
     // std::vector<bool> does not provide addressable bool storage.
     return if (base == .boolean) null else base;
 }

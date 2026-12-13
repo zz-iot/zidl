@@ -12,6 +12,15 @@ typedef Data::Sample Sample;
 typedef Data_Sample Sample;
 #define SAMPLE_DEFAULT(v) Data_Sample_default(v)
 #define SAMPLE_FREE(v) Data_Sample_free(v)
+static unsigned allocation_attempts;
+
+static void *deny_allocation(void *ctx, size_t size, size_t alignment) {
+    (void)ctx;
+    (void)size;
+    (void)alignment;
+    ++allocation_attempts;
+    return NULL;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -84,6 +93,21 @@ int main(int argc, char **argv) {
             SAMPLE_FREE(&decoded);
             assert(zidl_cdr_reader_init(&reader, wire, length) == 0);
             assert(Data_Sample_skip(&reader) == 0 && reader.pos == length);
+
+            assert(zidl_cdr_reader_init(&reader, wire, length - 1) == 0);
+#ifdef __cplusplus
+            Sample truncated{};
+            assert(Data_Sample_deserialize(&reader, &truncated) == ZIDL_CDR_TRUNCATED);
+            assert(truncated.sequenceValues.empty());
+#else
+            Sample truncated = {0};
+            const ZidlAllocator denying = {NULL, deny_allocation, NULL, NULL};
+            allocation_attempts = 0;
+            zidl_cdr_set_allocator(&denying);
+            assert(Data_Sample_deserialize(&reader, &truncated) == ZIDL_CDR_TRUNCATED);
+            zidl_cdr_set_allocator(NULL);
+            assert(allocation_attempts == 0);
+#endif
         }
     }
 #ifndef __cplusplus

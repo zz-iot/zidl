@@ -52,6 +52,13 @@ pub fn bulkBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
     };
 }
 
+/// Copying codecs also support binary128, which has no borrowed view.
+pub fn copyBulkBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
+    const resolved = resolveAlias(tr);
+    if (resolved == .base and resolved.base == .long_double) return .long_double;
+    return bulkBase(resolved);
+}
+
 /// How a struct member appears in the struct's view type (`--generate-views`,
 /// zzdds docs/design/shmem-zero-copy.md part B). Shared by every backend that
 /// generates views, so they agree member by member.
