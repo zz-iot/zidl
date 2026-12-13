@@ -236,6 +236,25 @@ class CdrReader:
         self._pos = end
         return Binary128(raw[::-1] if self._prefix == "<" else raw)
 
+    def read_f128_array(self, count: int) -> list[Binary128]:
+        """Read a binary128 array body after checking its complete aligned span."""
+        if count < 0:
+            raise CdrInvalidDataError("negative array count")
+        if count == 0:
+            return []
+        start = self._pos + (-(self._pos - self._origin)) % self._align_cap
+        end = start + count * 16
+        if end > self._end:
+            raise CdrTruncatedError("truncated binary128 array")
+
+        raw = bytes(self._view[start:end])
+        if self._prefix == "<":
+            values = [Binary128(raw[i : i + 16][::-1]) for i in range(0, len(raw), 16)]
+        else:
+            values = [Binary128(raw[i : i + 16]) for i in range(0, len(raw), 16)]
+        self._pos = end
+        return values
+
     def read_fixed(self, digits: int, scale: int) -> Decimal:
         n = fixed_byte_count(digits, scale)
         if self._pos + n > self._end:

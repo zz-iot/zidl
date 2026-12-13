@@ -298,6 +298,29 @@ mod private {
     impl Sealed for i64 {}
     impl Sealed for f32 {}
     impl Sealed for f64 {}
+    impl Sealed for crate::Binary128 {}
+}
+
+impl CdrPrimitive for crate::Binary128 {
+    const WIRE_SIZE: usize = 16;
+
+    #[inline]
+    fn write_unaligned<O: CdrOutput>(self, w: &mut CdrWriter<O>) -> Result<()> {
+        let mut bytes = self.0;
+        if w.order == ByteOrder::Little {
+            bytes.reverse();
+        }
+        w.output.write_bytes(&bytes)
+    }
+
+    #[inline]
+    fn decode_exact(bytes: &[u8], order: ByteOrder) -> Result<Self> {
+        let mut bits: [u8; 16] = bytes.try_into().map_err(|_| CdrError::Truncated)?;
+        if order == ByteOrder::Little {
+            bits.reverse();
+        }
+        Ok(Self(bits))
+    }
 }
 
 impl CdrPrimitive for bool {

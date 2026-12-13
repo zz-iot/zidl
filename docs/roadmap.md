@@ -82,8 +82,9 @@ Features*.
 
 - **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
   `f128` and portable IEEE 754 bit representations in the other standalone
-  bindings. Extend generated bulk codecs to Java, Python, and Rust, and add
-  binary128 support in middleware adapters.
+  bindings. Bulk codecs are used by the Zig, C, C++, Python, and Rust
+  generators. Java uses scalar codecs. Add binary128 support in middleware
+  adapters.
   Add content-filter evaluation for binary128 fields, which C, C++, and Java
   filter tables currently skip.
 
