@@ -210,6 +210,20 @@ class CdrWriter:
         self.align(16)
         self._buf.extend(value[::-1] if self._prefix == "<" else value)
 
+    def write_f128_array(self, values: Sequence[Binary128]) -> None:
+        """Write a binary128 array body, validating values before writing."""
+        if len(values) == 0:
+            return
+        if any(not isinstance(value, Binary128) for value in values):
+            raise CdrInvalidDataError("binary128 array requires Binary128 values")
+        payload = (
+            b"".join(value[::-1] for value in values)
+            if self._prefix == "<"
+            else b"".join(values)
+        )
+        self.align(16)
+        self._buf.extend(payload)
+
     def write_fixed(self, digits: int, scale: int, value: Decimal | int | str) -> None:
         self._buf.extend(encode_fixed(digits, scale, value))
 

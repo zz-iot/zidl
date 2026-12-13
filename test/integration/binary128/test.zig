@@ -49,6 +49,86 @@ test "lossless defaults, scalar and collection codecs, counting, and structural 
     }
 }
 
+test "generated collections still accept scalar-only readers and writers" {
+    const ScalarWriter = struct {
+        inner: cdr.RuntimeWriter,
+
+        pub fn writeU8(self: *@This(), value: u8) !void {
+            try self.inner.writeU8(value);
+        }
+        pub fn writeU32(self: *@This(), value: u32) !void {
+            try self.inner.writeU32(value);
+        }
+        pub fn writeF128(self: *@This(), value: f128) !void {
+            try self.inner.writeF128(value);
+        }
+    };
+    const ScalarReader = struct {
+        inner: cdr.CdrReader,
+
+        pub fn readU8(self: *@This()) !u8 {
+            return self.inner.readU8();
+        }
+        pub fn readU32(self: *@This()) !u32 {
+            return self.inner.readU32();
+        }
+        pub fn readF128(self: *@This()) !f128 {
+            return self.inner.readF128();
+        }
+        pub fn skipPrimitives(self: *@This(), count: usize, width: usize) !void {
+            if (width > 8) return error.InvalidPrimitiveSize;
+            try self.inner.skipPrimitives(count, width);
+        }
+    };
+    var seq = [_]f128{@bitCast(one_plus_ulp)};
+    const sample: Wide.Sample = .{
+        .marker = 0xab,
+        .array = .{ @bitCast(negative_zero), @bitCast(payload_nan) },
+        .sequenceValues = try @FieldType(Wide.Sample, "sequenceValues").fromSlice(&seq),
+    };
+    var bulk_buffer: [84]u8 = undefined;
+    var scalar_buffer: [84]u8 = undefined;
+    var writer = cdr.RuntimeWriter.initFixed(&bulk_buffer, .xcdr2, .little);
+    var scalar = ScalarWriter{ .inner = cdr.RuntimeWriter.initFixed(&scalar_buffer, .xcdr2, .little) };
+    try writer.writeEncapHeader();
+    try scalar.inner.writeEncapHeader();
+    try Wide.Sample.serialize(&writer, sample);
+    try Wide.Sample.serialize(&scalar, sample);
+    try testing.expectEqualSlices(u8, writer.bytes(), scalar.inner.bytes());
+
+    var reader = ScalarReader{ .inner = try cdr.CdrReader.init(scalar.inner.bytes()) };
+    var decoded: Wide.Sample = .{};
+    try Wide.Sample.deserializeInto(&decoded, &reader, testing.allocator);
+    try testing.expectEqual(scalar.inner.len, reader.inner.pos);
+    try testing.expectEqual(@as([2]u128, @bitCast(sample.array)), @as([2]u128, @bitCast(decoded.array)));
+    try testing.expectEqual(one_plus_ulp, @as(u128, @bitCast(decoded.sequenceValues.slice()[0])));
+
+    scalar.inner = cdr.RuntimeWriter.initFixed(&scalar_buffer, .xcdr2, .little);
+    try scalar.inner.writeEncapHeader();
+    try Wide.Unbounded.serialize(&scalar, .{
+        .values = .{ ._length = seq.len, ._maximum = seq.len, ._buffer = &seq },
+    });
+    reader.inner = try cdr.CdrReader.init(scalar.inner.bytes());
+    var unbounded: Wide.Unbounded = .{};
+    defer unbounded.deinit(testing.allocator);
+    try Wide.Unbounded.deserializeInto(&unbounded, &reader, testing.allocator);
+    try testing.expectEqual(@as(u32, seq.len), unbounded.values._length);
+    try testing.expectEqual(one_plus_ulp, @as(u128, @bitCast(unbounded.values._buffer.?[0])));
+}
+
+test "truncated unbounded binary128 sequence fails before allocation" {
+    const values = [_]f128{@bitCast(one_plus_ulp)};
+    var buffer: [32]u8 = undefined;
+    var writer = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, .little);
+    try writer.writeEncapHeader();
+    try writer.writeU32(values.len);
+    try writer.writeF128Array(&values);
+    var reader = try cdr.CdrReader.init(writer.bytes()[0 .. writer.len - 1]);
+    var decoded: Wide.Unbounded = .{};
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.EndOfStream, Wide.Unbounded.deserializeInto(&decoded, &reader, failing.allocator()));
+}
+
 test "mutable binary128 uses NEXTINT and canonical keys are bit exact" {
     const sample: Wide.Mutable = .{ .keyValue = @bitCast(payload_nan), .optionalValue = @bitCast(negative_zero) };
     var buffer: [64]u8 = undefined;

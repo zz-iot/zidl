@@ -52,6 +52,48 @@ pub fn bulkBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
     };
 }
 
+/// Copying codecs also support binary128, which has no borrowed view.
+pub fn copyBulkBase(tr: ir.TypeRef) ?ast.BaseTypeSpec {
+    const resolved = resolveAlias(tr);
+    if (resolved == .base and resolved.base == .long_double) return .long_double;
+    return bulkBase(resolved);
+}
+
+pub fn itemsUseBinary128Bulk(items: []const ir.ModuleItem) bool {
+    for (items) |item| switch (item) {
+        .module => |m| if (itemsUseBinary128Bulk(m.items)) return true,
+        .type_decl => |td| if (typeUsesBinary128Bulk(td)) return true,
+        .const_ => {},
+    };
+    return false;
+}
+
+fn typeUsesBinary128Bulk(td: ir.TypeDecl) bool {
+    switch (td) {
+        .struct_ => |s| {
+            if (s.base) |base| if (typeUsesBinary128Bulk(base)) return true;
+            for (s.members) |m| {
+                if (refUsesBinary128Bulk(m.type_ref, m.dimensions.len != 0)) return true;
+            }
+        },
+        .union_ => |u| for (u.cases) |c| {
+            if (refUsesBinary128Bulk(c.type_ref, c.dimensions.len != 0)) return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
+fn refUsesBinary128Bulk(tr: ir.TypeRef, in_array: bool) bool {
+    return switch (tr) {
+        .base => |base| in_array and base == .long_double,
+        .sequence => |seq| refUsesBinary128Bulk(seq.element.*, true),
+        .map => |mp| refUsesBinary128Bulk(mp.key.*, false) or refUsesBinary128Bulk(mp.value.*, false),
+        .named => |td| td == .typedef and refUsesBinary128Bulk(td.typedef.type_ref, in_array or td.typedef.dimensions.len != 0),
+        else => false,
+    };
+}
+
 /// How a struct member appears in the struct's view type (`--generate-views`,
 /// zzdds docs/design/shmem-zero-copy.md part B). Shared by every backend that
 /// generates views, so they agree member by member.

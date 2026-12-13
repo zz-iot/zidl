@@ -431,9 +431,10 @@ const Generator = struct {
             try self.write("import importlib\nimport weakref\n");
         }
         const wide = interface.itemsUseBinary128(self.spec.items);
+        const bulk = !self.opts.no_typesupport and cdr_skip.itemsUseBinary128Bulk(self.spec.items);
         if (!self.opts.no_typesupport or wide) {
             try self.write("\nimport zidl_cdr\n\n");
-            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (wide) 2 else 1)});
+            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (bulk) 3 else if (wide) 2 else 1)});
         }
         if (self.spec.imports.len > 0) {
             try self.write("\n");
@@ -2846,6 +2847,10 @@ const Generator = struct {
                 try self.printI("_w.write_raw_bytes({s}, fixed_len={d})\n", .{ access, n });
                 return;
             }
+            if (cdr_skip.copyBulkBase(elem) == .long_double) {
+                try self.printI("_w.write_f128_array({s})\n", .{access});
+                return;
+            }
             if (bulkFmtChar(elem)) |fmt| {
                 try self.printI("_w.write_primitive_array(\"{s}\", {s})\n", .{ fmt, access });
                 return;
@@ -2891,6 +2896,10 @@ const Generator = struct {
         if (dim_idx + 1 == dims.len) {
             if (isOctetBase(elem)) {
                 try self.printI("{s} = _r.read_raw_bytes({d})\n", .{ target, n });
+                return;
+            }
+            if (cdr_skip.copyBulkBase(elem) == .long_double) {
+                try self.printI("{s} = _r.read_f128_array({d})\n", .{ target, n });
                 return;
             }
             if (bulkFmtChar(elem)) |fmt| {
@@ -2972,7 +2981,9 @@ const Generator = struct {
                     self.depth += 1;
                 }
                 try self.printI("_w.write_u32(len({s}))\n", .{access});
-                if (bulkFmtChar(elem_r)) |fmt| {
+                if (cdr_skip.copyBulkBase(elem_r) == .long_double) {
+                    try self.printI("_w.write_f128_array({s})\n", .{access});
+                } else if (bulkFmtChar(elem_r)) |fmt| {
                     try self.printI("_w.write_primitive_array(\"{s}\", {s})\n", .{ fmt, access });
                 } else {
                     const ivar = try std.fmt.allocPrint(self.alloc, "_el_{d}", .{self.coll_depth});
@@ -3085,7 +3096,9 @@ const Generator = struct {
                 } else {
                     try self.printI("{s} = _r.read_count(elem_min_size={d})\n", .{ cvar, min_sz });
                 }
-                if (bulkFmtChar(elem_r)) |fmt| {
+                if (cdr_skip.copyBulkBase(elem_r) == .long_double) {
+                    try self.printI("{s} = _r.read_f128_array({s})\n", .{ target, cvar });
+                } else if (bulkFmtChar(elem_r)) |fmt| {
                     try self.printI("{s} = _r.read_primitive_array(\"{s}\", {s})\n", .{ target, fmt, cvar });
                 } else {
                     const acc = try std.fmt.allocPrint(self.alloc, "_seq_{d}", .{self.coll_depth});

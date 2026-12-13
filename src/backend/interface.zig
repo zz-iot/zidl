@@ -424,8 +424,11 @@ pub fn typeUsesBinary128(td: ir.TypeDecl) bool {
                 }
             }
         },
-        .struct_ => |s| for (s.members) |m| {
-            if (typeRefUsesBinary128(m.type_ref)) return true;
+        .struct_ => |s| {
+            if (s.base) |base| if (typeUsesBinary128(base)) return true;
+            for (s.members) |m| {
+                if (typeRefUsesBinary128(m.type_ref)) return true;
+            }
         },
         .exception => |e| for (e.members) |m| {
             if (typeRefUsesBinary128(m.type_ref)) return true;

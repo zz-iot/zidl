@@ -1,5 +1,5 @@
 use wide::Data::{Mutable, Sample};
-use zidl_cdr::{Binary128, ByteOrder, CdrReader, CdrWriter, XcdrVersion};
+use zidl_cdr::{Binary128, ByteOrder, CdrError, CdrReader, CdrWriter, XcdrVersion};
 
 fn main() {
     let sample = Sample {
@@ -27,6 +27,31 @@ fn main() {
             let mut reader = CdrReader::from_bytes(&wire).unwrap();
             assert_eq!(Sample::deserialize(&mut reader).unwrap(), sample);
             assert_eq!(reader.remaining(), 0);
+
+            let mut short = CdrReader::from_bytes(&wire[..wire.len() - 1]).unwrap();
+            assert!(matches!(Sample::deserialize(&mut short), Err(CdrError::Truncated)));
+
+            let mut storage = [0u8; 22];
+            let mut writer = CdrWriter::new_fixed(&mut storage, version, order);
+            writer.write_u8(0xab).unwrap();
+            writer.write_primitive_slice::<Binary128>(&[]).unwrap();
+            assert_eq!(
+                writer.write_primitive_slice(&sample.array),
+                Err(CdrError::Overflow),
+            );
+            assert_eq!(writer.written(), &[0xab]);
+
+            // The span holds one complete element but truncates the next.
+            let array_start = if version == XcdrVersion::Xcdr1 { 28 } else { 24 };
+            let mut partial = CdrReader::from_bytes(&wire[..array_start + 31]).unwrap();
+            partial.read_u8().unwrap();
+            partial.read_f128().unwrap();
+            let before = partial.pos();
+            assert_eq!(
+                partial.read_primitive_array::<Binary128, 2>(),
+                Err(CdrError::Truncated),
+            );
+            assert_eq!(before, partial.pos());
         }
     }
     // Mutable, XCDR2 little-endian: the key member's EMHEADER carries

@@ -53,7 +53,7 @@ pub enum FilterFieldValue {
 }
 
 /// Runtime API compatibility level (independent of crate release version).
-pub const API_LEVEL: u32 = 2;
+pub const API_LEVEL: u32 = 3;
 
 /// Compile-time API compatibility check emitted by `zidl -b rust` generated modules:
 ///

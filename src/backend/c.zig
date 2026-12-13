@@ -4593,9 +4593,11 @@ const CdrGenerator = struct {
                 defer self.alloc.free(si);
                 try self.printI("_rc = zidl_cdr_write_u32(_w, {s}._length);\n", .{access});
                 try self.writeI("if (_rc) return _rc;\n");
-                if (if (self.canonical_key) null else cdr_skip.bulkBase(seq.element.*)) |base| {
+                if (if (self.canonical_key) null else cdr_skip.copyBulkBase(seq.element.*)) |base| {
                     if (base == .boolean) {
                         try self.printI("_rc = zidl_cdr_write_bool_array(_w, {s}._buffer, {s}._length); if (_rc) return _rc;\n", .{ access, access });
+                    } else if (base == .long_double) {
+                        try self.printI("_rc = zidl_cdr_write_f128_array(_w, {s}._buffer, {s}._length); if (_rc) return _rc;\n", .{ access, access });
                     } else {
                         try self.printI("_rc = zidl_cdr_write_primitives(_w, {s}._buffer, {s}._length, {d}u); if (_rc) return _rc;\n", .{ access, access, cdr_skip.baseWireSize(base).? });
                     }
@@ -4736,9 +4738,11 @@ const CdrGenerator = struct {
             return self.emitWriteForTypeRef(elem_tr, "_elem", access);
         }
         if (dims.len == 1) {
-            if (cdr_skip.bulkBase(elem_tr)) |base| {
+            if (cdr_skip.copyBulkBase(elem_tr)) |base| {
                 if (base == .boolean) {
                     try self.printI("_rc = zidl_cdr_write_bool_array(_w, {s}, {d}u); if (_rc) return _rc;\n", .{ access, dims[0] });
+                } else if (base == .long_double) {
+                    try self.printI("_rc = zidl_cdr_write_f128_array(_w, {s}, {d}u); if (_rc) return _rc;\n", .{ access, dims[0] });
                 } else {
                     try self.printI("_rc = zidl_cdr_write_primitives(_w, {s}, {d}u, {d}u); if (_rc) return _rc;\n", .{ access, dims[0], cdr_skip.baseWireSize(base).? });
                 }
@@ -5065,9 +5069,12 @@ const CdrGenerator = struct {
                 if (typeRefHasSequence(seq.element.*)) {
                     try self.printI("if ({s}._buffer) memset({s}._buffer, 0, {s} * sizeof({s}));\n", .{ lval, lval, sl, elem_c });
                 }
-                if (cdr_skip.bulkBase(seq.element.*)) |base| {
+                if (cdr_skip.copyBulkBase(seq.element.*)) |base| {
                     if (base == .boolean) {
                         try self.printI("_rc = zidl_cdr_read_bool_array(_r, {s}._buffer, {s});\n", .{ lval, sl });
+                        try self.emitRcCheck();
+                    } else if (base == .long_double) {
+                        try self.printI("_rc = zidl_cdr_read_f128_array(_r, {s}._buffer, {s});\n", .{ lval, sl });
                         try self.emitRcCheck();
                     } else {
                         try self.printI("_rc = zidl_cdr_read_primitives(_r, {s}._buffer, {s}, {d}u);\n", .{ lval, sl, cdr_skip.baseWireSize(base).? });
@@ -5226,9 +5233,12 @@ const CdrGenerator = struct {
             return self.emitReadForTypeRef(elem_tr, field_name, lval);
         }
         if (dims.len == 1) {
-            if (cdr_skip.bulkBase(elem_tr)) |base| {
+            if (cdr_skip.copyBulkBase(elem_tr)) |base| {
                 if (base == .boolean) {
                     try self.printI("_rc = zidl_cdr_read_bool_array(_r, {s}, {d}u);\n", .{ lval, dims[0] });
+                    try self.emitRcCheck();
+                } else if (base == .long_double) {
+                    try self.printI("_rc = zidl_cdr_read_f128_array(_r, {s}, {d}u);\n", .{ lval, dims[0] });
                     try self.emitRcCheck();
                 } else {
                     try self.printI("_rc = zidl_cdr_read_primitives(_r, {s}, {d}u, {d}u);\n", .{ lval, dims[0], cdr_skip.baseWireSize(base).? });
