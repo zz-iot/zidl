@@ -556,8 +556,8 @@ bool zidl_cdr_mutable_has_more(const ZidlCdrReader *r, size_t end_pos);
 int  zidl_cdr_skip_emheader_payload(ZidlCdrReader *r, const ZidlEmHeader *emh);
 
 /** Bulk primitive array bodies (no length prefix or framing).
- * Width must be 1, 2, 4 or 8; host element width and bit representation must
- * match the wire primitive. The cursor supplies alignment and byte order.
+ * The untyped functions accept widths 1, 2, 4 or 8. Host element width
+ * and bit representation must match the wire primitive. The cursor supplies alignment and byte order.
  * Use the checked bool functions for boolean values. Storage must not overlap.
  *
  * A zero count is a no-op for a valid width. NULL values with a nonzero
@@ -572,6 +572,12 @@ int zidl_cdr_write_primitives(ZidlCdrWriter *w, const void *values, size_t count
 int zidl_cdr_read_primitives(ZidlCdrReader *r, void *values, size_t count, size_t elem_size);
 int zidl_cdr_write_bool_array(ZidlCdrWriter *w, const bool *values, size_t count);
 int zidl_cdr_read_bool_array(ZidlCdrReader *r, bool *values, size_t count);
+
+/** Binary128 array bodies follow the bulk contract above, with typed
+ * 16-byte elements in the canonical ZidlCdrBinary128 byte order. */
+#define ZIDL_CDR_HAS_F128_ARRAYS 1
+int zidl_cdr_write_f128_array(ZidlCdrWriter *w, const ZidlCdrBinary128 *values, size_t count);
+int zidl_cdr_read_f128_array(ZidlCdrReader *r, ZidlCdrBinary128 *values, size_t count);
 
 static inline int zidl_cdr_write_u8_array(ZidlCdrWriter *w, const uint8_t *values, size_t count) {
     return zidl_cdr_write_primitives(w, values, count, sizeof(*values));

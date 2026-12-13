@@ -669,9 +669,12 @@ fn reserveArray(w: *Writer, count: usize, width: usize, dest: *?[*]u8) c_int {
 }
 
 /// A key hash writer has no buffer to fill: encode in chunks and stream them.
-fn hashArray(w: *Writer, source: []const u8, width: usize, comptime bools: bool) c_int {
+fn hashArray(w: *Writer, source: []const u8, width: usize, source_order: primitives.ByteOrder, comptime bools: bool) c_int {
     const zeros: [8]u8 = @splat(0);
     const pad = primitives.arrayPadding(width, w.pos, if (w.xcdr_version == 2) 4 else 8);
+    const total = std.math.add(usize, pad, source.len) catch return -1;
+    const reserve_status = reserve(w, total);
+    if (reserve_status != 0) return reserve_status;
     var rc = storeBytes(w, zeros[0..pad]);
     var chunk: [256]u8 = undefined;
     var done: usize = 0;
@@ -681,7 +684,7 @@ fn hashArray(w: *Writer, source: []const u8, width: usize, comptime bools: bool)
             const values: [*]const bool = @ptrCast(source.ptr);
             primitives.writeBools(chunk[0..n], values[done..][0..n]);
         } else {
-            primitives.copyArray(chunk[0..n], source[done..][0..n], width, if (w.byte_order == 1) .big else .little);
+            primitives.copyArrayOrdered(chunk[0..n], source[done..][0..n], width, source_order, if (w.byte_order == 1) .big else .little);
         }
         rc = storeBytes(w, chunk[0..n]);
         done += n;
@@ -691,12 +694,20 @@ fn hashArray(w: *Writer, source: []const u8, width: usize, comptime bools: bool)
 
 export fn zidl_cdr_write_primitives(w: *Writer, values: ?*const anyopaque, count: usize, width: usize) c_int {
     if (!primitives.isArrayWidth(width)) return -3;
+    return writeArray(w, values, count, width, primitives.host_order);
+}
+
+export fn zidl_cdr_write_f128_array(w: *Writer, values: ?[*]const Binary128, count: usize) c_int {
+    return writeArray(w, @ptrCast(values), count, @sizeOf(Binary128), .big);
+}
+
+fn writeArray(w: *Writer, values: ?*const anyopaque, count: usize, width: usize, source_order: primitives.ByteOrder) c_int {
     if (count == 0) return 0;
     if (values == null and (w.buf != null or w.hash != null)) return -3;
     if (w.hash != null) {
         const size = std.math.mul(usize, count, width) catch return -1;
         const source: [*]const u8 = @ptrCast(values.?);
-        return hashArray(w, source[0..size], width, false);
+        return hashArray(w, source[0..size], width, source_order, false);
     }
     var dest: ?[*]u8 = null;
     const rc = reserveArray(w, count, width, &dest);
@@ -704,7 +715,7 @@ export fn zidl_cdr_write_primitives(w: *Writer, values: ?*const anyopaque, count
     if (dest) |ptr| {
         const source: [*]const u8 = @ptrCast(values.?);
         const size = count * width;
-        primitives.copyArray(ptr[0..size], source[0..size], width, if (w.byte_order == 1) .big else .little);
+        primitives.copyArrayOrdered(ptr[0..size], source[0..size], width, source_order, if (w.byte_order == 1) .big else .little);
     }
     return 0;
 }
@@ -715,6 +726,16 @@ export fn zidl_cdr_read_primitives(r: *Reader, values: ?*anyopaque, count: usize
     const dest: [*]u8 = @ptrCast(values orelse return -3);
     const data = input(r) catch return -2;
     primitives.readArray(data, &r.pos, 4, if (r.xcdr_version == 2) 4 else 8, if (r.byte_order == 0) .little else .big, width, count, dest) catch return -2;
+    return 0;
+}
+
+export fn zidl_cdr_read_f128_array(r: *Reader, values: ?[*]Binary128, count: usize) c_int {
+    if (count == 0) return 0;
+    const dest: [*]u8 = @ptrCast(values orelse return -3);
+    const data = input(r) catch return -2;
+    const width = @sizeOf(Binary128);
+    const source = primitives.takeArray(data, &r.pos, 4, if (r.xcdr_version == 2) 4 else 8, width, count) catch return -2;
+    primitives.copyArrayOrdered(dest[0..source.len], source, width, if (r.byte_order == 0) .little else .big, .big);
     return 0;
 }
 
@@ -806,7 +827,7 @@ export fn zidl_cdr_write_bool_array(w: *Writer, values: ?[*]const bool, count: u
     if (values == null and (w.buf != null or w.hash != null)) return -3;
     if (w.hash != null) {
         const source: [*]const u8 = @ptrCast(values.?);
-        return hashArray(w, source[0..count], 1, true);
+        return hashArray(w, source[0..count], 1, primitives.host_order, true);
     }
     var dest: ?[*]u8 = null;
     const rc = reserveArray(w, count, 1, &dest);

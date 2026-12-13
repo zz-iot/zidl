@@ -474,6 +474,14 @@ int shared_binary128_contract(void) {
         {{ 0x7f, 0xff, 0x80, 0, 1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78 }},
         {{ 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}, /* signaling NaN */
     };
+    const size_t count = sizeof values / sizeof values[0];
+    struct UnalignedValues {
+        uint8_t offset;
+        ZidlCdrBinary128 items[sizeof values / sizeof values[0]];
+    };
+    _Static_assert(offsetof(struct UnalignedValues, items) == 1, "binary128 array must start at byte one");
+    _Alignas(16) struct UnalignedValues source;
+    memcpy(source.items, values, sizeof values);
     _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 storage must be 16 bytes");
     _Static_assert(_Alignof(ZidlCdrBinary128) == 1, "binary128 storage must be byte-aligned");
     for (int version = 1; version <= 2; ++version) {
@@ -510,6 +518,50 @@ int shared_binary128_contract(void) {
             if (zidl_cdr_read_f128(&r, &out) != ZIDL_CDR_TRUNCATED ||
                 memcmp(&out, &values[1], sizeof out)) return 11;
 
+            _Alignas(16) uint8_t bulk_storage[1 + sizeof buffer];
+            uint8_t *const bulk_buffer = bulk_storage + 1;
+            ZidlCdrWriter bulk;
+            zidl_cdr_writer_init_fixed(&bulk, bulk_buffer, sizeof buffer, version);
+            zidl_cdr_writer_set_byte_order(&bulk, order);
+            if (zidl_cdr_write_encap(&bulk) || zidl_cdr_write_u8(&bulk, 0xab) ||
+                zidl_cdr_write_f128_array(&bulk, NULL, 0) || bulk.len != 5 ||
+                zidl_cdr_write_f128_array(&bulk, NULL, count) != ZIDL_CDR_INVALID ||
+                zidl_cdr_write_f128_array(&bulk, source.items, SIZE_MAX) != ZIDL_CDR_OVERFLOW ||
+                zidl_cdr_write_f128_array(&bulk, source.items, count) ||
+                bulk.len != w.len || memcmp(bulk_buffer, buffer, w.len)) return 15;
+            _Alignas(16) struct UnalignedValues decoded;
+            uint8_t untouched[sizeof decoded.items];
+            memset(untouched, 0xcc, sizeof untouched);
+            memcpy(decoded.items, untouched, sizeof decoded.items);
+            if (zidl_cdr_reader_init(&r, bulk_buffer, bulk.len - 1) ||
+                zidl_cdr_read_u8(&r, &marker) ||
+                zidl_cdr_read_f128_array(&r, NULL, 0) ||
+                zidl_cdr_read_f128_array(&r, NULL, count) != ZIDL_CDR_INVALID ||
+                zidl_cdr_read_f128_array(&r, decoded.items, SIZE_MAX) != ZIDL_CDR_TRUNCATED ||
+                zidl_cdr_read_f128_array(&r, decoded.items, count) != ZIDL_CDR_TRUNCATED ||
+                r.pos != 5 || memcmp(decoded.items, untouched, sizeof decoded.items)) return 16;
+            if (zidl_cdr_reader_init(&r, bulk_buffer, offset - 1) ||
+                zidl_cdr_read_u8(&r, &marker) ||
+                zidl_cdr_read_f128_array(&r, decoded.items, count) != ZIDL_CDR_TRUNCATED ||
+                r.pos != 5 || memcmp(decoded.items, untouched, sizeof decoded.items)) return 25;
+            if (zidl_cdr_reader_init(&r, bulk_buffer, bulk.len) ||
+                zidl_cdr_read_u8(&r, &marker) ||
+                zidl_cdr_read_f128_array(&r, decoded.items, count) ||
+                r.pos != bulk.len || memcmp(decoded.items, values, sizeof decoded.items)) return 17;
+
+            zidl_cdr_writer_init_counting(&bulk, version);
+            if (zidl_cdr_write_encap(&bulk) || zidl_cdr_write_u8(&bulk, 0xab) ||
+                zidl_cdr_write_f128_array(&bulk, NULL, count) || bulk.len != w.len) return 18;
+
+            memset(bulk_buffer, 0xcc, sizeof buffer);
+            zidl_cdr_writer_init_fixed(&bulk, bulk_buffer, w.len - 1, version);
+            if (zidl_cdr_write_encap(&bulk) || zidl_cdr_write_u8(&bulk, 0xab) ||
+                zidl_cdr_write_f128_array(&bulk, source.items, count) != ZIDL_CDR_OVERFLOW ||
+                bulk.len != 5 || bulk.pos != 1) return 19;
+            for (size_t i = 5; i < sizeof buffer; ++i) {
+                if (bulk_buffer[i] != 0xcc) return 20;
+            }
+
             zidl_cdr_writer_init_counting(&w, version);
             if (zidl_cdr_write_encap(&w) || zidl_cdr_write_u8(&w, 0xab) ||
                 zidl_cdr_write_f128(&w, &values[0]) || w.len != offset + 16) return 12;
@@ -519,6 +571,31 @@ int shared_binary128_contract(void) {
             if (zidl_cdr_write_f128(&w, &values[0]) != ZIDL_CDR_OVERFLOW || w.len != offset) return 14;
         }
     }
+    /* A 256-byte staging chunk holds 16 values; the final value spills. */
+    ZidlCdrBinary128 hash_values[17];
+    for (size_t i = 0; i < sizeof hash_values / sizeof hash_values[0]; ++i) {
+        hash_values[i] = values[i % count];
+        hash_values[i].bytes[14] = (uint8_t)i;
+    }
+    const size_t hash_count = sizeof hash_values / sizeof hash_values[0];
+    ZidlCdrKeyHash bulk_key, scalar_key;
+    uint8_t bulk_hash[16], scalar_hash[16];
+    zidl_cdr_key_hash_init(&bulk_key);
+    zidl_cdr_key_hash_init(&scalar_key);
+    bulk_key.writer.len = SIZE_MAX - 3;
+    bulk_key.writer.pos = 1;
+    if (zidl_cdr_write_f128_array(&bulk_key.writer, hash_values, hash_count) != ZIDL_CDR_OVERFLOW ||
+        bulk_key.writer.len != SIZE_MAX - 3 || bulk_key.writer.pos != 1) return 21;
+    bulk_key.writer.len = bulk_key.writer.pos = 0;
+    if (zidl_cdr_write_u8(&bulk_key.writer, 0xab) ||
+        zidl_cdr_write_u8(&scalar_key.writer, 0xab) ||
+        zidl_cdr_write_f128_array(&bulk_key.writer, hash_values, hash_count)) return 22;
+    for (size_t i = 0; i < hash_count; ++i) {
+        if (zidl_cdr_write_f128(&scalar_key.writer, &hash_values[i])) return 23;
+    }
+    zidl_cdr_key_hash_finish(&bulk_key, true, bulk_hash);
+    zidl_cdr_key_hash_finish(&scalar_key, true, scalar_hash);
+    if (memcmp(bulk_hash, scalar_hash, sizeof bulk_hash)) return 24;
     return 0;
 }
 
