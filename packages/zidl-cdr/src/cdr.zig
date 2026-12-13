@@ -1547,6 +1547,57 @@ test "primitive array bodies agree with scalar writes and validate bools atomica
     }
 }
 
+test "binary128 array bodies match scalar wire bytes and fail atomically" {
+    const values = [_]f128{
+        @bitCast(@as(u128, 0x3fff0000000000000000000000000001)),
+        @bitCast(@as(u128, 0x80000000000000000000000000000000)),
+        @bitCast(@as(u128, 0x7fff0000000000000000000000000001)),
+    };
+    const sentinel: [values.len]u128 = @splat(1);
+    for ([_]XcdrVersion{ .xcdr1, .xcdr2 }) |version| {
+        for ([_]ByteOrder{ .big, .little }) |order| {
+            var bulk_buf: [64]u8 = undefined;
+            var scalar_buf: [64]u8 = undefined;
+            var bulk = RuntimeWriter.initFixed(&bulk_buf, version, order);
+            var scalar = RuntimeWriter.initFixed(&scalar_buf, version, order);
+            var counting = RuntimeWriter.initCounting(version, order);
+            for ([_]*RuntimeWriter{ &bulk, &scalar, &counting }) |writer| {
+                try writer.writeEncapHeader();
+                try writer.writeU8(0xab);
+            }
+            try bulk.writePrimitiveArray(f128, &.{});
+            try bulk.writePrimitiveArray(f128, &values);
+            try counting.writePrimitiveArray(f128, &values);
+            for (values) |value| try scalar.writeF128(value);
+            try std.testing.expectEqualSlices(u8, scalar.bytes(), bulk.bytes());
+            try std.testing.expectEqual(bulk.len, counting.len);
+
+            var output: [values.len]f128 = @bitCast(sentinel);
+            var reader = try CdrReader.init(bulk.bytes()[0 .. bulk.len - 1]);
+            try std.testing.expectEqual(@as(u8, 0xab), try reader.readU8());
+            try reader.readPrimitiveArray(f128, output[0..0]);
+            try std.testing.expectError(error.EndOfStream, reader.readPrimitiveArray(f128, &output));
+            try std.testing.expectEqual(@as(usize, 5), reader.pos);
+            try std.testing.expectEqual(sentinel, @as([values.len]u128, @bitCast(output)));
+
+            reader = try CdrReader.init(bulk.bytes());
+            _ = try reader.readU8();
+            try reader.readPrimitiveArray(f128, &output);
+            try std.testing.expectEqual(@as([values.len]u128, @bitCast(values)), @as([values.len]u128, @bitCast(output)));
+            try std.testing.expectEqual(bulk.len, reader.pos);
+
+            var short_buf: [59]u8 = @splat(0xcc);
+            var short = RuntimeWriter.initFixed(short_buf[0 .. bulk.len - 1], version, order);
+            try short.writeEncapHeader();
+            try short.writeU8(0xab);
+            const before = short_buf;
+            try std.testing.expectError(error.Overflow, short.writePrimitiveArray(f128, &values));
+            try std.testing.expectEqual(@as(usize, 5), short.len);
+            try std.testing.expectEqual(before, short_buf);
+        }
+    }
+}
+
 test "readSequenceCount checks a sequence's bound and body before reading only its length" {
     var bytes_fixed: [1 << 16]u8 = undefined;
     const values = [_]u64{ 1, 0x0123456789abcdef, 3 };

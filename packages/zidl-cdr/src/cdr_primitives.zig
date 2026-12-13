@@ -56,7 +56,8 @@ pub fn nativeArrayWidth(comptime T: type) usize {
         u16, i16 => 2,
         u32, i32, f32 => 4,
         u64, i64, f64 => 8,
-        else => @compileError("primitive CDR arrays require bool, an 8/16/32/64-bit integer, f32, or f64"),
+        f128 => 16,
+        else => @compileError("primitive CDR arrays require bool, an 8/16/32/64-bit integer, f32, f64, or f128"),
     };
 }
 
@@ -74,7 +75,11 @@ fn swapArray(comptime T: type, dest: []u8, source: []const u8) void {
 }
 
 pub fn copyArray(dest: []u8, source: []const u8, width: usize, order: ByteOrder) void {
-    if (width == 1 or (order == .little) == (@import("builtin").cpu.arch.endian() == .little)) {
+    copyArrayOrdered(dest, source, width, host_order, order);
+}
+
+pub fn copyArrayOrdered(dest: []u8, source: []const u8, width: usize, source_order: ByteOrder, dest_order: ByteOrder) void {
+    if (width == 1 or source_order == dest_order) {
         @memcpy(dest, source);
         return;
     }
@@ -82,6 +87,7 @@ pub fn copyArray(dest: []u8, source: []const u8, width: usize, order: ByteOrder)
         2 => swapArray(u16, dest, source),
         4 => swapArray(u32, dest, source),
         8 => swapArray(u64, dest, source),
+        16 => swapArray(u128, dest, source),
         else => unreachable,
     }
 }
@@ -94,7 +100,7 @@ pub fn readArray(data: []const u8, pos: *usize, origin: usize, cap: usize, order
 
 /// Consumes `count` elements of `width` bytes at their alignment and returns
 /// their wire bytes; on failure `pos` is unchanged. `count` is not 0.
-fn takeArray(data: []const u8, pos: *usize, origin: usize, cap: usize, width: usize, count: usize) error{EndOfStream}![]const u8 {
+pub fn takeArray(data: []const u8, pos: *usize, origin: usize, cap: usize, width: usize, count: usize) error{EndOfStream}![]const u8 {
     const size = @import("std").math.mul(usize, count, width) catch return error.EndOfStream;
     var next = pos.*;
     if (width > 1) try cursor.alignPosition(&next, data.len, origin, @min(width, cap));
@@ -103,7 +109,7 @@ fn takeArray(data: []const u8, pos: *usize, origin: usize, cap: usize, width: us
     return source;
 }
 
-const host_order: ByteOrder = if (@import("builtin").cpu.arch.endian() == .little) .little else .big;
+pub const host_order: ByteOrder = if (@import("builtin").cpu.arch.endian() == .little) .little else .big;
 
 /// Primitives of one width, in place in the input and in its byte order
 /// (docs/design/bulk-cdr-zero-copy.md). Valid while the input is.

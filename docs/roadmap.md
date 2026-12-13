@@ -82,8 +82,8 @@ Features*.
 
 - **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
   `f128` and portable IEEE 754 bit representations in the other standalone
-  bindings. Add typed bulk operations with scalar/bulk wire parity and
-  binary128 support in middleware adapters.
+  bindings. Adopt the native and C ABI bulk operations in generated codecs
+  and add binary128 support in middleware adapters.
   Add content-filter evaluation for binary128 fields, which C, C++, and Java
   filter tables currently skip.
 
