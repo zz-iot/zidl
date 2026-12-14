@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
  for idl in [
   'module M { typedef long double Wide; struct S { @optional Wide value; }; };',
-  'module M { typedef long double Wide; interface Calc { void update(inout Wide x); }; };',
+  'module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };',
   'module M { typedef sequence<long double> WideValues; };',
   'module M { @callback interface Notice { void update(in long double x); }; };',
  ]:

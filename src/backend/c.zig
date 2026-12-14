@@ -1226,6 +1226,18 @@ const Generator = struct {
 
     /// Emit a free C function declaration for one interface operation.
     fn emitFreeFunctionDecl(self: *Generator, c_name: []const u8, op: *const ir.Operation) !void {
+        for (op.params) |p| {
+            if (p.mode == .in_) continue;
+            const resolved = ir.resolveAlias(p.type_ref);
+            if (resolved == .base and resolved.base == .long_double) {
+                try self.write(
+                    "/* With a generated Zig provider, each binary128 out/inout argument has its own\n" ++
+                        " * temporary. Copy-back follows parameter order, so a later argument wins\n" ++
+                        " * if two binary128 output arguments use the same storage. */\n",
+                );
+                break;
+            }
+        }
         const ret = if (op.return_type) |rt|
             try self.typeRefToC(rt)
         else

@@ -95,7 +95,7 @@ const Visitor = struct {
                             for (op.params) |param| {
                                 if (scalar_ops and param.mode == .in_) {
                                     try self.scalarOrRef(param.type_ref);
-                                } else {
+                                } else if (!(scalar_ops and isBinary128Scalar(param.type_ref))) {
                                     try self.refWithMode(param.type_ref, restricted or zig_scalar);
                                 }
                             }
@@ -110,9 +110,13 @@ const Visitor = struct {
         }
     }
 
-    fn scalarOrRef(self: *Visitor, tr: ir.TypeRef) anyerror!void {
+    fn isBinary128Scalar(tr: ir.TypeRef) bool {
         const resolved = ir.resolveAlias(tr);
-        if (resolved == .base and resolved.base == .long_double) return;
+        return resolved == .base and resolved.base == .long_double;
+    }
+
+    fn scalarOrRef(self: *Visitor, tr: ir.TypeRef) anyerror!void {
+        if (isBinary128Scalar(tr)) return;
         try self.ref(tr);
     }
 
