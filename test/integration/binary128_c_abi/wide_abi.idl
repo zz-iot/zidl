@@ -9,6 +9,7 @@ module WideAbi {
         @default(OnePlusUlp) Scalar value;
         unsigned long tail;
         @optional Count counter;
+        @optional @default(OnePlusUlp) Scalar maybe;
     };
 
     struct Wrapped {

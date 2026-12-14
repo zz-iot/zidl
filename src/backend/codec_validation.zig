@@ -66,7 +66,9 @@ const Visitor = struct {
             .struct_ => |s| {
                 if (s.base) |base| try self.named(base, restricted or zig_scalar);
                 for (s.members) |m| {
-                    if (zig_scalar and s.base == null and m.dimensions.len == 0 and !m.annotations.is_optional) {
+                    if (zig_scalar and s.base == null and m.dimensions.len == 0 and
+                        (!m.annotations.is_optional or isBinary128Scalar(m.type_ref)))
+                    {
                         try self.scalarOrRef(m.type_ref);
                     } else {
                         try self.refWithMode(m.type_ref, restricted or zig_scalar);

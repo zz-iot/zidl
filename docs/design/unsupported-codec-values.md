@@ -1,13 +1,18 @@
 # Unsupported codec values
 
 Standalone generated codecs map IDL `long double` to lossless IEEE binary128.
-Zig C ABI generation uses `ZidlCdrBinary128` for required scalar fields in
-non-inherited structs with supported C ABI field mappings. This also applies
-to scalar `in`, `out`, and `inout` arguments and scalar returns. Java middleware
-wrappers and the other Zig C ABI positions report
+Zig C ABI generation uses `ZidlCdrBinary128` for required and optional scalar
+fields in non-inherited structs with supported C ABI field mappings. This
+also applies to scalar `in`, `out`, and `inout` arguments and scalar returns.
+Java middleware wrappers and the other Zig C ABI positions report
 `UnsupportedLongDoubleCdrValue`. C map values still have separate restrictions.
 Constants and aliases do not introduce codec roots. Sequence typedefs that
 export a Zig C ABI free function are checked at generation time.
+
+An optional scalar field uses the C mirror's `_present` bit. Clearing the
+bit maps to Zig `null`, even when the declared Zig default is present.
+A null pointer passed for an entire input struct still selects that
+struct's declared defaults.
 
 Each scalar binary128 `out` or `inout` argument has its own native Zig
 temporary. The wrapper reads only `inout` inputs and copies results back

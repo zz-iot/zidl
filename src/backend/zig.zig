@@ -2489,6 +2489,11 @@ const Generator = struct {
             return;
         }
         if (m.annotations.is_optional) {
+            if (isBinary128Scalar(m.type_ref)) {
+                try self.ind();
+                try self.print("    {s}: zidl_cdr.Binary128 = .{{}},\n", .{m.name});
+                return;
+            }
             switch (resolveAlias(m.type_ref)) {
                 .base => {},
                 else => {
@@ -2560,6 +2565,14 @@ const Generator = struct {
             }
             return;
         }
+        if (m.annotations.is_optional and isBinary128Scalar(m.type_ref)) {
+            try self.ind();
+            try self.print(
+                "    out.{s} = if (c._present & (@as(u64, 1) << {d}) != 0) c.{s}.toFloat() else null;\n",
+                .{ m.name, cApiMirrorOptBitIdx(s, idx), m.name },
+            );
+            return;
+        }
         if (m.annotations.is_optional) {
             try self.ind();
             try self.print(
@@ -2628,6 +2641,14 @@ const Generator = struct {
                 return;
             }
             // An optional array of scalars: as an optional scalar, below.
+        }
+        if (m.annotations.is_optional and isBinary128Scalar(m.type_ref)) {
+            try self.ind();
+            try self.print(
+                "    if (v.{s}) |_val| {{ out.{s} = .fromFloat(_val); out._present |= (@as(u64, 1) << {d}); }}\n",
+                .{ m.name, m.name, cApiMirrorOptBitIdx(s, idx) },
+            );
+            return;
         }
         if (m.annotations.is_optional) {
             try self.ind();
@@ -13862,7 +13883,7 @@ test "zig_backend: binary128 C ABI mirrors follow the type prefix" {
 
 test "zig_backend: binary128 is refused before generating an incompatible C ABI" {
     const sources = [_][]const u8{
-        "struct S { @optional long double value; };",
+        "struct S { @optional long double values[2]; };",
         "struct Payload { long double value; }; interface Calc { void edit(inout Payload input); };",
         "struct Payload { long double value; }; interface Calc { void submit(out Payload p); };",
         "struct Payload { long double value; }; struct S { sequence<Payload> values; };",
