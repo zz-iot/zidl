@@ -47,6 +47,7 @@ fn echoPayload(_: *anyopaque, value: *const Payload) Payload {
         .tag = value.tag ^ 0xff,
         .value = value.value,
         .tail = value.tail + 1,
+        .maybe = value.maybe,
         .counter = if (value.counter) |count| count + 1 else null,
     };
 }
@@ -69,7 +70,7 @@ export fn test_wide_calc() callconv(.c) *anyopaque {
     return &box;
 }
 
-export fn test_wide_layout(out: *[7]usize) callconv(.c) void {
+export fn test_wide_layout(out: *[9]usize) callconv(.c) void {
     out.* = .{
         @sizeOf(PayloadCAbi),
         @alignOf(PayloadCAbi),
@@ -78,6 +79,8 @@ export fn test_wide_layout(out: *[7]usize) callconv(.c) void {
         @offsetOf(PayloadCAbi, "tail"),
         @sizeOf(WrappedCAbi),
         @offsetOf(WrappedCAbi, "body"),
+        @offsetOf(PayloadCAbi, "_present"),
+        @offsetOf(PayloadCAbi, "maybe"),
     };
 }
 
