@@ -4,7 +4,11 @@ import pathlib
 import struct
 
 
-def encode(members):
+IS_MUTABLE = 0x04
+IS_AUTOID_HASH = 0x10  # @autoid(HASH)
+
+
+def encode(flags, members):
     data = bytearray.fromhex("00070000")
 
     def number(fmt, value):
@@ -21,13 +25,14 @@ def encode(members):
 
     outer = header()
     data.extend(bytes([0xF1, 0x51]))  # EK_MINIMAL, TK_STRUCTURE
-    number("H", 4)  # IS_MUTABLE
+    number("H", flags)
     detail = header()
     data.append(0)  # TK_NONE base
     end(detail)
     sequence = header()
     number("I", len(members))
-    for member_id, name, kind in sorted(members):
+    # Members keep declaration order (member_index, XTypes 1.3 7.3.4.5).
+    for member_id, name, kind in members:
         member = header()
         number("I", member_id)
         number("H", 0x21)  # TRY_CONSTRUCT_DISCARD | IS_KEY
@@ -40,12 +45,12 @@ def encode(members):
 
 
 schemas = {
-    "Sequential": [(8, "a", 2), (9, "b", 4), (2, "c", 2), (3, "d", 4)],
-    "Hashed": [(0x0FA5DD70, "color", 2), (0x047790DA, "size", 4)],
+    "Sequential": (IS_MUTABLE, [(8, "a", 2), (9, "b", 4), (2, "c", 2), (3, "d", 4)]),
+    "Hashed": (IS_MUTABLE | IS_AUTOID_HASH, [(0x0FA5DD70, "color", 2), (0x047790DA, "size", 4)]),
 }
 rows = []
-for name, members in schemas.items():
-    data = encode(members)
+for name, (flags, members) in schemas.items():
+    data = encode(flags, members)
     digest = hashlib.md5(data[4:]).digest()[:14]
     rows.append(f"{name} {data.hex()} {digest.hex()}\n")
 pathlib.Path(__file__).with_name("typeobjects.txt").write_text("".join(rows))

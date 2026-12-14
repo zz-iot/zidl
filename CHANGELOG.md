@@ -18,6 +18,29 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 
 ## Unreleased
 
+- **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
+  module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
+  for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
+  two independent implementations. Zig output still emits only a struct's minimal object.
+  - Recursive types no longer overflow the stack. They are identified as strongly
+    connected components (1.3 §7.3.4.9), with the anonymous collections in a cycle as
+    members, sorted by the spec's labels. Their Zig constants wait for TypeInformation,
+    since their identifier is the component's.
+  - Types XTypes 1.3 cannot describe (`fixed<D,S>`, `native`, `any`, union labels outside
+    `int32`, ...) and every type that uses one get no TypeObject, instead of a `TK_NONE`
+    member and a hash peers cannot reproduce. The CLI warns once per struct, naming the
+    member.
+  - Minimal struct and union members are in declaration order (§7.3.4.5), not member-id
+    order; this changes the hash of types whose ids are out of declaration order.
+  - Default union arms set `IS_DEFAULT`, untyped bitfields get IDL 4.2's holder type and
+    their own positions, `@external` sets `IS_EXTERNAL`, and `@autoid(HASH)` sets
+    `IS_AUTOID_HASH`; each changes the hash of the types it affects.
+- **`case 2: @id(7) string b;` parses**, with the annotation applied to the case member
+  (IDL 4.2 §7.4.15.4.2).
+- **`@max` on a non-string member stays a range maximum** instead of being dropped, and
+  `@min` / `@max` / `@range` / `@unit` parameters that are constant expressions
+  (`@range(min=-1.5, max=2*LIMIT)`), on members and typedefs, are evaluated.
+
 - **Key members are must-understand on the wire.** Every backend now sets the EMHEADER1
   M_FLAG for `@key` members of `@mutable` types, in samples and serialized keys, as
   XTypes requires (1.3 §7.2.2.4.4.4.8: key members always have their must-understand

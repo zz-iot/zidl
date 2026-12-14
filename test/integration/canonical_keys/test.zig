@@ -124,7 +124,7 @@ test "checked native hash rejects a value exceeding its declared sequence bound"
     try testing.expectError(error.SequenceTooLong, C.Seq16.computeKeyHashChecked(&value));
 }
 
-test "normalized IDs and ID ordering match independent MinimalTypeObject bytes and hashes" {
+test "normalized IDs and declaration order match independent MinimalTypeObject bytes and hashes" {
     inline for (.{ .{ C.Sequential, "Sequential" }, .{ C.Hashed, "Hashed" } }) |entry| {
         var lines = std.mem.tokenizeScalar(u8, @embedFile("typeobjects.txt"), '\n');
         var found = false;

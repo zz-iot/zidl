@@ -1,0 +1,29 @@
+// Plain maps and recursive types, checked against a second independent XTypes
+// implementation. That implementation sorts a component's anonymous types by
+// member id rather than member name, so each struct here declares them in
+// alphabetical order, where the two orders agree.
+module TM {
+  @final struct Maps {
+    map<long, string> m;
+    map<string, long, 4> bm;
+    map<long, sequence<long> > ms;
+    map<uint16, string<8>, 300> big;
+    sequence<map<int8, double> > sm;
+    map<long, map<string, boolean> > mm;
+  };
+};
+module R {
+  @final struct Node { long v; sequence<Node> kids; };
+  struct A;
+  struct B;
+  @final struct A { sequence<B> bs; };
+  @appendable struct B { sequence<A, 3> alist; string tag; };
+  @final struct Deep { sequence<sequence<Deep> > grid; };
+  @final struct Arr { sequence<Arr> items[2]; };
+  @mutable struct MapNode { map<string, MapNode> children; };
+  struct Aliased;
+  typedef sequence<Aliased> AliasedSeq;
+  @final struct Aliased { AliasedSeq kids; };
+  @final struct Bin { sequence<Bin> left; sequence<Bin> right; };
+  @final struct UsesRec { Node n; sequence<Node> ns; B other; };
+};

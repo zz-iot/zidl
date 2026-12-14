@@ -594,14 +594,15 @@ const Builder = struct {
         switch (t.*) {
             .typedef => |*td| {
                 const type_ref = try self.resolveTypeRef(&td.declarator.type_spec, module_qpath, scope);
-                const raw = try self.extractRaw(annotations);
+                // An alias carries @min/@max/@range/@unit like a member does.
+                const raw = try self.extractRawEvaluated(annotations, scope);
                 try self.resolveResultAnnotations(raw, annotations, scope);
-                for (td.declarator.declarators) |*decl| {
+                for (td.declarator.declarators, 0..) |*decl, i| {
                     const name = declaratorName(decl);
                     const qname = try qualifyName(self.alloc, module_qpath, name);
                     const entry = try self.lookupByQname(qname);
                     const p = entry.typedef;
-                    p.type_ref = type_ref;
+                    p.type_ref = if (i == 0) type_ref else try self.cloneTypeRef(type_ref);
                     p.dimensions = try self.extractDimensions(decl, scope);
                     p.raw = raw;
                     try out.append(self.alloc, entry);
@@ -1088,11 +1089,11 @@ const Builder = struct {
                     else => return error.PlRepeatedOnNonSequence,
                 }
             }
-            for (m.declarators) |*decl| {
+            for (m.declarators, 0..) |*decl, i| {
                 try list.append(self.alloc, .{
                     .name = try self.alloc.dupe(u8, declaratorName(decl)),
                     .span = m.span,
-                    .type_ref = type_ref,
+                    .type_ref = if (i == 0) type_ref else try self.cloneTypeRef(type_ref),
                     .dimensions = try self.extractDimensions(decl, scope),
                     .annotations = member_anns,
                 });
@@ -1403,6 +1404,10 @@ const Builder = struct {
         // Anything but a constant (an enumerator, say) is not one to resolve.
         const value = const_eval.evaluate(expr, scope, self.alloc, &diagnostics) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else null;
+        return try self.constParam(value);
+    }
+
+    fn constParam(self: *Builder, value: scope_mod.ConstValue) !ir.AnnotationParamValue {
         return switch (value) {
             .enumerator => |name| .{ .scoped_name = try self.alloc.dupe(u8, name) },
             .integer => |v| .{ .integer = v },
@@ -1464,15 +1469,16 @@ const Builder = struct {
                     if (value == .long_float) result.default_value = value;
                 }
             } else if (std.ascii.eqlIgnoreCase(name, "bound") or
-                std.ascii.eqlIgnoreCase(name, "max"))
+                (std.ascii.eqlIgnoreCase(name, "max") and (type_ref == .string or type_ref == .wstring)))
             {
                 // Pre-interpreted via applyBoundAnnotations; consumed here so
                 // backends do not see @bound/@max in the raw annotation list.
+                // On any other type @max is the range maximum and stays raw.
             } else {
                 try raw.append(self.alloc, .{
                     .name = try self.alloc.dupe(u8, name),
                     .span = a.span,
-                    .params = try extractAnnotationParams(self.alloc, &a.params),
+                    .params = if (isValueAnnotation(name)) try self.evaluatedParams(&a.params, scope) else try extractAnnotationParams(self.alloc, &a.params),
                 });
             }
         }
@@ -1481,6 +1487,56 @@ const Builder = struct {
         if (result.is_key and result.is_optional) return error.OptionalKeyMember;
         result.raw = try raw.toOwnedSlice(self.alloc);
         return result;
+    }
+
+    /// A copy of `tr` with its own nested element, key and value TypeRefs, so
+    /// each declarator of `sequence<sequence<T>> a, b;` is a distinct anonymous
+    /// type position (XTypes identifies anonymous types by position).
+    fn cloneTypeRef(self: *Builder, tr: ir.TypeRef) std.mem.Allocator.Error!ir.TypeRef {
+        return switch (tr) {
+            .sequence => |sq| .{ .sequence = .{ .element = try self.cloneTypeRefPtr(sq.element), .bound = sq.bound } },
+            .map => |m| .{ .map = .{ .key = try self.cloneTypeRefPtr(m.key), .value = try self.cloneTypeRefPtr(m.value), .bound = m.bound } },
+            .base, .named, .string, .wstring, .fixed_pt => tr,
+        };
+    }
+
+    fn cloneTypeRefPtr(self: *Builder, tr: *const ir.TypeRef) std.mem.Allocator.Error!*const ir.TypeRef {
+        const p = try self.alloc.create(ir.TypeRef);
+        p.* = try self.cloneTypeRef(tr.*);
+        return p;
+    }
+
+    /// The parameters of `@min` / `@max` / `@range` / `@unit` with constant
+    /// expressions evaluated (`@range(min=-1.5, max=LIMIT)`), so TypeObjects
+    /// carry their values; anything that does not evaluate stays as written.
+    fn evaluatedParams(self: *Builder, params: *const ast.AnnotationApplParams, scope: *const Scope) ![]const ir.AnnotationParam {
+        switch (params.*) {
+            .none => return &.{},
+            .positional => |*e| {
+                const val = try self.evaluatedParam(e, scope) orelse return &.{};
+                const result = try self.alloc.alloc(ir.AnnotationParam, 1);
+                result[0] = .{ .name = null, .value = val };
+                return result;
+            },
+            .named => |named_params| {
+                var list: std.ArrayListUnmanaged(ir.AnnotationParam) = .empty;
+                for (named_params) |*np| {
+                    const val = try self.evaluatedParam(&np.value, scope) orelse continue;
+                    try list.append(self.alloc, .{ .name = try self.alloc.dupe(u8, np.name), .value = val });
+                }
+                return list.toOwnedSlice(self.alloc);
+            },
+        }
+    }
+
+    fn evaluatedParam(self: *Builder, expr: *const ast.ConstExpr, scope: *const Scope) !?ir.AnnotationParamValue {
+        if (expr.* != .literal) {
+            var diagnostics: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
+            if (const_eval.evaluate(expr, scope, self.alloc, &diagnostics)) |value| {
+                return try self.constParam(value);
+            } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+        }
+        return extractAnnotationParamValue(self.alloc, expr);
     }
 
     /// A boolean annotation's value: TRUE when it has none, as `@key`.
@@ -1558,6 +1614,21 @@ const Builder = struct {
             params[0] = .{ .name = null, .value = .{ .integer = v } };
             @constCast(r).params = params;
         }
+    }
+
+    /// `extractRaw` with the value annotations' constant expressions evaluated.
+    fn extractRawEvaluated(self: *Builder, annotations: []const ast.AnnotationAppl, scope: *const Scope) ![]const ir.RawAnnotation {
+        if (annotations.len == 0) return &.{};
+        var list: std.ArrayListUnmanaged(ir.RawAnnotation) = .empty;
+        for (annotations) |*a| {
+            const name = simpleName(a.name.parts);
+            try list.append(self.alloc, .{
+                .name = try self.alloc.dupe(u8, name),
+                .span = a.span,
+                .params = if (isValueAnnotation(name)) try self.evaluatedParams(&a.params, scope) else try extractAnnotationParams(self.alloc, &a.params),
+            });
+        }
+        return list.toOwnedSlice(self.alloc);
     }
 
     fn extractRaw(self: *Builder, annotations: []const ast.AnnotationAppl) ![]const ir.RawAnnotation {
@@ -1882,6 +1953,14 @@ fn extractAnnotationParamValue(
         .scoped_name => |sn| .{ .scoped_name = try alloc.dupe(u8, simpleName(sn.parts)) },
         else => null,
     };
+}
+
+/// Built-in annotations whose parameters are values a TypeObject records.
+fn isValueAnnotation(name: []const u8) bool {
+    inline for (.{ "min", "max", "range", "unit" }) |n| {
+        if (std.ascii.eqlIgnoreCase(name, n)) return true;
+    }
+    return false;
 }
 
 /// Convert `ast.AnnotationApplParams` into `[]const ir.AnnotationParam`.
@@ -2375,6 +2454,42 @@ test "builder: DDS corpus (no errors)" {
     defer ir_spec.deinit();
     // The DDS type system should produce at least one module.
     try testing.expect(ir_spec.items.len > 0);
+}
+
+test "builder: an annotation after the case labels applies to the case" {
+    // IDL 4.2 7.4.15.4.2: annotations prefix the element they annotate, so
+    // `case 2: @id(7) string b;` puts @id on the case member.
+    var ir_spec = try testBuild(
+        \\@mutable union U switch (long) { case 1: long a; case 2: @id(7) string b; };
+    );
+    defer ir_spec.deinit();
+    const u = ir_spec.items[0].type_decl.union_;
+    try testing.expectEqual(@as(?u32, null), u.cases[0].annotations.id);
+    try testing.expectEqual(@as(?u32, 7), u.cases[1].annotations.id);
+}
+
+test "builder: @max bounds strings but stays a range maximum elsewhere" {
+    var ir_spec = try testBuild(
+        \\struct S { @max(10) double d; @max(8) string s; };
+    );
+    defer ir_spec.deinit();
+    const s = ir_spec.items[0].type_decl.struct_;
+    try testing.expectEqual(@as(usize, 1), s.members[0].annotations.raw.len);
+    try testing.expectEqualStrings("max", s.members[0].annotations.raw[0].name);
+    try testing.expectEqual(@as(?u64, 8), s.members[1].type_ref.string);
+}
+
+test "builder: the effective @autoid mode is recorded on structs and unions" {
+    var ir_spec = try testBuild(
+        \\@autoid(HASH) module M {
+        \\  struct S { long a; };
+        \\  @autoid(SEQUENTIAL) union U switch (long) { case 1: long a; };
+        \\};
+    );
+    defer ir_spec.deinit();
+    const items = ir_spec.items[0].module.items;
+    try testing.expect(items[0].type_decl.struct_.annotations.autoid.? == .hash);
+    try testing.expect(items[1].type_decl.union_.annotations.autoid.? == .sequential);
 }
 
 test "builder: raw annotation string param preserved" {

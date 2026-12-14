@@ -28,10 +28,12 @@ Features*.
 - **XCDR1 `@mutable` data is not PL_CDR.** Peers expect a ParameterList (PL_CDR)
   encoding for XCDR1 samples of mutable types; zidl writes plain CDR1 framing with a
   CDR1 identifier. XCDR2 mutable types are correct (PL_CDR2, EMHEADERs).
-- **TypeObjects are minimal-only and struct-only as emitted constants.** zidl emits a
-  struct's minimal TypeObject and its hash (checked against reference hashes by
-  `test/integration/xcdr_known_answer/`); unions, enums and aliases are encoded only
-  as dependencies, and complete TypeObjects / TypeInformation are not generated.
+- **TypeObject metadata is computed but only partly emitted.** `src/xtypes/` builds
+  minimal and complete TypeObjects for every type kind, including recursive types, and
+  checks them against two independent implementations. Backends emit only a struct's
+  minimal object and hash, in Zig. Still to come: TypeInformation and the dependency
+  object table, constants for C/C++/Java/Python/Rust, and handing them to zzdds
+  (`docs/xtypes_typeobject.md`).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
   exports a separate minimal-object table for its supported final/bounded subset;
   broader coverage, complete metadata and reusable DDS integration remain open.
@@ -56,12 +58,13 @@ Features*.
   (C). Dead code for zzdds (which always uses `--cpp-generate-impl` / `--cpp-impl-override`);
   a live limitation for any other `--generate-interfaces` consumer. `features.md`,
   `implementation_status.md`.
-- **`@verbatim` and other IDL4 annotations are parsed into the IR but no backend acts on
-  them.** `@verbatim` should inject its text at `BEGIN_FILE` / `BEFORE_`/`BEGIN_`/`END_`/
-  `AFTER_DECLARATION` / `END_FILE` when `language` matches. Also inert:
-  `@range` / `@min` / `@max` / `@unit` / `@external` / `@position` / `@value` / `@default` /
-  `@default_literal` / `@autoid` / `@service` / `@oneway` / `@ami`; `@hashid` and
-  `@autoid(HASH)` are not auto-applied to member IDs. `idl4_annotations.md`.
+- **`@verbatim` and other IDL4 annotations are parsed into the IR but no backend's code
+  acts on them.** `@verbatim` should inject its text at `BEGIN_FILE` / `BEFORE_`/`BEGIN_`/
+  `END_`/`AFTER_DECLARATION` / `END_FILE` when `language` matches. `@verbatim`, `@range`,
+  `@min`, `@max` and `@unit` reach complete TypeObjects only, and `@external` only the
+  TypeObject member flags. Inert:
+  `@position` / `@value` / `@default_literal` / `@service` / `@oneway` / `@ami`.
+  `idl4_annotations.md`.
 - **`fixed<D,S>` is mapped to `f64`** (approximate/lossy) in the Zig, Java, and C++
   backends. This limits lossless high-precision wire roundtrips and canonical key
   hashing from decoded values; an exact decimal value mapping remains open.
@@ -77,8 +80,18 @@ Features*.
   Scoped-name imports (`import ::Foo;`) are rejected with a diagnostic to use a
   quoted file import. Cross-module *entity*-interface flattening remains backend-specific
   (see `decisions.md`).
-- **XTypes union labels** — TypeObject metadata stores signed 32-bit labels. A union
-  label outside that range cannot be encoded in this metadata.
+- **Types XTypes 1.3 cannot describe get no TypeObject** — union labels outside `int32`,
+  `fixed<D,S>`, `native`, `any` / `Object` / `ValueBase`, exceptions, interfaces; the CLI
+  warns per struct and peers fall back to matching by type name. XTypes 1.4 adds a
+  fixed-point type (`TI_FIXED_POINT`, no TypeObject) and an XCDR2 encoding for it as a
+  binary unscaled integer (XCDR1 stays packed BCD). zidl writes packed BCD under XCDR2 too,
+  which 1.4 makes non-conforming; both move with the 1.4.1 target.
+- **Recursive-type interop** — zidl follows the spec's component structure
+  (`xtypes_typeobject.md`). One implementation sorts a component's anonymous types by
+  member id rather than member name and names anonymous arrays, so it disagrees on structs
+  with two or more anonymous recursive members out of alphabetical order. Another omits
+  anonymous collections and the sequence DHEADER, so each side rejects the other's
+  recursive types wherever received TypeObjects are validated.
 
 - **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
   `f128` and portable IEEE 754 bit representations in the other standalone
@@ -164,6 +177,10 @@ series and require a separate consumer-driven investigation. See
 
 ### Zig backend
 
+- **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;
+  bitfield<4>; bitfield<4> c; }` becomes an 8-bit packed struct with `c` at bit 4 (the
+  reserved bits are only a comment), while its codec bit-casts to `u12`, which does not
+  compile once the type is used. The TypeObject places `c` at bit 8.
 - **Bounded Zig storage policy for large wire ceilings:** validated admission is
   available through `deserializeValidated` (required mutable members, duplicate
   rejection and exact message extent). Bounded sequences still use inline
@@ -262,14 +279,11 @@ OMG C PSM companion struct for unions; fixed-width `uint16_t *` for `wstring`;
 
 ### TypeObject encoder (Zig backend only)
 
-Currently emits a `TK_NONE` placeholder for `typedef`/alias, `map<K,V>` key/value,
-`fixed_pt`, non-struct decls (native / exception / interface), `any`/`object`/`value_base`
-base types, and non-scalar `bitmask` holders. `pub const type_object` is emitted only inside
-`struct` decls (enum/union/bitmask/bitset are encodable but the backend doesn't wire the
-constant in); collections get an inline TypeIdentifier only, no standalone TypeObject.
-`src/backend/zig_typeobject_proto.zig` is a spike (one hardcoded `@final struct Point`) — the
-real `zidl-xtypes` generated-code architecture is not committed. No TypeObject generation in
-the non-Zig backends ("Zig-specific for now").
+`pub const type_object` / `equivalence_hash` are emitted only inside `struct` decls, minimal
+only; `src/xtypes/` computes the rest (complete objects, other kinds, components). The opt-in
+typesupport library still uses the minimal encoder through `zig_typeobject.zig`.
+`src/backend/zig_typeobject_proto.zig` is a spike (one hardcoded `@final struct Point`).
+No TypeObject constants in the non-Zig backends yet.
 
 ### Embedded / MicroZig / XRCE
 

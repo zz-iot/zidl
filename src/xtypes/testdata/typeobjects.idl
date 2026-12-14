@@ -1,0 +1,37 @@
+// Known-answer fixture for minimal and complete TypeObjects.
+module TO {
+  @final enum Color { RED, GREEN, BLUE };
+  @final @bit_bound(8) bitmask Flags { F0, F1, F2 };
+  typedef long Triple[3];
+  typedef sequence<long> LongSeq;
+  typedef Triple TripleAlias;
+  typedef string<8> Name8;
+
+  @final struct Base { long b; };
+  @final struct Derived : Base { long k; @optional string o; };
+  @appendable struct Keyed {
+    @key long id;
+    @key string<16> name;
+    @must_understand long mu;
+    @optional double opt;
+  };
+  @mutable struct Mut { @id(5) long a; @external long e; long b; };
+  @mutable @autoid(HASH) struct MutHash { long a; @hashid long b; @hashid("other") long c; };
+  @appendable struct Ann {
+    @unit("m") @min(0) @max(10) double d;
+    @range(min=1, max=5) long r;
+  };
+
+  @final union U switch (Color) { case RED: long r; case GREEN: case BLUE: string s; };
+  @appendable union U2 switch (short) { case 1: long a; case 2: Triple t; default: octet d; };
+  @mutable union U3 switch (long) { case 1: long a; case 2: @id(7) string b; };
+
+  @final struct UsesAll {
+    Color c; Flags f; Triple t; TripleAlias ta; LongSeq ls; Name8 n;
+    U un; U2 un2; U3 un3; sequence<U> su;
+    Base arr[2][3];
+    sequence<sequence<Derived, 3> > ss;
+    wchar w; wstring<5> ws; int8 i8; uint8 u8;
+    string<300> big; long bigarr[300]; sequence<long, 300> bigseq;
+  };
+};

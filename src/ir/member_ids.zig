@@ -72,6 +72,7 @@ pub const Resolver = struct {
         const previous = try self.inherited(s.base, &used);
         var next: u64 = if (previous) |id| @as(u64, id) + 1 else 0;
         const autoid = try self.mode(s.qualified_name, s.annotations.autoid);
+        s.annotations.autoid = autoid; // record the effective mode
         // The builder owns these arena-backed member arrays.
         for (@constCast(s.members)) |*m| {
             const id = try assign(&m.annotations, m.name, autoid, next);
@@ -87,6 +88,7 @@ pub const Resolver = struct {
         try self.insert(&used, 0); // Mutable union discriminator identity.
         var next: u64 = 1;
         const autoid = try self.mode(u.qualified_name, u.annotations.autoid);
+        u.annotations.autoid = autoid; // record the effective mode
         for (@constCast(u.cases)) |*cas| {
             const id = try assign(&cas.annotations, cas.name, autoid, next);
             try self.insert(&used, id);
