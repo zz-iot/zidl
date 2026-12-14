@@ -21,6 +21,7 @@ const Provider = struct {
 
 const vtable: Calc.Vtable = .{
     .echo = echo,
+    .update = update,
     .echo_payload = echoPayload,
     .echo_wrapped = echoWrapped,
     .deinit = deinit,
@@ -32,6 +33,13 @@ var box: bindings.EntityBox = .{ .ptr = &receiver, .vtable = &vtable };
 
 fn echo(_: *anyopaque, value: f128) f128 {
     return value;
+}
+
+fn update(_: *anyopaque, value: *f128, previous: *f128) u32 {
+    previous.* = value.*;
+    const bits: u128 = @bitCast(value.*);
+    value.* = @bitCast(bits ^ (@as(u128, 1) << 127));
+    return 0x10203040;
 }
 
 fn echoPayload(_: *anyopaque, value: *const Payload) Payload {

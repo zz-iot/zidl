@@ -18,6 +18,7 @@ module WideAbi {
 
     interface Calc {
         Scalar echo(in Scalar value);
+        unsigned long update(inout Scalar value, out long double previous);
         Payload echo_payload(in Payload value);
         Wrapped echo_wrapped(in Wrapped value);
     };

@@ -42,6 +42,17 @@ int main(void) {
     for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
         const WIDE(Scalar) scalar = WIDE(Calc_echo)(calc, values[i]);
         assert(memcmp(&scalar, &values[i], sizeof scalar) == 0);
+        WIDE(Scalar) edited = values[i];
+        WIDE(Scalar) previous;
+        assert(WIDE(Calc_update)(calc, &edited, &previous) == 0x10203040);
+        assert(memcmp(&previous, &values[i], sizeof previous) == 0);
+        WIDE(Scalar) expected = values[i];
+        expected.bytes[0] ^= 0x80;
+        assert(memcmp(&edited, &expected, sizeof edited) == 0);
+        /* The later parameter (previous) wins when both outputs share storage. */
+        edited = values[i];
+        assert(WIDE(Calc_update)(calc, &edited, &edited) == 0x10203040);
+        assert(memcmp(&edited, &values[i], sizeof edited) == 0);
         WIDE(Payload) payload = {.tag = 0x12, .value = values[i], .tail = 0x10203040};
         WIDE(Payload_set_counter)(&payload, 41);
         const WIDE(Payload) result = WIDE(Calc_echo_payload)(calc, &payload);

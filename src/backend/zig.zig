@@ -3344,6 +3344,19 @@ const Generator = struct {
             try self.print("    var _native_{s}: {s} = .{{}};\n", .{ p.name, native_ty });
         }
 
+        // Copy in only for inout. The out pointer can refer to uninitialized C storage.
+        var has_binary128_copy_back = false;
+        for (op.params) |p| {
+            if (p.mode == .in_ or !isBinary128Scalar(p.type_ref)) continue;
+            has_binary128_copy_back = true;
+            try self.ind();
+            if (p.mode == .inout) {
+                try self.print("    var _wide_{s}: f128 = {s}.toFloat();\n", .{ p.name, p.name });
+            } else {
+                try self.print("    var _wide_{s}: f128 = 0;\n", .{p.name});
+            }
+        }
+
         // Struct params needing a C-ABI mirror (see that section's doc
         // comment): the exported signature above already took the mirror
         // type, not the internal one the vtable slot expects — build a real,
@@ -3421,7 +3434,7 @@ const Generator = struct {
         // here: the boxing loop below still needs to run afterward, and a
         // `return` already exits the function. Capture it instead and
         // return it for real once boxing is done.
-        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param) and !ret_is_entity and !ret_is_binary128 and ret_mirror_name == null and !is_void_ret;
+        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param or has_binary128_copy_back) and !ret_is_entity and !ret_is_binary128 and ret_mirror_name == null and !is_void_ret;
 
         try self.ind();
         if (ret_is_entity or ret_is_binary128 or ret_mirror_name != null) {
@@ -3445,7 +3458,11 @@ const Generator = struct {
             if (typeRefIsEntitySequence(p.type_ref)) {
                 try self.print("&_native_{s}", .{p.name});
             } else if (isBinary128Scalar(p.type_ref)) {
-                try self.print("{s}.toFloat()", .{p.name});
+                if (p.mode == .in_) {
+                    try self.print("{s}.toFloat()", .{p.name});
+                } else {
+                    try self.print("&_wide_{s}", .{p.name});
+                }
             } else if (typeRefIsEntityInterface(p.type_ref)) {
                 const pzig = try self.typeRefToZig(p.type_ref);
                 defer self.alloc.free(pzig);
@@ -3481,6 +3498,11 @@ const Generator = struct {
         // excludes them from needing `defer_plain_return` for this reason).
         for (op.params) |p| {
             if (p.mode == .in_) continue;
+            if (isBinary128Scalar(p.type_ref)) {
+                try self.ind();
+                try self.print("    {s}.* = .fromFloat(_wide_{s});\n", .{ p.name, p.name });
+                continue;
+            }
             const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
             defer self.alloc.free(mirror_name);
             try self.ind();
@@ -3746,8 +3768,10 @@ const Generator = struct {
 
     fn cApiExportTypeRef(self: *Generator, tr: ir.TypeRef, mode: ir.ParamMode) ![]u8 {
         if (isBinary128Scalar(tr)) {
-            if (mode != .in_) return error.UnsupportedLongDoubleCdrValue;
-            return self.alloc.dupe(u8, "zidl_cdr.Binary128");
+            return self.alloc.dupe(u8, switch (mode) {
+                .in_ => "zidl_cdr.Binary128",
+                .out, .inout => "*zidl_cdr.Binary128",
+            });
         }
         if (typeRefIsEntityInterface(tr)) return self.alloc.dupe(u8, "*anyopaque");
         if (typeRefIsEntitySequence(tr)) return self.alloc.dupe(u8, "*anyopaque");
@@ -3943,7 +3967,7 @@ const Generator = struct {
                             .out, .inout => std.fmt.allocPrint(self.alloc, "?*{s}", .{zig}),
                         };
                     }
-                    if (isCApiPrimitive(tr)) {
+                    if (isCApiPrimitive(tr) and (!isBinary128Scalar(tr) or mode == .in_)) {
                         break :blk self.typeRefToZig(tr); // by value, like the underlying scalar
                     }
                     const zig = try self.typeRefToZig(tr);
@@ -13808,7 +13832,7 @@ test "zig_backend: binary128 C ABI mirrors follow the type prefix" {
 test "zig_backend: binary128 is refused before generating an incompatible C ABI" {
     const sources = [_][]const u8{
         "struct S { @optional long double value; };",
-        "typedef long double Quad; interface Calc { void edit(inout Quad x); };",
+        "struct Payload { long double value; }; interface Calc { void edit(inout Payload input); };",
         "struct Payload { long double value; }; interface Calc { void submit(out Payload p); };",
         "struct Payload { long double value; }; struct S { sequence<Payload> values; };",
         "typedef sequence<long double> Values;",
@@ -13818,7 +13842,7 @@ test "zig_backend: binary128 is refused before generating an incompatible C ABI"
         "struct Payload { long double value; }; @callback interface Notice { void value(in Payload p); };",
         "interface Calc { attribute long double factor; };",
         "interface Calc { struct Payload { long double value; }; Payload echo(in Payload input); };",
-        "interface Base { void submit(out long double x); }; interface Derived : Base {};",
+        "interface Base { attribute long double x; }; interface Derived : Base {};",
     };
     for (sources) |source| {
         try testing.expectError(error.UnsupportedLongDoubleCdrValue, testGenOpts(source, "wide", .{
