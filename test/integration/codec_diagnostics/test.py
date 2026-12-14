@@ -14,7 +14,9 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
  for idl in [
   'module M { typedef long double Wide; struct S { @optional Wide value; }; };',
-  'module M { typedef long double Wide; interface Calc { Wide scale(in Wide x); }; };',
+  'module M { typedef long double Wide; interface Calc { void update(inout Wide x); }; };',
+  'module M { typedef sequence<long double> WideValues; };',
+  'module M { @callback interface Notice { void update(in long double x); }; };',
  ]:
   source.write_text(idl)
   for flag in ['--no-typesupport','--split-files']:
@@ -33,4 +35,4 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     result=subprocess.run(args,capture_output=True,text=True)
     assert result.returncode and 'UnsupportedZigMapKey' in result.stderr,(args,result.stderr)
     assert not list(out.iterdir())
-print('20 CLI diagnostics/declaration cases passed, including split output with no partial files')
+print('24 CLI diagnostics/declaration cases passed, including split output with no partial files')

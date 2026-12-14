@@ -10,6 +10,7 @@ pub const Options = struct {
     reject_dynamic: bool = true,
     reject_long_double: bool = true,
     check_interface_types: bool = false,
+    zig_c_abi_scalar_binary128: bool = false,
     zig_map_keys: bool = false,
 };
 
@@ -22,7 +23,7 @@ pub fn validateWithOptions(alloc: std.mem.Allocator, spec: *const ir.Spec, opts:
 const Visitor = struct {
     alloc: std.mem.Allocator,
     opts: Options,
-    seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
+    seen: std.AutoHashMapUnmanaged(struct { address: usize, restricted: bool }, void) = .empty,
 
     fn items(self: *Visitor, list: []const ir.ModuleItem) anyerror!void {
         for (list) |item| switch (item) {
@@ -31,8 +32,13 @@ const Visitor = struct {
                 // Native and interface declarations are valid opaque binding
                 // declarations. They are rejected only as encoded value fields.
                 .native => {},
-                .interface => if (self.opts.check_interface_types) try self.named(td),
+                .interface => if (self.opts.check_interface_types) try self.named(td, false),
                 .typedef => |td_alias| {
+                    // The Zig C ABI emits a free function for a sequence
+                    // typedef even when no other declaration uses it.
+                    if (self.opts.zig_c_abi_scalar_binary128 and td_alias.type_ref == .sequence) {
+                        try self.named(td, true);
+                    }
                     // A standalone alias is a binding declaration, not a codec
                     // root. Reaching it from an encoded field still validates
                     // its complete value family below. Container mapping checks
@@ -43,39 +49,56 @@ const Visitor = struct {
                         try declarations.ref(td_alias.type_ref);
                     }
                 },
-                else => try self.named(td),
+                else => try self.named(td, false),
             },
             else => {},
         };
     }
 
-    fn named(self: *Visitor, td: ir.TypeDecl) anyerror!void {
+    fn named(self: *Visitor, td: ir.TypeDecl, restricted: bool) anyerror!void {
         const address = switch (td) {
             inline else => |p| @intFromPtr(p),
         };
-        const entry = try self.seen.getOrPut(self.alloc, address);
+        const entry = try self.seen.getOrPut(self.alloc, .{ .address = address, .restricted = restricted });
         if (entry.found_existing) return;
+        const zig_scalar = self.opts.zig_c_abi_scalar_binary128 and !restricted;
         switch (td) {
             .struct_ => |s| {
-                if (s.base) |base| try self.named(base);
-                for (s.members) |m| try self.ref(m.type_ref);
+                if (s.base) |base| try self.named(base, restricted or zig_scalar);
+                for (s.members) |m| {
+                    if (zig_scalar and s.base == null and m.dimensions.len == 0 and !m.annotations.is_optional) {
+                        try self.scalarOrRef(m.type_ref);
+                    } else {
+                        try self.refWithMode(m.type_ref, restricted or zig_scalar);
+                    }
+                }
             },
             .union_ => |u| {
-                try self.ref(u.discriminant);
-                for (u.cases) |c| try self.ref(c.type_ref);
+                try self.refWithMode(u.discriminant, restricted or zig_scalar);
+                for (u.cases) |c| try self.refWithMode(c.type_ref, restricted or zig_scalar);
             },
-            .exception => |e| for (e.members) |m| try self.ref(m.type_ref),
-            .typedef => |t| try self.ref(t.type_ref),
+            .exception => |e| for (e.members) |m| try self.refWithMode(m.type_ref, restricted or zig_scalar),
+            .typedef => |t| try self.refWithMode(t.type_ref, restricted or (zig_scalar and t.dimensions.len != 0)),
             .interface => |iface| {
                 if (self.opts.reject_dynamic) return error.UnsupportedOpaqueCdrValue;
                 if (self.opts.check_interface_types) {
-                    for (iface.bases) |base| try self.named(base);
-                    for (iface.type_decls) |nested| try self.named(nested);
-                    for (iface.attributes) |attr| try self.ref(attr.type_ref);
+                    const scalar_ops = zig_scalar and !ir.isCallbackInterface(iface);
+                    const restrict_ops = restricted or (zig_scalar and !scalar_ops);
+                    for (iface.bases) |base| try self.named(base, restrict_ops);
+                    for (iface.type_decls) |nested| try self.named(nested, restricted or zig_scalar);
+                    for (iface.attributes) |attr| try self.refWithMode(attr.type_ref, restricted or zig_scalar);
                     for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
                         for (ops) |op| {
-                            if (op.return_type) |ret| try self.ref(ret);
-                            for (op.params) |param| try self.ref(param.type_ref);
+                            if (op.return_type) |ret| {
+                                if (scalar_ops) try self.scalarOrRef(ret) else try self.refWithMode(ret, restrict_ops);
+                            }
+                            for (op.params) |param| {
+                                if (scalar_ops and param.mode == .in_) {
+                                    try self.scalarOrRef(param.type_ref);
+                                } else {
+                                    try self.refWithMode(param.type_ref, restricted or zig_scalar);
+                                }
+                            }
                         }
                     }
                 }
@@ -87,7 +110,18 @@ const Visitor = struct {
         }
     }
 
+    fn scalarOrRef(self: *Visitor, tr: ir.TypeRef) anyerror!void {
+        const resolved = ir.resolveAlias(tr);
+        if (resolved == .base and resolved.base == .long_double) return;
+        try self.ref(tr);
+    }
+
     fn ref(self: *Visitor, tr: ir.TypeRef) anyerror!void {
+        try self.refWithMode(tr, false);
+    }
+
+    fn refWithMode(self: *Visitor, tr: ir.TypeRef, restricted: bool) anyerror!void {
+        const restrict_containers = restricted or self.opts.zig_c_abi_scalar_binary128;
         switch (tr) {
             .base => |b| switch (b) {
                 .any, .object, .value_base => if (self.opts.reject_dynamic) {
@@ -98,8 +132,8 @@ const Visitor = struct {
                 },
                 else => {},
             },
-            .named => |td| try self.named(td),
-            .sequence => |s| try self.ref(s.element.*),
+            .named => |td| try self.named(td, restricted),
+            .sequence => |s| try self.refWithMode(s.element.*, restrict_containers),
             .map => |m| {
                 if (self.opts.zig_map_keys) switch (@import("cdr_skip.zig").resolveAlias(m.key.*)) {
                     .string => |bound| if (bound != null) {
@@ -115,8 +149,8 @@ const Visitor = struct {
                     },
                     else => return error.UnsupportedZigMapKey,
                 };
-                try self.ref(m.key.*);
-                try self.ref(m.value.*);
+                try self.refWithMode(m.key.*, restrict_containers);
+                try self.refWithMode(m.value.*, restrict_containers);
             },
             else => {},
         }

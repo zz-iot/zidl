@@ -1,10 +1,13 @@
 # Unsupported codec values
 
 Standalone generated codecs map IDL `long double` to lossless IEEE binary128.
-Java middleware wrappers and Zig C ABI generation report
-`UnsupportedLongDoubleCdrValue` pending binary128 conversion at those boundaries. C map values still have
-separate restrictions. Constants and standalone aliases do not introduce codec roots.
-Aliases reached from encoded fields receive value-family validation.
+Zig C ABI generation uses `ZidlCdrBinary128` for required scalar fields in
+non-inherited structs with supported C ABI field mappings. This also applies
+to scalar `in` arguments and scalar returns. Java middleware wrappers and
+the other Zig C ABI positions report
+`UnsupportedLongDoubleCdrValue`. C map values still have separate restrictions.
+Constants and aliases do not introduce codec roots. Sequence typedefs that
+export a Zig C ABI free function are checked at generation time.
 
 `UnsupportedZigMapKey` rejects key representations the current Zig mapping
 cannot hash with correct content semantics: bounded narrow strings, wide

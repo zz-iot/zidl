@@ -1,0 +1,24 @@
+module WideAbi {
+    typedef long double Quad;
+    typedef Quad Scalar;
+    typedef unsigned long Count;
+    const Scalar OnePlusUlp = 1.0000000000000000000000000000000001925929944387236;
+
+    struct Payload {
+        octet tag;
+        @default(OnePlusUlp) Scalar value;
+        unsigned long tail;
+        @optional Count counter;
+    };
+
+    struct Wrapped {
+        octet tag;
+        Payload body;
+    };
+
+    interface Calc {
+        Scalar echo(in Scalar value);
+        Payload echo_payload(in Payload value);
+        Wrapped echo_wrapped(in Wrapped value);
+    };
+};
