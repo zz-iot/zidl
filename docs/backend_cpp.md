@@ -234,6 +234,17 @@ Read and view loans hold the native handle that issued the loan. They can be
 returned after their typed adapter has been destroyed because the native
 loan pins the reader until return. A view remains valid until its loan ends.
 
+## TypeObject constants
+
+With the type support, each struct XTypes 1.3 can describe has `static constexpr
+std::uint8_t type_information[N]` and `type_objects[N]` (see
+[`xtypes_typeobject.md`](xtypes_typeobject.md)). Before C++17 their out-of-class
+definitions are in `_cdr.cpp`. A derived struct that cannot be described, of a base that
+has them, deletes both names, so code using them fails to compile rather than get its base's
+bytes. `--c-export-macro` does not cover the arrays: in a DLL built before C++17 (MSVC's
+default) their definitions are not exported, so use them inside the DLL or build with
+`/std:c++17`.
+
 ## Key Serialization
 
 For structs with `@key` members:

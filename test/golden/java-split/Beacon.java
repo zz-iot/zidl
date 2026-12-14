@@ -31,6 +31,22 @@ public class Beacon implements java.io.Serializable {
 
     public static final boolean HAS_KEY = true;
 
+    /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+    public static byte[] typeInformation() {
+        return java.util.Base64.getDecoder().decode(String.join("",
+            "YAAAAAEQAEAoAAAAJAAAABQAAADxfuZqK5Zu/phCwfwmitMAOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
+            + "AAAAJAAAABQAAADyG5q5QcE6uUJd57TkgoIAVgAAAAAAAAAEAAAAAAAAAA=="));
+    }
+
+    /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+    public static byte[] typeObjects() {
+        return java.util.Base64.getDecoder().decode(String.join("",
+            "sgAAAAIAAADxfuZqK5Zu/phCwfwmitMANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAh"
+            + "AAe4C7d0AAwAAAABAAAAAQBwADIcPPTyG5q5QcE6uUJd57TkgoIAUgAAAPJRAgAPAAAAAAAAAAcA"
+            + "AABCZWFjb24AADYAAAACAAAAEQAAAAAAAAAhAAcAAwAAAGlkAAAAAAAAFgAAAAEAAAABAHAACAAA"
+            + "AHBheWxvYWQAAAA="));
+    }
+
     public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
         _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
         int _dhPos = 0;

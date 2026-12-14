@@ -42,10 +42,10 @@ All four backends generate the same core set of outputs for every IDL input:
 | `deinit(alloc)` on types with sequence fields (Zig) | Implemented |
 | `clone(alloc)` deep copy on types with sequence fields (Zig) | Implemented |
 
-**TypeObject/TypeIdentifier** (Zig only): the encoder supports `struct`, `enum`,
-`union`, `bitmask`, and `bitset`. A generated `pub const type_object` constant is
-currently emitted only inside `struct` declarations; `typedef`/alias remains deferred
-(emits TK_NONE placeholder). See the [TypeObject table](#typeobject--typeidentifier-zig-only) below.
+**TypeObjects and TypeInformation** (all backends): each struct XTypes 1.3 can describe
+gets its TypeInformation and TypeObject table as constants (outside Zig, with the type
+support). See
+[TypeObjects](#typeobjects-and-typeinformation) below.
 
 ---
 
@@ -97,7 +97,7 @@ currently emitted only inside `struct` declarations; `typedef`/alias remains def
 |---|---|
 | `wstring` constants | Emits comment — `[]const u16` literals not supported in Zig |
 | PL_CDR (RTPS ParameterList) | Only via `--zig-pl-cdr` flag; distinct from the default XCDR2 EMHEADER path |
-| TypeObject constants | Emitted for structs only (minimal; unions, enums, bitmasks, bitsets and aliases are encoded as dependencies); complete TypeObjects not generated |
+| TypeObject constants | Emitted for structs only; other types are in `type_objects` as dependencies |
 | Union discriminant `wstring` / `fixed_pt` type | Emits TODO comment |
 
 ---
@@ -267,24 +267,13 @@ MD5 dependency per language: `std.crypto.hash.Md5` (Zig), the native-backed
 
 ---
 
-## TypeObject / TypeIdentifier (Zig only)
+## TypeObjects and TypeInformation
 
-The `zig_typeobject.zig` encoder produces MinimalTypeObject XCDR2 LE streams for
-all five IDL types; streams are verified against Cyclone DDS 11.0.1. However, the
-Zig backend (`zig.zig`) only emits a `pub const type_object` field inside generated
-`struct` declarations — `enum`, `union`, `bitmask`, and `bitset` are encoded by the
-encoder but do not yet receive a generated constant in their output types.
-
-| Type | MinimalTypeObject encoder | `pub const type_object` emitted | EquivalenceHash |
-|---|---|---|---|
-| `struct` | Implemented | Yes | Verified against Cyclone DDS |
-| `enum` | Implemented | No | — |
-| `bitmask` | Implemented | No | — |
-| `union` | Implemented | No | — |
-| `bitset` | Implemented | No | — |
-| `typedef` / alias | Deferred (TK_NONE placeholder) | No | — |
-
-**EquivalenceHash** (`[14]u8`): on-wire DDS-XTypes type identifier used by Cyclone, FastDDS,
-and other DDS implementations.  
-**TypeIdentifier** (`[32]u8`): SHA-256 of type object bytes; zidl-internal convention for
-out-of-band tooling (not transmitted over RTPS).
+`src/xtypes/root.zig` computes minimal and complete XTypes 1.3 TypeObjects for structs,
+unions, enums, bitmasks, bitsets and aliases, recursive types included. A type XTypes 1.3
+cannot describe gets none, and the CLI warns. Each other struct gets, as constants in every
+backend (with the type support, outside Zig), its TypeInformation (the PID_TYPE_INFORMATION
+value) and the TypeObjects of it and its dependencies. Zig structs also carry their minimal `type_object`, `equivalence_hash` (the
+on-wire EquivalenceHash) and `type_identifier` (a SHA-256 fingerprint for out-of-band
+tooling, not transmitted). Names per backend and the encoding are in
+[`xtypes_typeobject.md`](xtypes_typeobject.md).

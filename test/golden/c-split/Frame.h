@@ -24,6 +24,12 @@ int Frame_skip(ZidlCdrReader *_r);
 /* Checked ordinary decode and hash; output is untouched on failure. */
 int Frame_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);
 
+/* XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the
+ * TypeIdentifierTypeObjectPairSeq of the type and its dependencies,
+ * XCDR2 little-endian without encapsulation. */
+extern const uint8_t Frame_type_information[100];
+extern const uint8_t Frame_type_objects[184];
+
 /* Initialize uninitialized storage using IDL defaults and zero values. Not a reset operation: release any owned fields before reinitializing an existing object. */
 void Frame_default(Frame *_v);
 

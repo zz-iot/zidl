@@ -15,7 +15,7 @@
 //!   --generate-zzdds-wrappers      Emit typed zzdds topic wrappers (Zig, C, C++)
 //!   --generate-views               Emit zero-copy view and builder types for structs (C, C++, Zig)
 //!   --generate-interfaces          Emit binding layer for IDL interface declarations (all backends)
-//!   --no-typeobject-support        Suppress TypeObject/TypeIdentifier (all backends, currently Zig only)
+//!   --no-typeobject-support        Suppress XTypes TypeObjects and TypeInformation
 //!   --no-typesupport               Suppress CDR serialize/deserialize (all backends)
 //!   --profile <full|xrce>          Target profile: full (default) or xrce (all backends)
 //!                                    xrce: XCDR1 only, @final types, bounded sequences/strings
@@ -23,7 +23,7 @@
 //!   --split-files                  One file per type (C/C++/Java) or per module (Zig) (all backends)
 //!   --type-prefix <pfx>            Prefix for all generated type names (all backends)
 //!
-//!   --c-export-macro <macro>       DLL export macro for function declarations (C, C++ backends)
+//!   --c-export-macro <macro>       DLL export macro for function declarations (C, C++ backends) and C's TypeObject arrays
 //!   --c-extern-c                   Wrap header in extern "C" {} (C backend)
 //!   --c-header-guard-prefix <pfx>  Prefix for include guard macros (C, C++ backends)
 //!   --c-no-free                    Suppress {Type}_free() -- prototype and body (C backend)
@@ -777,8 +777,8 @@ fn processFile(
         try zidl.backend.validateXrce(&ir_spec, stderr);
     }
 
-    // Types the generated TypeObject constants leave out (Zig emits them).
-    if (std.mem.eql(u8, opts.backend, "zig") and !opts.no_typeobject_support and opts.profile != .xrce) {
+    // Types the generated TypeObject constants leave out.
+    if (emitsTypeObjects(opts)) {
         try zidl.xtypes.warnUndescribable(alloc, ir_spec.items, stderr);
         try stderr.flush();
     }
@@ -843,6 +843,21 @@ fn processFile(
         .c_no_free = opts.c_no_free,
     };
     try be.generate(&ir_spec, gen_opts);
+}
+
+/// Whether the backend emits TypeObject constants: never under the XRCE
+/// profile, and outside Zig only with the type support.
+fn emitsTypeObjects(opts: *const Opts) bool {
+    if (opts.no_typeobject_support or opts.profile == .xrce) return false;
+    return !opts.no_typesupport or std.mem.eql(u8, opts.backend, "zig");
+}
+
+test "TypeObject constants come with the type support outside Zig" {
+    try std.testing.expect(emitsTypeObjects(&.{ .backend = "cpp" }));
+    try std.testing.expect(emitsTypeObjects(&.{ .backend = "zig", .no_typesupport = true }));
+    try std.testing.expect(!emitsTypeObjects(&.{ .backend = "cpp", .no_typesupport = true }));
+    try std.testing.expect(!emitsTypeObjects(&.{ .backend = "zig", .no_typeobject_support = true }));
+    try std.testing.expect(!emitsTypeObjects(&.{ .backend = "zig", .profile = .xrce }));
 }
 
 /// The argument after option `args[i.*]`, advancing `i.*` past it. Exits
@@ -967,7 +982,7 @@ fn printUsage(w: *Io.Writer) !void {
         \\  --generate-views               Emit zero-copy view and builder types for structs (C, C++, Zig)
         \\  --generate-interfaces          Emit binding layer for IDL interface declarations (all backends)
         \\  --experimental-typesupport-library Emit experimental Zig wire library descriptors
-        \\  --no-typeobject-support        Suppress TypeObject/TypeIdentifier (all backends, currently Zig only)
+        \\  --no-typeobject-support        Suppress XTypes TypeObjects and TypeInformation
         \\  --no-typesupport               Suppress CDR serialize/deserialize (all backends)
         \\  --profile <full|xrce>          Target profile: full (default) or xrce (all backends)
         \\                                   xrce: XCDR1 only, @final types, bounded sequences/strings
@@ -975,7 +990,7 @@ fn printUsage(w: *Io.Writer) !void {
         \\  --split-files                  One file per type (C/C++/Java) or per module (Zig) (all backends)
         \\  --type-prefix <pfx>            Prefix for all generated type names (all backends)
         \\
-        \\  --c-export-macro <macro>       DLL export macro for function declarations (C, C++ backends)
+        \\  --c-export-macro <macro>       DLL export macro for function declarations (C, C++ backends) and C's TypeObject arrays
         \\  --c-extern-c                   Wrap header in extern "C" {{}} (C backend)
         \\  --c-header-guard-prefix <pfx>  Prefix for include guard macros (C, C++ backends)
         \\  --c-no-free                    Suppress {{Type}}_free() -- prototype and body (C backend).

@@ -108,6 +108,15 @@ pub const Registry = struct {
         return self.entries[@backingInt(eq)].get(declKey(td)).?;
     }
 
+    /// `metadata`, or null for a type XTypes 1.3 cannot describe (the CLI
+    /// warns about those, `warnUndescribable`).
+    pub fn metadataIfDescribable(self: *Registry, td: ir.TypeDecl) Allocator.Error!?Metadata {
+        return self.metadata(td) catch |err| switch (err) {
+            error.Undescribable => null,
+            else => |e| e,
+        };
+    }
+
     /// TypeInformation and TypeObjects of a topic type (7.6.3.2.1). Caller
     /// frees with `Metadata.deinit`.
     pub fn metadata(self: *Registry, td: ir.TypeDecl) Error!Metadata {
@@ -276,6 +285,24 @@ fn writeWithSize(a: Allocator, enc: *Encoder, ident: Ident, size: u32) Allocator
     try enc.writeIdent(a, ident);
     try enc.writeU32(a, size);
     enc.patchDheader(dh);
+}
+
+/// TypeInformation and TypeObjects of struct `s`, or null when XTypes 1.3
+/// cannot describe it. Caller frees with `Metadata.deinit`.
+pub fn structMetadata(alloc: Allocator, s: *const ir.Struct) Allocator.Error!?Metadata {
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    return reg.metadataIfDescribable(.{ .struct_ = @constCast(s) });
+}
+
+/// Whether the direct base of struct `s` has TypeObject constants, which a
+/// derived struct without its own would inherit. A base that hides its own
+/// base's constants passes the hiding on.
+pub fn baseHasMetadata(alloc: Allocator, s: *const ir.Struct) Allocator.Error!bool {
+    const base = s.base orelse return false;
+    const md = (try structMetadata(alloc, base.struct_)) orelse return false; // IR bases are structs
+    md.deinit(alloc);
+    return true;
 }
 
 /// Print a warning for each struct declared in `items` (imported modules
@@ -1422,6 +1449,17 @@ fn findDecl(decls: []const ir.TypeDecl, name: []const u8) ?ir.TypeDecl {
     return null;
 }
 
+/// Metadata of struct `name` declared in IDL `source`; the bytes backend
+/// tests expect. Caller frees with `Metadata.deinit`.
+pub fn testMetadata(alloc: Allocator, source: []const u8, name: []const u8) !Metadata {
+    var spec = try buildSpec(alloc, source);
+    defer spec.deinit();
+    var decls: std.ArrayList(ir.TypeDecl) = .empty;
+    defer decls.deinit(alloc);
+    try collectDecls(alloc, spec.items, &decls);
+    return (try structMetadata(alloc, findDecl(decls.items, name).?.struct_)).?;
+}
+
 /// Every reference pair and root identifier must match ours exactly.
 fn expectReference(idl: []const u8, vectors: []const u8, want_infos: usize) !void {
     const alloc = testing.allocator;
@@ -2072,4 +2110,35 @@ test "xtypes: metadata of a type that cannot be described fails" {
     var reg = Registry.init(alloc);
     defer reg.deinit();
     try testing.expectError(error.Undescribable, reg.metadata(try declNamed(&spec, "M::T")));
+}
+
+test "xtypes: baseHasMetadata asks the direct base only" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M {
+        \\  struct A { long x; };
+        \\  struct B : A { fixed<5,2> f; }; struct C : B { long y; };
+        \\  struct U { fixed<5,2> f; }; struct V : U { long y; };
+        \\};
+    );
+    defer spec.deinit();
+    const cases = .{ .{ "M::A", false }, .{ "M::B", true }, .{ "M::C", false }, .{ "M::V", false } };
+    inline for (cases) |c| try testing.expectEqual(c[1], try baseHasMetadata(alloc, (try declNamed(&spec, c[0])).struct_));
+}
+
+test "xtypes: structMetadata is null for a type that cannot be described" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M { struct F { fixed<5,2> amount; }; struct T { long x; }; };
+    );
+    defer spec.deinit();
+    try testing.expectEqual(null, try structMetadata(alloc, (try declNamed(&spec, "M::F")).struct_));
+    const md = (try structMetadata(alloc, (try declNamed(&spec, "M::T")).struct_)).?;
+    defer md.deinit(alloc);
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    const want = try reg.metadata(try declNamed(&spec, "M::T"));
+    defer want.deinit(alloc);
+    try testing.expectEqualSlices(u8, want.type_information, md.type_information);
+    try testing.expectEqualSlices(u8, want.type_objects, md.type_objects);
 }

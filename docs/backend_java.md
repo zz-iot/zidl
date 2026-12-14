@@ -121,6 +121,13 @@ known validation gaps are inventoried in the [audit](design/java-cdr-audit.md).
 
 ---
 
+## TypeObject constants
+
+With the type support, each struct XTypes 1.3 can describe has `static byte[]
+typeInformation()` and `typeObjects()`, which return a new array each call (see
+[`xtypes_typeobject.md`](xtypes_typeobject.md)). A derived struct that cannot be described,
+of a base that has them, returns null from both rather than inherit its base's.
+
 ## Key Serialization
 
 For structs with `@key` members:

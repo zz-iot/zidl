@@ -31,6 +31,22 @@ public class Frame implements java.io.Serializable {
 
     public static final boolean HAS_KEY = false;
 
+    /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+    public static byte[] typeInformation() {
+        return java.util.Base64.getDecoder().decode(String.join("",
+            "YAAAAAEQAEAoAAAAJAAAABQAAADxrvYRBuNJJlNIy7ZBvN0AOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
+            + "AAAAJAAAABQAAADyU3Rd0P7B21b8gUqS4PEAWAAAAAAAAAAEAAAAAAAAAA=="));
+    }
+
+    /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+    public static byte[] typeObjects() {
+        return java.util.Base64.getDecoder().decode(String.join("",
+            "tAAAAAIAAADxrvYRBuNJJlNIy7ZBvN0ANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAB"
+            + "AAdlMzNvAAwAAAABAAAAAQBwAJ2baKzyU3Rd0P7B21b8gUqS4PEAVAAAAPJRAgAOAAAAAAAAAAYA"
+            + "AABGcmFtZQAAADgAAAACAAAAFgAAAAAAAAABAAcACAAAAHNlcV9udW0AAAAAABQAAAABAAAAAQBw"
+            + "AAYAAAB0b3BpYwAAAA=="));
+    }
+
     public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
         _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
         int _dhPos = 0;

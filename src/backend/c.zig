@@ -36,6 +36,7 @@ const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const encapKindC = cdr_skip.encapKindC;
 const interface = @import("interface.zig");
+const xtypes = @import("../xtypes/root.zig");
 
 // Stack buffer size for get_key_value's first read; a larger stored sample is
 // read again into an allocated buffer. Exposed in generated C as
@@ -642,6 +643,7 @@ const Generator = struct {
 
         if (!self.opts.no_typesupport) {
             try self.emitStructCdrProtos(c_name, s);
+            try self.emitTypeObjectDecls(s, c_name);
             const em = self.opts.export_macro;
             const sp: []const u8 = if (em.len > 0) " " else "";
             try self.write("/* Initialize uninitialized storage using IDL defaults and zero values.");
@@ -682,6 +684,21 @@ const Generator = struct {
             try self.print("{s}{s}void {s}_free({s} *v);\n\n", .{ em, sp, c_name, c_name });
         }
         try self.emitVerbatimForPlacement(s.annotations.raw, "after-declaration");
+    }
+
+    /// Declares `<name>_type_information` and `<name>_type_objects`, defined
+    /// in the CDR source (`CdrGenerator.emitTypeObjectDefs`).
+    fn emitTypeObjectDecls(self: *Generator, s: *const ir.Struct, c_name: []const u8) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse return;
+        defer md.deinit(self.alloc);
+        const em = self.opts.export_macro;
+        const sp: []const u8 = if (em.len > 0) " " else "";
+        try self.write("/* XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the\n");
+        try self.write(" * TypeIdentifierTypeObjectPairSeq of the type and its dependencies,\n");
+        try self.write(" * XCDR2 little-endian without encapsulation. */\n");
+        try self.print("{s}{s}extern const uint8_t {s}_type_information[{d}];\n", .{ em, sp, c_name, md.type_information.len });
+        try self.print("{s}{s}extern const uint8_t {s}_type_objects[{d}];\n\n", .{ em, sp, c_name, md.type_objects.len });
     }
 
     fn emitStructCdrProtos(self: *Generator, c_name: []const u8, s: *const ir.Struct) !void {
@@ -3032,6 +3049,18 @@ const CdrGenerator = struct {
         }
     }
 
+    /// Defines the arrays `Generator.emitTypeObjectDecls` declares.
+    fn emitTypeObjectDefs(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse return;
+        defer md.deinit(self.alloc);
+        inline for (.{ "type_information", "type_objects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+            const lines = try interface.hexByteLines(self.alloc, bytes, "    ");
+            defer self.alloc.free(lines);
+            try self.print("const uint8_t {s}_" ++ name ++ "[{d}] = {{\n{s}}};\n\n", .{ c_name, bytes.len, lines });
+        }
+    }
+
     fn emitStructFns(self: *CdrGenerator, s: *const ir.Struct) !void {
         var opt_count: u32 = 0;
         for (s.members) |m| {
@@ -3044,6 +3073,7 @@ const CdrGenerator = struct {
 
         const c_name = try self.prefixedCName(s.qualified_name);
         defer self.alloc.free(c_name);
+        try self.emitTypeObjectDefs(s, c_name);
 
         const ext = s.annotations.extensibility;
         const appendable = (ext == .appendable or ext == .mutable);
@@ -6279,6 +6309,7 @@ fn testGenFullOpts(source: []const u8, stem: []const u8, extra: struct {
     extern_c: bool = false,
     export_macro: []const u8 = "",
     no_typesupport: bool = false,
+    no_typeobject_support: bool = false,
     generate_zzdds_wrappers: bool = false,
     c_no_free: bool = false,
     generate_views: bool = false,
@@ -6310,6 +6341,7 @@ fn testGenFullOpts(source: []const u8, stem: []const u8, extra: struct {
         .extern_c = extra.extern_c,
         .export_macro = extra.export_macro,
         .no_typesupport = extra.no_typesupport,
+        .no_typeobject_support = extra.no_typeobject_support,
         .generate_zzdds_wrappers = extra.generate_zzdds_wrappers,
         .c_no_free = extra.c_no_free,
     };
@@ -6961,6 +6993,7 @@ fn testGenCdr(source: []const u8, stem: []const u8) !std.ArrayList(u8) {
 
 fn testGenCdrOpts(source: []const u8, stem: []const u8, opts_extra: struct {
     no_typesupport: bool = false,
+    no_typeobject_support: bool = false,
     type_prefix: []const u8 = "",
     generate_zzdds_wrappers: bool = false,
     c_no_free: bool = false,
@@ -6988,6 +7021,7 @@ fn testGenCdrOpts(source: []const u8, stem: []const u8, opts_extra: struct {
         .input_stem = stem,
         .generate_views = opts_extra.generate_views,
         .no_typesupport = opts_extra.no_typesupport,
+        .no_typeobject_support = opts_extra.no_typeobject_support,
         .type_prefix = opts_extra.type_prefix,
         .generate_zzdds_wrappers = opts_extra.generate_zzdds_wrappers,
         .c_no_free = opts_extra.c_no_free,
@@ -6995,6 +7029,50 @@ fn testGenCdrOpts(source: []const u8, stem: []const u8, opts_extra: struct {
     try generateCdrSource(alloc, &ir_spec, opts, &out);
 
     return out;
+}
+
+test "c_backend: TypeInformation and TypeObject arrays come with the type support" {
+    const alloc = testing.allocator;
+    const src = "module M { struct Inner { long v; }; struct T { @key long id; Inner part; }; struct F { fixed<5,2> amount; }; };";
+    const md = try xtypes.testMetadata(alloc, src, "M::T");
+    defer md.deinit(alloc);
+
+    var h = try testGenFullOpts(src, "t", .{ .export_macro = "EXP" });
+    defer h.deinit(alloc);
+    var c = try testGenCdr(src, "t");
+    defer c.deinit(alloc);
+    inline for (.{ "type_information", "type_objects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+        const decl = try std.fmt.allocPrint(alloc, "EXP extern const uint8_t M_T_" ++ name ++ "[{d}];\n", .{bytes.len});
+        defer alloc.free(decl);
+        try testing.expect(has(h.items, decl));
+        const lines = try interface.hexByteLines(alloc, bytes, "    ");
+        defer alloc.free(lines);
+        const def = try std.fmt.allocPrint(alloc, "const uint8_t M_T_" ++ name ++ "[{d}] = {{\n{s}}};\n", .{ bytes.len, lines });
+        defer alloc.free(def);
+        try testing.expect(has(c.items, def));
+    }
+    try testing.expect(has(h.items, "M_Inner_type_objects["));
+    // XTypes 1.3 cannot describe fixed: no arrays, only the CLI's warning.
+    try testing.expect(!has(h.items, "M_F_type_"));
+    try testing.expect(!has(c.items, "M_F_type_"));
+
+    var no_ts = try testGenFullOpts(src, "t", .{ .no_typesupport = true });
+    defer no_ts.deinit(alloc);
+    try testing.expect(!has(no_ts.items, "_type_information"));
+    var no_to = try testGenFullOpts(src, "t", .{ .no_typeobject_support = true });
+    defer no_to.deinit(alloc);
+    try testing.expect(!has(no_to.items, "_type_information"));
+    var no_to_c = try testGenCdrOpts(src, "t", .{ .no_typeobject_support = true });
+    defer no_to_c.deinit(alloc);
+    try testing.expect(!has(no_to_c.items, "_type_information"));
+
+    // The header and the source agree on prefixed names.
+    var ph = try testGenFullOpts(src, "t", .{ .type_prefix = "P_" });
+    defer ph.deinit(alloc);
+    var pc = try testGenCdrOpts(src, "t", .{ .type_prefix = "P_" });
+    defer pc.deinit(alloc);
+    try testing.expect(has(ph.items, "extern const uint8_t P_M_T_type_objects["));
+    try testing.expect(has(pc.items, "const uint8_t P_M_T_type_objects["));
 }
 
 const view_idl =

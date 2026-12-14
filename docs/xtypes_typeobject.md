@@ -2,7 +2,8 @@
 
 Extracted from DDS-XTypes v1.3 (formal/20-02-04), Annex B and §7.3.4.
 Implementation: `src/xtypes/root.zig` (minimal and complete TypeObjects and identifiers for
-every IR type, backend-neutral), `src/backend/zig_typeobject.zig` (Zig constants),
+every IR type, backend-neutral; TypeInformation and TypeObject tables for every backend),
+`src/backend/zig_typeobject.zig` (Zig's `type_object` constant),
 `packages/zidl-xtypes/src/root.zig` (constants).
 
 ---
@@ -159,6 +160,30 @@ of these names is an error (`TypeObjectGeneratedNameCollision`) unless
 `--no-typeobject-support` is given. A recursive struct gets
 `type_information` and `type_objects` only: its identifier is its component's, not a hash
 of its own object.
+
+## Generated Constants (other backends)
+
+Every backend gives each struct XTypes 1.3 can describe its `type_information` and
+`type_objects`, the same bytes as the Zig constants:
+
+| Backend | Constants |
+|---|---|
+| C | `extern const uint8_t <Type>_type_information[N]` and `<Type>_type_objects[N]`, declared in the header and defined in `_cdr.c` |
+| C++ | `static constexpr std::uint8_t type_information[N]` and `type_objects[N]` in the struct; before C++17 their definitions are in `_cdr.cpp` |
+| Java | `static byte[] typeInformation()` and `typeObjects()`, a new array each call (Base64 literals: an array initializer would be bytecode, which a method limits to 64 KiB) |
+| Python | `TYPE_INFORMATION` and `TYPE_OBJECTS`, `ClassVar[bytes]` |
+| Rust | `TYPE_INFORMATION` and `TYPE_OBJECTS`, `&'static [u8]` associated constants |
+
+Outside Zig they come with the type support, so `--no-typesupport` drops them;
+`--no-typeobject-support` drops them in every backend. In C++ and Python, where they are
+emitted (or hidden, below), a member named like one of them is an error
+(`TypeObjectGeneratedNameCollision`); Java methods, C names and Rust associated constants
+do not clash with members.
+
+A derived struct XTypes 1.3 cannot describe would otherwise inherit its base's constants in
+C++, Java and Python, and name the wrong type. When its direct base has them, C++ deletes
+both names (using them does not compile), Java's methods return null and Python's variables
+are None; structs derived from it inherit those.
 
 ---
 
@@ -425,8 +450,8 @@ positions beyond 16 bits and `@min` / `@max` values the annotation union cannot 
 values, names that are not enumerators of the member's enumerated type, integers outside
 `int64`..`uint64`, `wchar` values that are not BMP code points (surrogates included), wide
 strings with lone surrogates, strings over 128 bytes and wide strings over 128 UTF-16 code
-units. Codecs are still generated. The CLI (`-b zig`, unless `--no-typeobject-support` or the
-XRCE profile) prints one warning per struct, naming the member:
+units. Codecs are still generated. The CLI (unless `--no-typeobject-support`, the XRCE
+profile, or `--no-typesupport` outside Zig) prints one warning per struct, naming the member:
 
 ```
 warning: no XTypes TypeObject for 'M::G': 'M::F' member 'amount' (fixed-point types have no XTypes 1.3 type)
@@ -470,5 +495,5 @@ needed.
 | Collections (array, sequence, map) | TypeIdentifier only, unless part of a cycle |
 | Recursive types | Strongly connected components (above) |
 | TypeInformation, TypeObject table | `Registry.metadata` (above) |
-| Generated constants | Zig only: a struct's `type_information` and `type_objects`; its minimal `type_object` and `equivalence_hash` unless it is recursive |
-| Other backends, zzdds registration | Planned |
+| Generated constants | Every backend: a struct's `type_information` and `type_objects`; in Zig also its minimal `type_object` and `equivalence_hash` unless it is recursive |
+| zzdds registration | Planned |

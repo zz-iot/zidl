@@ -4,6 +4,11 @@
 #include "zidl_cdr.h"
 #include <cstring>
 
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+constexpr std::uint8_t Frame::type_information[100];
+constexpr std::uint8_t Frame::type_objects[184];
+#endif
+
 int Frame_serialize_key_holder(ZidlCdrWriter *_w, const ::Frame *_v) {
     (void)_w; (void)_v;
     int _rc = ZIDL_CDR_OK;

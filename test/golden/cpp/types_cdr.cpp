@@ -4,6 +4,11 @@
 #include "zidl_cdr.h"
 #include <cstring>
 
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+constexpr std::uint8_t Point::type_information[100];
+constexpr std::uint8_t Point::type_objects[172];
+#endif
+
 int Point_serialize_key_holder(ZidlCdrWriter *_w, const ::Point *_v) {
     (void)_w; (void)_v;
     int _rc = ZIDL_CDR_OK;
@@ -154,6 +159,11 @@ static int Point_skip_bounded_impl(ZidlCdrReader *_r) {
     if (_rc) return _rc;
     return ZIDL_CDR_OK;
 }
+
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+constexpr std::uint8_t Sample::type_information[196];
+constexpr std::uint8_t Sample::type_objects[1304];
+#endif
 
 int Sample_serialize_key_holder(ZidlCdrWriter *_w, const ::Sample *_v) {
     (void)_w; (void)_v;
@@ -477,6 +487,11 @@ int Sample_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8
 #endif
 }
 
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+constexpr std::uint8_t Frame::type_information[100];
+constexpr std::uint8_t Frame::type_objects[184];
+#endif
+
 int Frame_serialize_key_holder(ZidlCdrWriter *_w, const ::Frame *_v) {
     (void)_w; (void)_v;
     int _rc = ZIDL_CDR_OK;
@@ -675,6 +690,11 @@ static int Frame_skip_bounded_impl(ZidlCdrReader *_r) {
     }
     return ZIDL_CDR_OK;
 }
+
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+constexpr std::uint8_t Beacon::type_information[100];
+constexpr std::uint8_t Beacon::type_objects[182];
+#endif
 
 int Beacon_serialize_key_holder(ZidlCdrWriter *_w, const ::Beacon *_v) {
     (void)_w; (void)_v;
