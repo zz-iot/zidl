@@ -100,11 +100,11 @@ Every backend receives the same `Options` struct:
 | `output_dir` | `[]const u8` | Output directory (empty = cwd) |
 | `input_stem` | `[]const u8` | Basename of input file without extension |
 | `no_typesupport` | `bool` | Suppress CDR serialization output |
-| `no_typeobject_support` | `bool` | Suppress TypeObject/TypeIdentifier output (all backends, currently Zig only) |
+| `no_typeobject_support` | `bool` | Suppress TypeObject and TypeInformation output (all backends) |
 | `default_extensibility` | `ir.Extensibility` | Default for unannotated types (`.final`) |
 | `header_guard_prefix` | `[]const u8` | Include guard prefix (C, C++ backends) — `--c-header-guard-prefix` |
 | `type_prefix` | `[]const u8` | Prefix for all generated type names |
-| `export_macro` | `[]const u8` | DLL export macro for function declarations (C, C++ backends) — `--c-export-macro` |
+| `export_macro` | `[]const u8` | DLL export macro for function declarations (C, C++ backends) and C's TypeObject arrays — `--c-export-macro` |
 | `java_package` | `[]const u8` | Java package prefix |
 | `generate_interfaces` | `bool` | Emit binding layer for IDL `interface` declarations |
 | `jni_library` | `[]const u8` | Java `System.loadLibrary()` name |

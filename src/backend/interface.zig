@@ -44,8 +44,7 @@ pub const Options = struct {
     input_stem: []const u8,
     /// Suppress generated CDR serialize/deserialize functions.
     no_typesupport: bool = false,
-    /// Suppress XTYPES TypeObject / TypeIdentifier output.
-    /// All backends; currently only the Zig backend emits TypeObjects.
+    /// Suppress XTYPES TypeObject / TypeInformation output (all backends).
     no_typeobject_support: bool = false,
     /// Experimental middleware-neutral wire library alongside normal Zig output.
     zig_typesupport_library: bool = false,
@@ -870,6 +869,33 @@ pub fn collectSharedCAbiBoxFamilies(
     }
 }
 
+// ── TypeObject constants ──────────────────────────────────────────────────────
+
+/// `bytes` as `0xXX` literals, 16 to a line; each line starts with `indent`
+/// and ends with a comma and a newline. Caller frees.
+pub fn hexByteLines(alloc: std.mem.Allocator, bytes: []const u8, indent: []const u8) std.mem.Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < bytes.len) : (i += 16) {
+        try out.appendSlice(alloc, indent);
+        for (bytes[i..@min(i + 16, bytes.len)], 0..) |b, j| {
+            if (j > 0) try out.append(alloc, ' ');
+            try out.print(alloc, "0x{X:0>2},", .{b});
+        }
+        try out.append(alloc, '\n');
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+/// `error.TypeObjectGeneratedNameCollision` when a member of `s` has one of
+/// `names`, the generated constants that live in its scope.
+pub fn checkGeneratedNames(s: *const ir.Struct, names: []const []const u8) error{TypeObjectGeneratedNameCollision}!void {
+    for (s.members) |m| for (names) |name| {
+        if (std.mem.eql(u8, m.name, name)) return error.TypeObjectGeneratedNameCollision;
+    };
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -914,6 +940,19 @@ test "prefixedCNameFromQualified: simple name with prefix" {
     const c = try prefixedCNameFromQualified(testing.allocator, "Simple", "NS_");
     defer testing.allocator.free(c);
     try testing.expectEqualStrings("NS_Simple", c);
+}
+
+test "hexByteLines puts 16 bytes on a line" {
+    const alloc = std.testing.allocator;
+    var bytes: [17]u8 = undefined;
+    for (&bytes, 0..) |*b, i| b.* = @intCast(i * 15);
+    const text = try hexByteLines(alloc, &bytes, "  ");
+    defer alloc.free(text);
+    try std.testing.expectEqualStrings(
+        "  0x00, 0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2, 0xE1,\n" ++
+            "  0xF0,\n",
+        text,
+    );
 }
 
 // ── XRCE validation tests ─────────────────────────────────────────────────────

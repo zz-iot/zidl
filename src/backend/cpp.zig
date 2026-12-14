@@ -50,6 +50,7 @@ const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const encapKindC = cdr_skip.encapKindC;
 const interface = @import("interface.zig");
+const xtypes = @import("../xtypes/root.zig");
 
 // Stack buffer size for get_key_value's first read; a larger stored sample is
 // read again into an allocated buffer. Exposed in generated C++ as
@@ -833,6 +834,32 @@ const Generator = struct {
 
     // ── Struct ────────────────────────────────────────────────────────────────
 
+    /// `type_information` and `type_objects`, static members of the struct,
+    /// with the type support. A derived struct XTypes 1.3 cannot describe
+    /// hides its base's with deleted functions, so using them fails to
+    /// compile instead of naming the base type.
+    fn emitTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
+        if (self.opts.no_typesupport or self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse {
+            if (!try xtypes.baseHasMetadata(self.alloc, s)) return;
+            try interface.checkGeneratedNames(s, &.{ "type_information", "type_objects" });
+            try self.write("\n    // XTypes 1.3 cannot describe this type: no base type's constants.\n");
+            try self.write("    static void type_information() = delete;\n");
+            try self.write("    static void type_objects() = delete;\n");
+            return;
+        };
+        defer md.deinit(self.alloc);
+        try interface.checkGeneratedNames(s, &.{ "type_information", "type_objects" });
+        try self.write("\n    // XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the\n");
+        try self.write("    // TypeIdentifierTypeObjectPairSeq of the type and its dependencies,\n");
+        try self.write("    // XCDR2 little-endian without encapsulation.\n");
+        inline for (.{ "type_information", "type_objects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+            const lines = try interface.hexByteLines(self.alloc, bytes, "        ");
+            defer self.alloc.free(lines);
+            try self.print("    static constexpr std::uint8_t " ++ name ++ "[{d}] = {{\n{s}    }};\n", .{ bytes.len, lines });
+        }
+    }
+
     fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
         try self.emitVerbatimForPlacement(s.annotations.raw, "before-declaration");
         try self.print("struct {s}", .{s.name});
@@ -846,6 +873,7 @@ const Generator = struct {
         // Aggregate value-initialization zero-fills members without explicit
         // initializers, including raw array members.
         try self.print("\n    static {s} default_value() {{ return {s}{{}}; }}\n", .{ s.name, s.name });
+        try self.emitTypeObjectConsts(s);
         try self.print("}}; // struct {s}\n\n", .{s.name});
         try self.emitVerbatimForPlacement(s.annotations.raw, "after-declaration");
         if (viewsEnabledCpp(self.opts)) {
@@ -2671,9 +2699,23 @@ const CdrGenerator = struct {
         }
     }
 
+    /// Before C++17 a `static constexpr` member used as an object needs a
+    /// definition outside the class (`Generator.emitTypeObjectConsts`).
+    fn emitTypeObjectDefs(self: *CdrGenerator, s: *const ir.Struct) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse return;
+        defer md.deinit(self.alloc);
+        // Unrooted: `std::uint8_t ::M::T` would parse as `std::uint8_t::M::T`.
+        try self.write("#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L\n");
+        try self.print("constexpr std::uint8_t {s}::type_information[{d}];\n", .{ s.qualified_name, md.type_information.len });
+        try self.print("constexpr std::uint8_t {s}::type_objects[{d}];\n", .{ s.qualified_name, md.type_objects.len });
+        try self.write("#endif\n\n");
+    }
+
     fn emitStructFns(self: *CdrGenerator, s: *const ir.Struct) !void {
         const c_name = try self.prefixedCName(s.qualified_name);
         defer self.alloc.free(c_name);
+        try self.emitTypeObjectDefs(s);
         const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{s.qualified_name});
         defer self.alloc.free(cpp_qname);
 
@@ -9063,6 +9105,7 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
     cpp_namespace: []const u8 = "",
     export_macro: []const u8 = "",
     no_typesupport: bool = false,
+    no_typeobject_support: bool = false,
     generate_zzdds_wrappers: bool = false,
     cpp_pmr_containers: bool = false,
     generate_views: bool = false,
@@ -9087,6 +9130,7 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
         .cpp_namespace = extra.cpp_namespace,
         .export_macro = extra.export_macro,
         .no_typesupport = extra.no_typesupport,
+        .no_typeobject_support = extra.no_typeobject_support,
         .generate_zzdds_wrappers = extra.generate_zzdds_wrappers,
         .cpp_pmr_containers = extra.cpp_pmr_containers,
         .generate_views = extra.generate_views,
@@ -9131,6 +9175,59 @@ fn testGenCdrOpts(source: []const u8, stem: []const u8, extra: struct {
 
 fn has(haystack: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, haystack, needle) != null;
+}
+
+test "cpp_backend: TypeInformation and TypeObject arrays are static members" {
+    const alloc = testing.allocator;
+    const src = "module M { struct Inner { long v; }; struct T { @key long id; Inner part; }; struct F { fixed<5,2> amount; }; struct D : Inner { fixed<5,2> amount; }; struct E : D { long y; }; };";
+    const md = try xtypes.testMetadata(alloc, src, "M::T");
+    defer md.deinit(alloc);
+
+    var out = try testGen(src, "t");
+    defer out.deinit(alloc);
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(alloc);
+    inline for (.{ "type_information", "type_objects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+        const lines = try interface.hexByteLines(alloc, bytes, "        ");
+        defer alloc.free(lines);
+        try want.print(alloc, "    static constexpr std::uint8_t " ++ name ++ "[{d}] = {{\n{s}    }};\n", .{ bytes.len, lines });
+    }
+    try want.appendSlice(alloc, "}; // struct T\n");
+    try testing.expect(has(out.items, want.items));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.items, "static constexpr std::uint8_t type_information["));
+    // XTypes 1.3 cannot describe fixed. D hides Inner's arrays.
+    const f_body = out.items[std.mem.indexOf(u8, out.items, "struct F {").?..];
+    try testing.expect(!has(f_body[0..std.mem.indexOf(u8, f_body, "}; // struct F").?], "type_information"));
+    try testing.expect(has(out.items, "    static void type_information() = delete;\n    static void type_objects() = delete;\n}; // struct D\n"));
+    // E inherits D's deleted names.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static void type_information() = delete;"));
+
+    // Out-of-class definitions for C++ before 17.
+    var cdr = try testGenCdr(src, "t");
+    defer cdr.deinit(alloc);
+    const defs = try std.fmt.allocPrint(alloc,
+        \\#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
+        \\constexpr std::uint8_t M::T::type_information[{d}];
+        \\constexpr std::uint8_t M::T::type_objects[{d}];
+        \\#endif
+    , .{ md.type_information.len, md.type_objects.len });
+    defer alloc.free(defs);
+    try testing.expect(has(cdr.items, defs));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, cdr.items, "201703L"));
+
+    var no_ts = try testGenOpts(src, "t", .{ .no_typesupport = true });
+    defer no_ts.deinit(alloc);
+    try testing.expect(!has(no_ts.items, "type_information"));
+    var no_to = try testGenOpts(src, "t", .{ .no_typeobject_support = true });
+    defer no_to.deinit(alloc);
+    try testing.expect(!has(no_to.items, "type_information"));
+
+    try testing.expectError(error.TypeObjectGeneratedNameCollision, testGen("struct S { long type_objects; };", "t"));
+    try testing.expectError(error.TypeObjectGeneratedNameCollision, testGen("struct T { long x; }; struct D : T { fixed<5,2> f; long type_objects; };", "t"));
+    // Nothing is emitted, so nothing collides, when no base has the arrays.
+    var f = try testGen("struct F { fixed<5,2> amount; long type_objects; }; struct G : F { long type_information; };", "t");
+    defer f.deinit(alloc);
+    try testing.expect(!has(f.items, "delete"));
 }
 
 test "cpp_backend: header guard and includes" {

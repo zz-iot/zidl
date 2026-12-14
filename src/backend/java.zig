@@ -51,6 +51,12 @@ const canonical = @import("canonical_key.zig");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const interface = @import("interface.zig");
+const xtypes = @import("../xtypes/root.zig");
+
+/// Base64 characters per line and per string literal of a generated
+/// TypeObject method (`emitTypeObjectMethods`).
+const java_base64_line = 76;
+const java_base64_literal = 760 * java_base64_line;
 
 // ── Public backend struct ─────────────────────────────────────────────────────
 
@@ -2078,6 +2084,56 @@ const Generator = struct {
         try self.write("}\n");
     }
 
+    /// `typeInformation()` and `typeObjects()`, static methods returning a
+    /// new array each call, or null in a derived struct XTypes 1.3 cannot
+    /// describe. The bytes are Base64 string literals: an array
+    /// initializer costs bytecode per element, and a method's bytecode is
+    /// limited to 64 KiB. Each literal stays under the 65535-byte constant
+    /// limit; `String.join` keeps the compiler from folding them into one.
+    fn emitTypeObjectMethods(self: *Generator, s: *const ir.Struct) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse {
+            // Hide the base type's methods rather than inherit its bytes.
+            if (try xtypes.baseHasMetadata(self.alloc, s)) inline for (.{ "typeInformation", "typeObjects" }) |name| {
+                try self.write("\n");
+                try self.ind();
+                try self.write("/** Null: XTypes 1.3 cannot describe this type. */\n");
+                try self.ind();
+                try self.write("public static byte[] " ++ name ++ "() { return null; }\n");
+            };
+            return;
+        };
+        defer md.deinit(self.alloc);
+        const docs = .{
+            "XTypes TypeInformation, the PID_TYPE_INFORMATION value",
+            "TypeIdentifierTypeObjectPairSeq of the type and its dependencies",
+        };
+        const enc = std.base64.standard.Encoder;
+        inline for (.{ "typeInformation", "typeObjects" }, .{ md.type_information, md.type_objects }, docs) |name, bytes, doc| {
+            const text = try self.alloc.alloc(u8, enc.calcSize(bytes.len));
+            defer self.alloc.free(text);
+            _ = enc.encode(text, bytes);
+            try self.write("\n");
+            try self.ind();
+            try self.write("/** " ++ doc ++ " (XCDR2 little-endian, no encapsulation); a new array each call. */\n");
+            try self.ind();
+            try self.write("public static byte[] " ++ name ++ "() {\n");
+            try self.ind();
+            try self.write("    return java.util.Base64.getDecoder().decode(String.join(\"\",");
+            var line: usize = 0;
+            while (line < text.len) : (line += java_base64_line) {
+                const first = line % java_base64_literal == 0;
+                if (first and line > 0) try self.write(",");
+                try self.write("\n");
+                try self.ind();
+                try self.print("        {s}\"{s}\"", .{ if (first) "" else "+ ", text[line..@min(line + java_base64_line, text.len)] });
+            }
+            try self.write("));\n");
+            try self.ind();
+            try self.write("}\n");
+        }
+    }
+
     fn emitStructSerializeFns(self: *Generator, s: *const ir.Struct) anyerror!void {
         const ext = s.annotations.extensibility;
         const appendable = ext == .appendable;
@@ -2088,6 +2144,7 @@ const Generator = struct {
         try self.write("\n");
         try self.ind();
         try self.print("public static final boolean HAS_KEY = {s};\n", .{if (has_key) "true" else "false"});
+        try self.emitTypeObjectMethods(s);
 
         try self.emitStructValueFns(s, false);
         try self.emitStructValueFns(s, true);
@@ -9509,6 +9566,99 @@ fn testGenOpts(
         });
         return error.FragmentNotFound;
     }
+}
+
+fn genJava(alloc: std.mem.Allocator, idl: []const u8, opts: interface.Options) ![]u8 {
+    var ast_arena = std.heap.ArenaAllocator.init(alloc);
+    defer ast_arena.deinit();
+    var p = parser_mod.Parser.init(idl, ast_arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(alloc);
+    try generateFile(alloc, &ir_spec, opts, &out);
+    return out.toOwnedSlice(alloc);
+}
+
+/// The bytes generated method `name` returns, from the first match on, and
+/// how many string literals hold them.
+fn javaBytesMethod(alloc: std.mem.Allocator, code: []const u8, name: []const u8) !struct { []u8, usize } {
+    const head = try std.fmt.allocPrint(alloc, "public static byte[] {s}() {{\n", .{name});
+    defer alloc.free(head);
+    const start = std.mem.indexOf(u8, code, head).? + head.len;
+    const end = start + std.mem.indexOf(u8, code[start..], "));\n").?;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    var literals: usize = 0;
+    var it = std.mem.splitScalar(u8, code[start..end], '\n');
+    _ = it.next(); // return ...decode(String.join("",
+    while (it.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " ");
+        if (!std.mem.startsWith(u8, trimmed, "+ ")) literals += 1;
+        const q = std.mem.indexOfScalar(u8, trimmed, '"').?;
+        const q_end = std.mem.lastIndexOfScalar(u8, trimmed, '"').?;
+        try text.appendSlice(alloc, trimmed[q + 1 .. q_end]);
+    }
+    const dec = std.base64.standard.Decoder;
+    const bytes = try alloc.alloc(u8, try dec.calcSizeForSlice(text.items));
+    errdefer alloc.free(bytes);
+    try dec.decode(bytes, text.items);
+    return .{ bytes, literals };
+}
+
+test "java: TypeInformation and TypeObject methods return the bytes" {
+    const alloc = std.testing.allocator;
+    const src = "module M { struct T { @key long id; }; struct F { fixed<5,2> amount; }; struct D : T { fixed<5,2> amount; }; struct E : D { long y; }; };";
+    const md = try xtypes.testMetadata(alloc, src, "M::T");
+    defer md.deinit(alloc);
+    const code = try genJava(alloc, src, .{ .input_stem = "t" });
+    defer alloc.free(code);
+    inline for (.{ "typeInformation", "typeObjects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+        const got, const literals = try javaBytesMethod(alloc, code, name);
+        defer alloc.free(got);
+        try std.testing.expectEqualSlices(u8, bytes, got);
+        try std.testing.expectEqual(@as(usize, 1), literals);
+    }
+    // XTypes 1.3 cannot describe F, D or E; D hides T's methods, and E
+    // inherits D's.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, code, "typeInformation()"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "typeInformation() { return null; }"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "typeObjects() { return null; }"));
+
+    inline for (.{ interface.Options{ .input_stem = "t", .no_typeobject_support = true }, interface.Options{ .input_stem = "t", .no_typesupport = true } }) |opts| {
+        const without = try genJava(alloc, src, opts);
+        defer alloc.free(without);
+        try std.testing.expect(std.mem.indexOf(u8, without, "typeInformation") == null);
+    }
+}
+
+test "java: TypeObject bytes past one string literal's limit span several" {
+    const alloc = std.testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(alloc);
+    // A Java constructor takes at most 255 parameters, one per member.
+    for (0..8) |j| {
+        try src.print(alloc, "struct S{d} {{", .{j});
+        for (0..200) |i| try src.print(alloc, " long member_with_a_long_name_{d};", .{i});
+        try src.appendSlice(alloc, " }; ");
+    }
+    try src.appendSlice(alloc, "struct Big {");
+    for (0..8) |j| try src.print(alloc, " S{d} part{d};", .{ j, j });
+    try src.appendSlice(alloc, " };");
+    const md = try xtypes.testMetadata(alloc, src.items, "Big");
+    defer md.deinit(alloc);
+    try std.testing.expect(std.base64.standard.Encoder.calcSize(md.type_objects.len) > java_base64_literal);
+    const code = try genJava(alloc, src.items, .{ .input_stem = "t" });
+    defer alloc.free(code);
+    const big = code[std.mem.indexOf(u8, code, "class Big ").?..];
+    const got, const literals = try javaBytesMethod(alloc, big, "typeObjects");
+    defer alloc.free(got);
+    try std.testing.expectEqualSlices(u8, md.type_objects, got);
+    try std.testing.expectEqual(std.base64.standard.Encoder.calcSize(md.type_objects.len) / java_base64_literal + 1, literals);
 }
 
 test "java: copyKeyFieldsFrom sets the key members, a base type's included" {

@@ -12,6 +12,7 @@ const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const scope_types = @import("../semantic/scope.zig");
 const interface = @import("interface.zig");
+const xtypes = @import("../xtypes/root.zig");
 const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const codec_validation = @import("codec_validation.zig");
@@ -1731,6 +1732,38 @@ const Generator = struct {
         try self.printI("{s}: {s} = {s}\n", .{ fname, base_ty, def_expr });
     }
 
+    /// `TYPE_INFORMATION` and `TYPE_OBJECTS`, class variables; None in a
+    /// derived struct XTypes 1.3 cannot describe.
+    fn emitTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse {
+            // Hide the base type's bytes rather than inherit them.
+            if (!try xtypes.baseHasMetadata(self.alloc, s)) return;
+            try interface.checkGeneratedNames(s, &.{ "TYPE_INFORMATION", "TYPE_OBJECTS" });
+            try self.writeI("# None: XTypes 1.3 cannot describe this type.\n");
+            try self.writeI("TYPE_INFORMATION: ClassVar[bytes | None] = None  # type: ignore[assignment]\n");
+            try self.writeI("TYPE_OBJECTS: ClassVar[bytes | None] = None  # type: ignore[assignment]\n");
+            return;
+        };
+        defer md.deinit(self.alloc);
+        try interface.checkGeneratedNames(s, &.{ "TYPE_INFORMATION", "TYPE_OBJECTS" });
+        const docs = .{
+            "XTypes TypeInformation, the PID_TYPE_INFORMATION value",
+            "TypeIdentifierTypeObjectPairSeq of the type and its dependencies",
+        };
+        inline for (.{ "TYPE_INFORMATION", "TYPE_OBJECTS" }, .{ md.type_information, md.type_objects }, docs) |name, bytes, doc| {
+            try self.writeI("# " ++ doc ++ " (XCDR2 little-endian, no encapsulation).\n");
+            try self.writeI(name ++ ": ClassVar[bytes] = (\n");
+            var i: usize = 0;
+            while (i < bytes.len) : (i += 16) {
+                try self.writeI("    b\"");
+                for (bytes[i..@min(i + 16, bytes.len)]) |b| try self.print("\\x{x:0>2}", .{b});
+                try self.write("\"\n");
+            }
+            try self.writeI(")\n");
+        }
+    }
+
     fn emitStructCdrMethods(self: *Generator, s: *const ir.Struct, py_name: []const u8) !void {
         const all_fields = try canonical.wireFields(self.alloc, s, false);
         defer self.alloc.free(all_fields);
@@ -1750,6 +1783,7 @@ const Generator = struct {
         try self.printI("EXTENSIBILITY: ClassVar[zidl_cdr.Extensibility] = zidl_cdr.Extensibility.{s}\n", .{ext_const});
         try self.printI("HAS_KEY: ClassVar[bool] = {s}\n", .{if (has_key) "True" else "False"});
         try self.printI("KEY_HASH_FORCE_MD5: ClassVar[bool] = {s}\n", .{if (force_md5) "True" else "False"});
+        try self.emitTypeObjectConsts(s);
 
         // ── serialize ────────────────────────────────────────────────────────
         try self.write("\n");
@@ -3646,6 +3680,52 @@ fn genPy(alloc: std.mem.Allocator, source: []const u8, opts: interface.Options) 
     errdefer out.deinit(alloc);
     try generateFile(alloc, &ir_spec, opts, &out);
     return out.toOwnedSlice(alloc);
+}
+
+/// The bytes of class variable `name` in generated Python, from the first
+/// match on.
+fn pyBytesVar(alloc: std.mem.Allocator, code: []const u8, name: []const u8) ![]u8 {
+    const head = try std.fmt.allocPrint(alloc, "{s}: ClassVar[bytes] = (\n", .{name});
+    defer alloc.free(head);
+    const start = std.mem.indexOf(u8, code, head).? + head.len;
+    const end = start + std.mem.indexOf(u8, code[start..], ")\n").?;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var it = std.mem.splitSequence(u8, code[start..end], "\\x");
+    _ = it.next();
+    while (it.next()) |hex| try out.append(alloc, try std.fmt.parseInt(u8, hex[0..2], 16));
+    return out.toOwnedSlice(alloc);
+}
+
+test "python: TypeInformation and TypeObject class variables" {
+    const alloc = std.testing.allocator;
+    const src = "module M { struct T { @key long id; }; struct F { fixed<5,2> amount; }; struct D : T { fixed<5,2> amount; }; struct E : D { long y; }; };";
+    const md = try xtypes.testMetadata(alloc, src, "M::T");
+    defer md.deinit(alloc);
+    const code = try genPy(alloc, src, .{ .input_stem = "t" });
+    defer alloc.free(code);
+    inline for (.{ "TYPE_INFORMATION", "TYPE_OBJECTS" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+        const got = try pyBytesVar(alloc, code, name);
+        defer alloc.free(got);
+        try std.testing.expectEqualSlices(u8, bytes, got);
+    }
+    // XTypes 1.3 cannot describe F, D or E; D hides T's bytes, and E
+    // inherits D's None.
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_INFORMATION: ClassVar[bytes] = ("));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_INFORMATION: ClassVar[bytes | None] = None  # type: ignore[assignment]\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_OBJECTS: ClassVar[bytes | None] = None  # type: ignore[assignment]\n"));
+
+    inline for (.{ interface.Options{ .input_stem = "t", .no_typeobject_support = true }, interface.Options{ .input_stem = "t", .no_typesupport = true } }) |opts| {
+        const without = try genPy(alloc, src, opts);
+        defer alloc.free(without);
+        try std.testing.expect(std.mem.indexOf(u8, without, "TYPE_INFORMATION") == null);
+    }
+    try std.testing.expectError(error.TypeObjectGeneratedNameCollision, genPy(alloc, "struct S { long TYPE_INFORMATION; };", .{ .input_stem = "t" }));
+    try std.testing.expectError(error.TypeObjectGeneratedNameCollision, genPy(alloc, "struct T { long x; }; struct D : T { fixed<5,2> f; long TYPE_OBJECTS; };", .{ .input_stem = "t" }));
+    // Nothing is emitted, so nothing collides, when no base has the bytes.
+    const f = try genPy(alloc, "struct F { fixed<5,2> amount; long TYPE_INFORMATION; }; struct G : F { long TYPE_OBJECTS; };", .{ .input_stem = "t" });
+    defer alloc.free(f);
+    try std.testing.expect(std.mem.indexOf(u8, f, "= None  # type: ignore") == null);
 }
 
 test "python: --no-typesupport emits clean dataclasses with no zidl_cdr import" {

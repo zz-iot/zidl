@@ -103,7 +103,11 @@ set with `--c-header-guard-prefix`. Default: uppercase file name.
 
 Use `--c-pragma-once` to emit `#pragma once` instead of `#ifndef` guards.  
 Use `--c-extern-c` to wrap the header in `extern "C" {}` for C++ inclusion.  
-Use `--c-export-macro <MACRO>` to prepend a DLL export macro to all CDR function declarations.
+Use `--c-export-macro <MACRO>` to prepend a DLL export macro to all CDR function declarations
+and to the `<Type>_type_information` / `<Type>_type_objects` arrays (see
+[`xtypes_typeobject.md`](xtypes_typeobject.md)). Under MSVC a `dllimport`ed array's address
+is not a constant, so another DLL can use the arrays at run time but not in a static
+initializer.
 
 ### Source (`types_cdr.c`)
 
@@ -290,7 +294,7 @@ provide the wire functions.
 | `--c-header-guard-prefix <pfx>` | Prefix for `#ifndef` include guards |
 | `--c-pragma-once` | Use `#pragma once` instead of `#ifndef` guards |
 | `--c-extern-c` | Wrap header in `extern "C" {}` |
-| `--c-export-macro <macro>` | DLL export macro prepended to CDR function declarations |
+| `--c-export-macro <macro>` | DLL export macro prepended to CDR function declarations and the TypeObject arrays |
 | `--no-typesupport` | Suppress CDR serialize/deserialize output |
 | `--generate-views` | Also emit zero-copy view and builder types (see View types) |
 

@@ -57,6 +57,12 @@ int Sample_compute_key_hash(const Sample *_v, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr_key_only(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
 
+/* XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the
+ * TypeIdentifierTypeObjectPairSeq of the type and its dependencies,
+ * XCDR2 little-endian without encapsulation. */
+extern const uint8_t Sample_type_information[196];
+extern const uint8_t Sample_type_objects[1304];
+
 /* Initialize uninitialized storage using IDL defaults and zero values. Not a reset operation: release any owned fields before reinitializing an existing object. */
 void Sample_default(Sample *_v);
 

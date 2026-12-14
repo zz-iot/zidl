@@ -85,6 +85,22 @@ public class Types {
 
         public static final boolean HAS_KEY = false;
 
+        /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeInformation() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "YAAAAAEQAEAoAAAAJAAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAAAAAAEAAAAAAAAAAIQAEAo"
+                + "AAAAJAAAABQAAADyMMzZ1dysUslXNcsWwNMATAAAAAAAAAAEAAAAAAAAAA=="));
+        }
+
+        /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeObjects() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "qAAAAAIAAADxDDgL2ijasCUNskriPBYAMwAAAPFRAQABAAAAAAAAACMAAAACAAAACwAAAAAAAAAB"
+                + "AASd1ORhAAsAAAABAAAAAQAEQVKQdvIwzNnV3KxSyVc1yxbA0wAASAAAAPJRAQAOAAAAAAAAAAYA"
+                + "AABQb2ludAAAACwAAAACAAAAEAAAAAAAAAABAAQAAgAAAHgAAAAQAAAAAQAAAAEABAACAAAAeQAA"
+                + "AA=="));
+        }
+
         public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(this.x);
@@ -241,6 +257,43 @@ public class Types {
         public void set_nested(Point nested) { this.nested = nested; }
 
         public static final boolean HAS_KEY = true;
+
+        /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeInformation() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "wAAAAAEQAEBYAAAAVAAAABQAAADxdEP4bec60mxtL5TsU1AAVQEAAAIAAAA0AAAAAgAAABQAAADx"
+                + "ee/NGz6f1w4B4XWLANAAUgAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAIQAEBYAAAAVAAAABQA"
+                + "AADypAndheIO62xGCO08cWwADQIAAAIAAAA0AAAAAgAAABQAAADyKbb/wYgLt2lYpQiJAFoAdwAA"
+                + "ABQAAADyMMzZ1dysUslXNcsWwNMATAAAAA=="));
+        }
+
+        /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeObjects() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "FAUAAAYAAADxdEP4bec60mxtL5TsU1AAUQEAAPFRAQABAAAAAAAAAEEBAAARAAAACwAAAAAAAAAh"
+                + "AAe4C7d0AAsAAAABAAAAAQABkutf/gALAAAAAgAAAAEAAs7Eq8sACwAAAAMAAAABAAN5enw0AAsA"
+                + "AAAEAAAAAQAGlAyWowALAAAABQAAAAEABIT/9iQACwAAAAYAAAABAAcNpRF0AAsAAAAHAAAAAQAF"
+                + "YxGPLgALAAAACAAAAAEACP//jmYACwAAAAkAAAABAAlrhUfNAAsAAAAKAAAAAQAK2/fR1AAMAAAA"
+                + "CwAAAAEAcAA0G+l9DAAAAAwAAAABAHAgTKtT/xAAAAANAAAAAQCA8wEAAATMknR7FgAAAA4AAAAB"
+                + "AJDzAQAAAAEAAAADBEfIB4AAABkAAAAPAAAAAQDxee/NGz6f1w4B4XWLANCfRsjwAAAAGQAAABAA"
+                + "AAABAPEMOAvaKNqwJQ2ySuI8FoPTeE7xee/NGz6f1w4B4XWLANBOAAAA8UABAAIAAAAgAAAAPgAA"
+                + "AAMAAAAOAAAABgAAAAAAAABAAKLZVHsAAA4AAAAGAAAAAQAAAAAAneDl3QAADgAAAAYAAAACAAAA"
+                + "AAAbPh7p8Qw4C9oo2rAlDbJK4jwWAAAAMwAAAPFRAQABAAAAAAAAACMAAAACAAAACwAAAAAAAAAB"
+                + "AASd1ORhAAsAAAABAAAAAQAEQVKQdvKkCd2F4g7rbEYI7TxxbAAACQIAAPJRAQAPAAAAAAAAAAcA"
+                + "AABTYW1wbGUAAO0BAAARAAAAEQAAAAAAAAAhAAcAAwAAAGlkAAAAAAAAEAAAAAEAAAABAAEAAgAA"
+                + "AGIAAAAVAAAAAgAAAAEAAgAHAAAAdThfdmFsAAAAAAAAFgAAAAMAAAABAAMACAAAAHMxNl92YWwA"
+                + "AAAAABYAAAAEAAAAAQAGAAgAAAB1MTZfdmFsAAAAAAAWAAAABQAAAAEABAAIAAAAczMyX3ZhbAAA"
+                + "AAAAFgAAAAYAAAABAAcACAAAAHUzMl92YWwAAAAAABYAAAAHAAAAAQAFAAgAAABzNjRfdmFsAAAA"
+                + "AAAWAAAACAAAAAEACAAIAAAAdTY0X3ZhbAAAAAAAFgAAAAkAAAABAAkACAAAAGYzMl92YWwAAAAA"
+                + "ABYAAAAKAAAAAQAKAAgAAABmNjRfdmFsAAAAAAASAAAACwAAAAEAcAAEAAAAc3RyAAAAAAATAAAA"
+                + "DAAAAAEAcCAFAAAAYnN0cgAAAAAXAAAADQAAAAEAgPMBAAAEBQAAAG51bXMAAAAAHgAAAA4AAAAB"
+                + "AJDzAQAAAAEAAAADBAAABAAAAGFycgAAAAAAIgAAAA8AAAABAPIptv/BiAu3aVilCIkAWgAAAAQA"
+                + "AABjbHIAAAAAACUAAAAQAAAAAQDyMMzZ1dysUslXNcsWwNMAAAAHAAAAbmVzdGVkAAAA8im2/8GI"
+                + "C7dpWKUIiQBacwAAAPJAAQAOAAAAIAAAAAYAAABDb2xvcgAAAFcAAAADAAAAFgAAAAYAAAAAAAAA"
+                + "QAAAAAQAAABSRUQAAAAAABgAAAAGAAAAAQAAAAAAAAAGAAAAR1JFRU4AAAAXAAAABgAAAAIAAAAA"
+                + "AAAABQAAAEJMVUUAAADyMMzZ1dysUslXNcsWwNMAAEgAAADyUQEADgAAAAAAAAAGAAAAUG9pbnQA"
+                + "AAAsAAAAAgAAABAAAAAAAAAAAQAEAAIAAAB4AAAAEAAAAAEAAAABAAQAAgAAAHkAAAA="));
+        }
 
         public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -561,6 +614,22 @@ public class Types {
 
         public static final boolean HAS_KEY = false;
 
+        /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeInformation() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "YAAAAAEQAEAoAAAAJAAAABQAAADxrvYRBuNJJlNIy7ZBvN0AOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
+                + "AAAAJAAAABQAAADyU3Rd0P7B21b8gUqS4PEAWAAAAAAAAAAEAAAAAAAAAA=="));
+        }
+
+        /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeObjects() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "tAAAAAIAAADxrvYRBuNJJlNIy7ZBvN0ANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAB"
+                + "AAdlMzNvAAwAAAABAAAAAQBwAJ2baKzyU3Rd0P7B21b8gUqS4PEAVAAAAPJRAgAOAAAAAAAAAAYA"
+                + "AABGcmFtZQAAADgAAAACAAAAFgAAAAAAAAABAAcACAAAAHNlcV9udW0AAAAAABQAAAABAAAAAQBw"
+                + "AAYAAAB0b3BpYwAAAA=="));
+        }
+
         public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
             int _dhPos = 0;
@@ -652,6 +721,22 @@ public class Types {
         public void set_payload(String payload) { this.payload = payload; }
 
         public static final boolean HAS_KEY = true;
+
+        /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeInformation() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "YAAAAAEQAEAoAAAAJAAAABQAAADxfuZqK5Zu/phCwfwmitMAOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
+                + "AAAAJAAAABQAAADyG5q5QcE6uUJd57TkgoIAVgAAAAAAAAAEAAAAAAAAAA=="));
+        }
+
+        /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
+        public static byte[] typeObjects() {
+            return java.util.Base64.getDecoder().decode(String.join("",
+                "sgAAAAIAAADxfuZqK5Zu/phCwfwmitMANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAh"
+                + "AAe4C7d0AAwAAAABAAAAAQBwADIcPPTyG5q5QcE6uUJd57TkgoIAUgAAAPJRAgAPAAAAAAAAAAcA"
+                + "AABCZWFjb24AADYAAAACAAAAEQAAAAAAAAAhAAcAAwAAAGlkAAAAAAAAFgAAAAEAAAABAHAACAAA"
+                + "AHBheWxvYWQAAAA="));
+        }
 
         public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {
             _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);

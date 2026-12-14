@@ -8,13 +8,13 @@ for all supported targets.
 
 - Parse IDL 4.2 per OMG formal/18-01-05
 - Generate correct output for (in priority order):
-  - Zig — type definitions + CDR serialization + TypeObject/TypeIdentifier (primary target, implemented)
-  - C — type definitions + serialization (embedded FFI and standalone use, implemented)
-  - C++11 — type definitions + serialization (formal/25-03-03 v1.0, IDL4-native, implemented)
-  - Java — type definitions + serialization (formal/21-08-01 v1.0, desktop/server only, implemented)
-  - Python 3.10+ — planned
+  - Zig — type definitions + CDR serialization + TypeObjects/TypeIdentifier (primary target, implemented)
+  - C — type definitions + serialization + TypeObjects (embedded FFI and standalone use, implemented)
+  - C++11 — type definitions + serialization + TypeObjects (formal/25-03-03 v1.0, IDL4-native, implemented)
+  - Java — type definitions + serialization + TypeObjects (formal/21-08-01 v1.0, desktop/server only, implemented)
+  - Python 3.10+ — type definitions + serialization + TypeObjects (implemented)
   - C# / .NET — planned
-  - Rust — planned
+  - Rust — type definitions + serialization + TypeObjects (implemented)
 - Generate DCPS abstract API from IDL for bootstrapping a Zig DDS runtime (`--generate-interfaces`)
 - Generate optional typed zzdds topic wrappers for DDS topic structs (`--generate-zzdds-wrappers`)
 - Extensible backend interface so new mappings can be added cleanly
@@ -51,7 +51,7 @@ zig build -Doptimize=ReleaseFast  # optimised release build
 | `--type-prefix <pfx>` | Prefix prepended to all generated type names (all backends) |
 | `--profile <full\|xrce>` | `full` (default) or `xrce` (XCDR1+@final+bounded only) |
 | `--c-header-guard-prefix <pfx>` | Include guard prefix (C, C++ backends) |
-| `--c-export-macro <macro>` | DLL export macro for function declarations (C, C++ backends) |
+| `--c-export-macro <macro>` | DLL export macro for function declarations (C, C++ backends) and C's TypeObject arrays |
 | `--c-pragma-once` | `#pragma once` instead of `#ifndef` guards (C, C++ backends) |
 | `--c-extern-c` | Wrap header in `extern "C" {}` (C backend) |
 | `--cpp-namespace <ns>` | Wrap all output in an outer namespace (C++ backend) |

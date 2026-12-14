@@ -12,6 +12,7 @@ const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const scope_types = @import("../semantic/scope.zig");
 const interface = @import("interface.zig");
+const xtypes = @import("../xtypes/root.zig");
 const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const codec_validation = @import("codec_validation.zig");
@@ -1248,6 +1249,27 @@ const Generator = struct {
         };
     }
 
+    /// `TYPE_INFORMATION` and `TYPE_OBJECTS`, associated constants.
+    fn emitTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
+        if (self.opts.no_typeobject_support) return;
+        const md = (try xtypes.structMetadata(self.alloc, s)) orelse return;
+        defer md.deinit(self.alloc);
+        const indent = try self.alloc.alloc(u8, 4 * (self.depth + 1));
+        defer self.alloc.free(indent);
+        @memset(indent, ' ');
+        const docs = .{
+            "XTypes TypeInformation, the PID_TYPE_INFORMATION value",
+            "TypeIdentifierTypeObjectPairSeq of the type and its dependencies",
+        };
+        inline for (.{ "TYPE_INFORMATION", "TYPE_OBJECTS" }, .{ md.type_information, md.type_objects }, docs) |name, bytes, doc| {
+            const lines = try interface.hexByteLines(self.alloc, bytes, indent);
+            defer self.alloc.free(lines);
+            try self.writeI("/// " ++ doc ++ " (XCDR2 little-endian, no encapsulation).\n");
+            try self.printI("pub const " ++ name ++ ": &'static [u8] = &[\n{s}", .{lines});
+            try self.writeI("];\n");
+        }
+    }
+
     fn emitStructCdrImpl(
         self: *Generator,
         s: *const ir.Struct,
@@ -1277,6 +1299,7 @@ const Generator = struct {
         try self.printI("pub const EXTENSIBILITY: ::zidl_cdr::Extensibility = ::zidl_cdr::Extensibility::{s};\n", .{ext_const});
         try self.printI("pub const HAS_KEY: bool = {s};\n", .{if (has_key) "true" else "false"});
         try self.printI("pub const KEY_HASH_FORCE_MD5: bool = {s};\n", .{if (force_md5) "true" else "false"});
+        try self.emitTypeObjectConsts(s);
 
         // ── serialize ────────────────────────────────────────────────────────
         try self.write("\n");
@@ -3116,6 +3139,31 @@ fn parseAndGenerateRust(
     errdefer out.deinit(alloc);
     try generateFile(alloc, &ir_spec, opts, &out);
     return out.toOwnedSlice(alloc);
+}
+
+test "rust backend: TypeInformation and TypeObject associated constants" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const src = "module M { struct Inner { long v; }; struct T { @key long id; Inner part; }; struct F { fixed<5,2> amount; }; };";
+    const md = try xtypes.testMetadata(alloc, src, "M::T");
+    defer md.deinit(alloc);
+    const code = try parseAndGenerateRust(alloc, src, .{ .input_stem = "t" });
+    defer alloc.free(code);
+    inline for (.{ "TYPE_INFORMATION", "TYPE_OBJECTS" }, .{ md.type_information, md.type_objects }) |name, bytes| {
+        const lines = try interface.hexByteLines(alloc, bytes, "            ");
+        defer alloc.free(lines);
+        const want = try std.fmt.allocPrint(alloc, "        pub const " ++ name ++ ": &'static [u8] = &[\n{s}        ];\n", .{lines});
+        defer alloc.free(want);
+        try testing.expect(std.mem.indexOf(u8, code, want) != null);
+    }
+    // Inner has them too; F, which XTypes 1.3 cannot describe, does not.
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, code, "pub const TYPE_INFORMATION"));
+
+    inline for (.{ interface.Options{ .input_stem = "t", .no_typeobject_support = true }, interface.Options{ .input_stem = "t", .no_typesupport = true } }) |opts| {
+        const without = try parseAndGenerateRust(alloc, src, opts);
+        defer alloc.free(without);
+        try testing.expect(std.mem.indexOf(u8, without, "TYPE_INFORMATION") == null);
+    }
 }
 
 test "rust backend: basic struct, enum, bitmask, and const codegen" {

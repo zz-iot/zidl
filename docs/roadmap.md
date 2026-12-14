@@ -28,12 +28,12 @@ Features*.
 - **XCDR1 `@mutable` data is not PL_CDR.** Peers expect a ParameterList (PL_CDR)
   encoding for XCDR1 samples of mutable types; zidl writes plain CDR1 framing with a
   CDR1 identifier. XCDR2 mutable types are correct (PL_CDR2, EMHEADERs).
-- **TypeObject metadata is computed but only partly emitted.** `src/xtypes/` builds
+- **TypeObject metadata is generated but not yet registered.** `src/xtypes/` builds
   minimal and complete TypeObjects for every type kind, including recursive types, and
   checks them against two independent implementations. `Registry.metadata` also builds each
   struct's TypeInformation (checked against one implementation, for non-recursive types) and
-  TypeObject table. Only the Zig backend emits them. Still to come: constants for
-  C/C++/Java/Python/Rust, and handing them to zzdds (`docs/xtypes_typeobject.md`).
+  TypeObject table, which every backend emits as constants. Still to come: handing them to
+  zzdds (`docs/xtypes_typeobject.md`).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
   exports a separate minimal-object table for its supported final/bounded subset;
   broader coverage, complete metadata and reusable DDS integration remain open.
@@ -277,13 +277,14 @@ OMG C PSM companion struct for unions; fixed-width `uint16_t *` for `wstring`;
 `zidl_fixed_t` for `fixed<D,S>`; opaque `ZidlMap` handle for `map`) live in
 [`design/cabi-type-coverage.md`](design/cabi-type-coverage.md).
 
-### TypeObject encoder (Zig backend only)
+### TypeObject constants
 
-`type_information` / `type_objects` and the minimal `type_object` / `equivalence_hash` are
-emitted only inside `struct` decls; `src/xtypes/` computes them. The opt-in
-typesupport library still uses the minimal encoder through `zig_typeobject.zig`.
-`src/backend/zig_typeobject_proto.zig` is a spike (one hardcoded `@final struct Point`).
-No TypeObject constants in the non-Zig backends yet.
+`src/xtypes/` computes them. Every backend emits a struct's TypeInformation and TypeObject
+table (outside Zig, with the type support); only Zig also emits the minimal `type_object` /
+`equivalence_hash`.
+Constants are emitted for structs only. The opt-in typesupport library still uses the
+minimal encoder through `zig_typeobject.zig`. `src/backend/zig_typeobject_proto.zig` is a
+spike (one hardcoded `@final struct Point`).
 
 ### Embedded / MicroZig / XRCE
 

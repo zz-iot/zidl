@@ -39,6 +39,15 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   TypeObject a TypeLookup server needs for the type), recursive structs included. A member
   named like one of the generated constants is now a generation error
   (`TypeObjectGeneratedNameCollision`) unless `--no-typeobject-support` is given.
+- **TypeInformation and TypeObject tables in every backend.** C, C++, Java, Python and Rust
+  structs get the same two constants, with the type support: `<Type>_type_information` /
+  `<Type>_type_objects` (C), static `type_information` / `type_objects` (C++),
+  `typeInformation()` / `typeObjects()` (Java), `TYPE_INFORMATION` / `TYPE_OBJECTS`
+  (Python, Rust). In C++ and Python a member with one of those names is a generation
+  error when the constants are emitted or hidden (`TypeObjectGeneratedNameCollision`). A
+  derived struct XTypes 1.3 cannot describe hides its base's constants, if any (deleted in
+  C++, null in Java, None in Python). The CLI's warning about types XTypes 1.3 cannot
+  describe now covers every backend that emits the constants.
 - **`case 2: @id(7) string b;` parses**, with the annotation applied to the case member
   (IDL 4.2 §7.4.15.4.2).
 - **`@max` on a non-string member stays a range maximum** instead of being dropped, and
