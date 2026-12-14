@@ -118,7 +118,7 @@ EquivalenceHash(type_object) = MD5(type_object_CDR_bytes)[0..14]
 - Input: serialized XCDR2 LE TypeObject payload, excluding the 4-byte encapsulation header.
   Pass `encoded[encap_header_len..]` to `computeEquivalenceHash`.
 - Output: 14 bytes, used in `TypeIdentifier` when discriminant = `EK_MINIMAL`.
-- This is what other DDS implementations (Cyclone DDS, FastDDS) compare to match types.
+- This is what other DDS implementations compare to match types.
 - Defined in DDS-XTypes §7.3.4.5.
 
 ### type_identifier (zidl convention, not on-wire)
@@ -138,6 +138,12 @@ type_identifier = SHA-256(type_object_CDR_bytes)
 Inside each generated struct body:
 
 ```zig
+pub const type_information: []const u8 = &[_]u8{ … };
+// XCDR2 LE TypeInformation (no encapsulation header): the PID_TYPE_INFORMATION value
+
+pub const type_objects: []const u8 = &[_]u8{ … };
+// XCDR2 LE TypeIdentifierTypeObjectPairSeq: what a TypeLookup server needs to answer
+
 pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, … };
 // Full XCDR2 LE MinimalTypeObject bytes (encap header + payload)
 
@@ -147,6 +153,12 @@ pub const equivalence_hash: [14]u8 = [14]u8{ … };
 pub const type_identifier: [32]u8 = [32]u8{ … };
 // SHA-256 fingerprint — zidl convention only
 ```
+
+A struct that XTypes 1.3 cannot describe gets none of these. A struct with a member of one
+of these names is an error (`TypeObjectGeneratedNameCollision`) unless
+`--no-typeobject-support` is given. A recursive struct gets
+`type_information` and `type_objects` only: its identifier is its component's, not a hash
+of its own object.
 
 ---
 
@@ -422,6 +434,34 @@ warning: no XTypes TypeObject for 'M::G': 'M::F' member 'amount' (fixed-point ty
 
 ---
 
+## TypeInformation and the TypeObject table
+
+`Registry.metadata` returns both buffers for a topic type (1.3 §7.6.3.2.1):
+
+- **`type_information`**: `TypeInformation` (`@mutable`; each member behind an EMHEADER
+  with LC 4) holding a minimal and a complete `TypeIdentifierWithDependencies`:
+  - `typeid_with_size`: the type's own identifier and the size of its TypeObject. A
+    recursive type is announced by its own member identifier (`scc_index` ≥ 1). Read
+    literally, §7.6.3.2.1 asks for the component's identifier here, but that would not say
+    which member is the topic type; the reference implementations announce the member, and
+    zidl does the same deliberately.
+  - `dependent_typeid_count` and `dependent_typeids`: every identifier the type depends on,
+    all listed, so a peer can fetch everything with one `getTypes`. The order is depth-first
+    in reference order (base, discriminant, members, elements), each identifier once.
+    Equal minimal identifiers (aliases of one type, say) appear once.
+  - A strongly connected component is one dependency: its identifier with `scc_index` 0
+    (§7.3.4.9.3), sized as its `TypeObjectSeq`. A recursive type depends on its own
+    component, even one of a single self-referencing struct.
+- **`type_objects`**: one `TypeIdentifierTypeObjectPairSeq`, the minimal pairs and then
+  the complete pairs for the type and every dependency, each identifier once. Component
+  members are listed one by one, so a server can answer a request for a whole component.
+
+Both use XCDR2 little-endian without an encapsulation header, like the TypeObjects. A
+server answers a minimal request with minimal objects, so `complete_to_minimal` is never
+needed.
+
+---
+
 ## Supported / Deferred
 
 | Type | Status |
@@ -429,5 +469,6 @@ warning: no XTypes TypeObject for 'M::G': 'M::F' member 'amount' (fixed-point ty
 | `struct`, `union`, `enum`, `bitmask`, `bitset`, `typedef` | Minimal and complete TypeObjects |
 | Collections (array, sequence, map) | TypeIdentifier only, unless part of a cycle |
 | Recursive types | Strongly connected components (above) |
-| Generated constants | Zig only: a struct's minimal `type_object` and `equivalence_hash`, except for recursive structs (their identifier is the component's; it comes with TypeInformation) |
-| TypeInformation, dependency closure, other backends | Planned |
+| TypeInformation, TypeObject table | `Registry.metadata` (above) |
+| Generated constants | Zig only: a struct's `type_information` and `type_objects`; its minimal `type_object` and `equivalence_hash` unless it is recursive |
+| Other backends, zzdds registration | Planned |
