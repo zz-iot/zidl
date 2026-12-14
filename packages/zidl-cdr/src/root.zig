@@ -1,6 +1,7 @@
-//! Canonical native CDR codec. No C ABI or generated-binding dependency.
+//! Canonical native CDR codec and portable value types.
 const std = @import("std");
 pub const cdr = @import("cdr.zig");
+pub const Binary128 = @import("binary128.zig").Binary128;
 pub const XcdrVersion = cdr.XcdrVersion;
 pub const ByteOrder = cdr.ByteOrder;
 pub const cdr_primitives = @import("cdr_primitives.zig");

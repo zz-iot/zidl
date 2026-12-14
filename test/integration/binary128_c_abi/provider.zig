@@ -1,0 +1,79 @@
+const std = @import("std");
+const bindings = @import("zidl_bindings");
+const Wide = @import("wide_abi").WideAbi;
+const prefix = if (@hasDecl(Wide, "Test_Calc")) "Test_" else "";
+const Calc = @field(Wide, prefix ++ "Calc");
+const Payload = @field(Wide, prefix ++ "Payload");
+const PayloadCAbi = @field(Wide, prefix ++ "PayloadCAbi");
+const Wrapped = @field(Wide, prefix ++ "Wrapped");
+const WrappedCAbi = @field(Wide, prefix ++ "WrappedCAbi");
+
+comptime {
+    Wide.exportCAbi(Provider);
+}
+
+const Provider = struct {
+    pub fn nil(comptime I: type) I {
+        if (I != Calc) @compileError("unexpected interface");
+        return .{ .ptr = bindings.NIL_PTR, .vtable = &vtable };
+    }
+};
+
+const vtable: Calc.Vtable = .{
+    .echo = echo,
+    .echo_payload = echoPayload,
+    .echo_wrapped = echoWrapped,
+    .deinit = deinit,
+    .get_c_abi_handle = getHandle,
+    .get_allocator = getAllocator,
+};
+var receiver: u8 = 0;
+var box: bindings.EntityBox = .{ .ptr = &receiver, .vtable = &vtable };
+
+fn echo(_: *anyopaque, value: f128) f128 {
+    return value;
+}
+
+fn echoPayload(_: *anyopaque, value: *const Payload) Payload {
+    return .{
+        .tag = value.tag ^ 0xff,
+        .value = value.value,
+        .tail = value.tail + 1,
+        .counter = if (value.counter) |count| count + 1 else null,
+    };
+}
+
+fn echoWrapped(ptr: *anyopaque, value: *const Wrapped) Wrapped {
+    return .{ .tag = value.tag, .body = echoPayload(ptr, &value.body) };
+}
+
+fn deinit(_: *anyopaque) void {}
+
+fn getHandle(_: *anyopaque) *anyopaque {
+    return &box;
+}
+
+fn getAllocator(_: *anyopaque) std.mem.Allocator {
+    return std.heap.c_allocator;
+}
+
+export fn test_wide_calc() callconv(.c) *anyopaque {
+    return &box;
+}
+
+export fn test_wide_layout(out: *[7]usize) callconv(.c) void {
+    out.* = .{
+        @sizeOf(PayloadCAbi),
+        @alignOf(PayloadCAbi),
+        @offsetOf(PayloadCAbi, "tag"),
+        @offsetOf(PayloadCAbi, "value"),
+        @offsetOf(PayloadCAbi, "tail"),
+        @sizeOf(WrappedCAbi),
+        @offsetOf(WrappedCAbi, "body"),
+    };
+}
+
+export fn test_wide_default() callconv(.c) @FieldType(PayloadCAbi, "value") {
+    const value: PayloadCAbi = .{};
+    return value.value;
+}

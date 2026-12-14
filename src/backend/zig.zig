@@ -2328,7 +2328,7 @@ const Generator = struct {
     // `pub export fn` parameter/return types for a plain (non-`extern`) struct
     // currently just reuse whatever Zig type this invocation happens to have
     // generated for it (see `cApiTypeRef`'s "other named types" branch) — the
-    // *same* type internal Zig code and the native vtable slot use. Two things
+    // *same* type internal Zig code and the native vtable slot use. Several things
     // can make that type's memory layout disagree with the independently
     // generated public C header (`-b c`, a separate zidl invocation over the
     // same IDL with no visibility into this one) for the exact same logical
@@ -2338,6 +2338,8 @@ const Generator = struct {
     //      here vs. `char *` (an 8-byte pointer) in the C header.
     //   2. An `@optional` member is `?T` here vs. the bare value gated by a
     //      `_present` bit in the C header.
+    //   3. A scalar `long double` is native `f128` here and a byte-aligned
+    //      `ZidlCdrBinary128` struct in the C header.
     //
     // Any one, alone, means a C/C++/Java caller building a value against
     // the public header and a `pub export fn` reading it as this type read
@@ -2436,12 +2438,11 @@ const Generator = struct {
     }
 
     /// The mirror's own field type for `tr` — `?[*:0]const u8` for an
-    /// unbounded string, the nested mirror type name for a struct needing
-    /// one, otherwise identical to the internal type (`typeRefToZig`):
-    /// scalars/enums/bitmask/bitset/sequences/bounded strings are already
-    /// C-ABI-safe as-is.
+    /// unbounded string, portable binary128 for `long double`, or a nested
+    /// mirror for a struct that needs one. Other fields reuse their native type.
     fn cApiMirrorFieldType(self: *Generator, tr: ir.TypeRef) ![]u8 {
-        switch (tr) {
+        if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, "zidl_cdr.Binary128");
+        switch (resolveAlias(tr)) {
             .string => |bound| if (bound == null) return self.alloc.dupe(u8, "?[*:0]const u8"),
             else => {},
         }
@@ -2473,7 +2474,7 @@ const Generator = struct {
             // Each element in its C layout: a C string, or its mirror.
             const elem = try self.cApiMirrorFieldType(m.type_ref);
             defer self.alloc.free(elem);
-            const elem_default: []const u8 = if (isUnboundedString(m.type_ref)) "null" else ".{}";
+            const elem_default: []const u8 = if (isUnboundedString(resolveAlias(m.type_ref))) "null" else ".{}";
             try self.print("    {s}: ", .{m.name});
             for (m.dimensions) |d| try self.print("[{d}]", .{d});
             try self.print("{s} = ", .{elem});
@@ -2484,7 +2485,7 @@ const Generator = struct {
             return;
         }
         if (m.annotations.is_optional) {
-            switch (m.type_ref) {
+            switch (resolveAlias(m.type_ref)) {
                 .base => {},
                 else => {
                     try self.ind();
@@ -2507,7 +2508,15 @@ const Generator = struct {
         const field_type = try self.cApiMirrorFieldType(m.type_ref);
         defer self.alloc.free(field_type);
         try self.ind();
-        if (std.mem.eql(u8, field_type, "?[*:0]const u8")) {
+        if (isBinary128Scalar(m.type_ref)) {
+            if (m.annotations.default_value) |dv| {
+                const default = try self.formatDefaultValueZig(dv, m.type_ref);
+                defer self.alloc.free(default);
+                try self.print("    {s}: {s} = .fromFloat({s}),\n", .{ m.name, field_type, default });
+            } else {
+                try self.print("    {s}: {s} = .{{}},\n", .{ m.name, field_type });
+            }
+        } else if (std.mem.eql(u8, field_type, "?[*:0]const u8")) {
             try self.print("    {s}: {s} = null,\n", .{ m.name, field_type });
         } else if (m.annotations.default_value) |dv| {
             const dv_str = try self.formatDefaultValueZig(dv, m.type_ref);
@@ -2527,7 +2536,7 @@ const Generator = struct {
             if (try self.cApiArrayElemDiffers(m.type_ref)) {
                 // An optional one is a compile error in the mirror type.
                 if (m.annotations.is_optional) return;
-                if (isUnboundedString(m.type_ref)) {
+                if (isUnboundedString(resolveAlias(m.type_ref))) {
                     return self.emitCApiMirrorArrayLoop(m, "out", "c", "_o.* = if (_i.*) |_p| (zidlCAbiFreeAllocator().dupe(u8, std.mem.span(_p)) catch \"\") else \"\";");
                 }
                 const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
@@ -2555,7 +2564,12 @@ const Generator = struct {
             );
             return;
         }
-        switch (m.type_ref) {
+        if (isBinary128Scalar(m.type_ref)) {
+            try self.ind();
+            try self.print("    out.{s} = c.{s}.toFloat();\n", .{ m.name, m.name });
+            return;
+        }
+        switch (resolveAlias(m.type_ref)) {
             .string => |bound| if (bound == null) {
                 try self.ind();
                 try self.print(
@@ -2595,7 +2609,7 @@ const Generator = struct {
         if (m.dimensions.len > 0) {
             if (try self.cApiArrayElemDiffers(m.type_ref)) {
                 if (m.annotations.is_optional) return;
-                if (isUnboundedString(m.type_ref)) {
+                if (isUnboundedString(resolveAlias(m.type_ref))) {
                     return self.emitCApiMirrorArrayLoop(m, "out", "v", "_o.* = zidlCAbiDupeCStr(_i.*);");
                 }
                 const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
@@ -2619,7 +2633,12 @@ const Generator = struct {
             );
             return;
         }
-        switch (m.type_ref) {
+        if (isBinary128Scalar(m.type_ref)) {
+            try self.ind();
+            try self.print("    out.{s} = .fromFloat(v.{s});\n", .{ m.name, m.name });
+            return;
+        }
+        switch (resolveAlias(m.type_ref)) {
             .string => |bound| if (bound == null) {
                 try self.ind();
                 try self.print("    out.{s} = zidlCAbiDupeCStr(v.{s});\n", .{ m.name, m.name });
@@ -2653,7 +2672,7 @@ const Generator = struct {
         if (m.annotations.is_optional) return;
         if (m.dimensions.len > 0) {
             if (!try self.cApiArrayElemDiffers(m.type_ref)) return;
-            if (isUnboundedString(m.type_ref)) {
+            if (isUnboundedString(resolveAlias(m.type_ref))) {
                 return self.emitCApiMirrorArrayLoop(m, "out", null, "zidlCAbiFreeCStr(_o.*);");
             }
             const mirror_name = (try self.cApiMirrorTypeName(m.type_ref)).?;
@@ -2662,7 +2681,7 @@ const Generator = struct {
             defer self.alloc.free(stmt);
             return self.emitCApiMirrorArrayLoop(m, "out", null, stmt);
         }
-        switch (m.type_ref) {
+        switch (resolveAlias(m.type_ref)) {
             .string => |bound| if (bound == null) {
                 try self.ind();
                 try self.print("    zidlCAbiFreeCStr(out.{s});\n", .{m.name});
@@ -2686,7 +2705,7 @@ const Generator = struct {
     /// C layout: an unbounded string (`char *` there) or a struct with a
     /// mirror. Such an array is mirrored element by element.
     fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
-        return isUnboundedString(tr) or try self.cApiMirrorWanted(tr);
+        return isUnboundedString(resolveAlias(tr)) or try self.cApiMirrorWanted(tr);
     }
 
     /// Runs `stmt` for each element of array member `m`, across all its
@@ -2739,9 +2758,11 @@ const Generator = struct {
     fn emitStructCApiMirror(self: *Generator, s: *const ir.Struct) !void {
         if (!structCApiLayoutDiffers(s)) return;
         const has_present = structHasOptionalMember(s);
+        const name = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, s.name });
+        defer self.alloc.free(name);
 
         try self.ind();
-        try self.print("pub const {s}CAbi = extern struct {{\n", .{s.name});
+        try self.print("pub const {s}CAbi = extern struct {{\n", .{name});
         if (has_present) {
             try self.ind();
             try self.write("    _present: u64 = 0,\n");
@@ -2751,9 +2772,9 @@ const Generator = struct {
         try self.write("};\n\n");
 
         try self.ind();
-        try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ s.name, s.name, s.name });
+        try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ name, name, name });
         try self.ind();
-        try self.print("    var out: {s} = .{{}};\n", .{s.name});
+        try self.print("    var out: {s} = .{{}};\n", .{name});
         for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
         try self.ind();
         try self.write("    return out;\n");
@@ -2761,15 +2782,15 @@ const Generator = struct {
         try self.write("}\n\n");
 
         try self.ind();
-        try self.print("pub fn {s}ToCAbi(v: *const {s}, out: *{s}CAbi) void {{\n", .{ s.name, s.name, s.name });
+        try self.print("pub fn {s}ToCAbi(v: *const {s}, out: *{s}CAbi) void {{\n", .{ name, name, name });
         try self.ind();
-        try self.print("    {s}CAbiFree(out);\n", .{s.name});
+        try self.print("    {s}CAbiFree(out);\n", .{name});
         for (s.members, 0..) |m, idx| try self.emitCApiMirrorToCAbiField(s, m, idx);
         try self.ind();
         try self.write("}\n\n");
 
         try self.ind();
-        try self.print("pub fn {s}CAbiFree(out: *{s}CAbi) void {{\n", .{ s.name, s.name });
+        try self.print("pub fn {s}CAbiFree(out: *{s}CAbi) void {{\n", .{ name, name });
         for (s.members) |m| try self.emitCApiMirrorFreeField(m);
         try self.ind();
         try self.write("    out.* = .{};\n");
@@ -2803,8 +2824,8 @@ const Generator = struct {
         if (try self.cApiMirrorTypeName(ir.TypeRef{ .named = .{ .struct_ = @constCast(s) } })) |mirror_name| {
             defer self.alloc.free(mirror_name);
             try self.print(
-                "pub export fn {s}_free(v: *{s}) callconv(.c) void {{ {s}CAbiFree(v); }}\n\n",
-                .{ c_name, mirror_name, s.name },
+                "pub export fn {s}_free(v: *{s}) callconv(.c) void {{ {s}{s}CAbiFree(v); }}\n\n",
+                .{ c_name, mirror_name, pfx, s.name },
             );
             return;
         }
@@ -3371,6 +3392,7 @@ const Generator = struct {
             }
         }
 
+        const ret_is_binary128 = if (op.return_type) |rt| isBinary128Scalar(rt) else false;
         const ret_is_entity = if (op.return_type) |rt| typeRefIsEntityInterface(rt) else false;
         const ret_mirror_name = if (op.return_type) |rt| try self.cApiMirrorTypeName(rt) else null;
         defer if (ret_mirror_name) |mn| self.alloc.free(mn);
@@ -3399,10 +3421,10 @@ const Generator = struct {
         // here: the boxing loop below still needs to run afterward, and a
         // `return` already exits the function. Capture it instead and
         // return it for real once boxing is done.
-        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param) and !ret_is_entity and ret_mirror_name == null and !is_void_ret;
+        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param) and !ret_is_entity and !ret_is_binary128 and ret_mirror_name == null and !is_void_ret;
 
         try self.ind();
-        if (ret_is_entity or ret_mirror_name != null) {
+        if (ret_is_entity or ret_is_binary128 or ret_mirror_name != null) {
             try self.write("    const _r = ");
         } else if (defer_plain_return) {
             try self.write("    const _ret_status = ");
@@ -3422,6 +3444,8 @@ const Generator = struct {
             if (mode != .static or pi > 0) try self.write(", ");
             if (typeRefIsEntitySequence(p.type_ref)) {
                 try self.print("&_native_{s}", .{p.name});
+            } else if (isBinary128Scalar(p.type_ref)) {
+                try self.print("{s}.toFloat()", .{p.name});
             } else if (typeRefIsEntityInterface(p.type_ref)) {
                 const pzig = try self.typeRefToZig(p.type_ref);
                 defer self.alloc.free(pzig);
@@ -3521,6 +3545,9 @@ const Generator = struct {
 
         if (ret_is_entity) {
             try self.emitCApiEntityReturn();
+        } else if (ret_is_binary128) {
+            try self.ind();
+            try self.write("    return .fromFloat(_r);\n");
         } else if (ret_mirror_name) |mn| {
             try self.ind();
             try self.print("    var _mir_ret: {s} = .{{}};\n", .{mn});
@@ -3718,6 +3745,10 @@ const Generator = struct {
     // that narrowing on top of the native functions above.
 
     fn cApiExportTypeRef(self: *Generator, tr: ir.TypeRef, mode: ir.ParamMode) ![]u8 {
+        if (isBinary128Scalar(tr)) {
+            if (mode != .in_) return error.UnsupportedLongDoubleCdrValue;
+            return self.alloc.dupe(u8, "zidl_cdr.Binary128");
+        }
         if (typeRefIsEntityInterface(tr)) return self.alloc.dupe(u8, "*anyopaque");
         if (typeRefIsEntitySequence(tr)) return self.alloc.dupe(u8, "*anyopaque");
         // A plain struct needing a C-ABI mirror (see that section's doc
@@ -3744,6 +3775,7 @@ const Generator = struct {
     }
 
     fn cApiExportRetType(self: *Generator, ret: ir.TypeRef) ![]u8 {
+        if (isBinary128Scalar(ret)) return self.alloc.dupe(u8, "zidl_cdr.Binary128");
         // NULL stands for a nil entity.
         if (typeRefIsEntityInterface(ret)) return self.alloc.dupe(u8, "?*anyopaque");
         // A by-value return of a plain struct needing a C-ABI mirror (see
@@ -9782,7 +9814,21 @@ fn structHasUnboundedString(s: *const ir.Struct) bool {
 /// `@optional` member (`?T` here, a `_present` bit there), in it or in a
 /// struct member, transitively.
 fn structCApiLayoutDiffers(s: *const ir.Struct) bool {
-    return structHasUnboundedString(s) or structHasOptionalDeep(s);
+    return structHasUnboundedString(s) or structHasOptionalDeep(s) or structHasBinary128(s);
+}
+
+fn isBinary128Scalar(tr: ir.TypeRef) bool {
+    const resolved = resolveAlias(tr);
+    return resolved == .base and resolved.base == .long_double;
+}
+
+fn structHasBinary128(s: *const ir.Struct) bool {
+    for (s.members) |m| {
+        if (isBinary128Scalar(m.type_ref)) return true;
+        const resolved = resolveAlias(m.type_ref);
+        if (resolved == .named and resolved.named == .struct_ and structHasBinary128(resolved.named.struct_)) return true;
+    }
+    return false;
 }
 
 fn structHasOptionalDeep(s: *const ir.Struct) bool {
@@ -13722,10 +13768,11 @@ fn booleanLabelsExhaustive(discriminant: ir.TypeRef, cases: []const ir.UnionCase
 
 fn validateCodecMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
     const c_abi = opts.zig_generate_c_api or itemsHaveCallbackInterfaceOperations(spec.items);
-    // A native f128 does not share the C binary128 aggregate's layout or calling convention.
+    // Only the scalar positions with explicit C ABI conversions can cross.
     if (c_abi) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = false,
         .check_interface_types = true,
+        .zig_c_abi_scalar_binary128 = opts.zig_generate_c_api,
     });
     try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = !opts.no_typesupport,
@@ -13734,13 +13781,44 @@ fn validateCodecMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: in
     });
 }
 
+test "zig_backend: binary128 C ABI mirrors follow the type prefix" {
+    var out = try testGenOpts(
+        \\module Wide {
+        \\    typedef string Label;
+        \\    struct Payload { long double value; Label label_text; };
+        \\    interface Calc { Payload echo(in Payload input); };
+        \\};
+    , "wide", .{
+        .generate_interfaces = true,
+        .zig_generate_c_api = true,
+        .no_typesupport = true,
+        .type_prefix = "Test_",
+    });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "pub const Test_PayloadCAbi = extern struct"));
+    try testing.expect(has(out.items, "pub fn Test_PayloadFromCAbi(c: *const Test_PayloadCAbi) Test_Payload"));
+    try testing.expect(has(out.items, "label_text: ?[*:0]const u8 = null"));
+    try testing.expect(has(out.items, "if (c.label_text) |_p|"));
+    try testing.expect(has(out.items, "zidlCAbiDupeCStr(v.label_text)"));
+    try testing.expect(has(out.items, "zidlCAbiFreeCStr(out.label_text)"));
+    try testing.expect(has(out.items, "Test_PayloadCAbiFree(out);"));
+    try testing.expect(has(out.items, "input: ?*const Wide.Test_PayloadCAbi) callconv(.c) Wide.Test_PayloadCAbi"));
+}
+
 test "zig_backend: binary128 is refused before generating an incompatible C ABI" {
     const sources = [_][]const u8{
         "struct S { @optional long double value; };",
-        "typedef long double Quad; interface Calc { Quad scale(in Quad x); };",
-        "struct Payload { long double value; }; interface Calc { void submit(in Payload p); };",
+        "typedef long double Quad; interface Calc { void edit(inout Quad x); };",
+        "struct Payload { long double value; }; interface Calc { void submit(out Payload p); };",
+        "struct Payload { long double value; }; struct S { sequence<Payload> values; };",
+        "typedef sequence<long double> Values;",
+        "struct Payload { long double value; }; struct S : Payload { long other; };",
+        "typedef long double QuadArray[2]; struct S { QuadArray values; };",
+        "@callback interface Notice { void value(in long double x); };",
+        "struct Payload { long double value; }; @callback interface Notice { void value(in Payload p); };",
         "interface Calc { attribute long double factor; };",
-        "interface Base { void submit(in long double x); }; interface Derived : Base {};",
+        "interface Calc { struct Payload { long double value; }; Payload echo(in Payload input); };",
+        "interface Base { void submit(out long double x); }; interface Derived : Base {};",
     };
     for (sources) |source| {
         try testing.expectError(error.UnsupportedLongDoubleCdrValue, testGenOpts(source, "wide", .{

@@ -2311,6 +2311,63 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Cross-check Zig's generated C ABI against an independently generated C header.
+    {
+        const dir = "test/integration/binary128_c_abi/";
+        const source = b.path(dir ++ "wide_abi.idl");
+        const variants = [_]struct { name: []const u8, gen_args: []const []const u8, flags: []const []const u8 }{
+            .{ .name = "zidl-binary128-c-abi", .gen_args = &.{}, .flags = &.{ "-std=c11", "-Wall", "-Werror" } },
+            .{
+                .name = "zidl-binary128-c-abi-prefixed",
+                .gen_args = &.{ "--type-prefix", "Test_" },
+                .flags = &.{ "-std=c11", "-Wall", "-Werror", "-DWIDE_ABI_PREFIXED" },
+            },
+        };
+        for (variants) |variant| {
+            const zig_gen = gens.run();
+            zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--no-typesupport", "--no-typeobject-support" });
+            zig_gen.addArgs(variant.gen_args);
+            zig_gen.addArg("-o");
+            const zig_dir = zig_gen.addOutputDirectoryArg(b.fmt("{s}-zig", .{variant.name}));
+            zig_gen.addFileArg(source);
+            const zig_module = b.createModule(.{
+                .root_source_file = zig_dir.path(b, "wide_abi.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+            });
+            const provider = b.addLibrary(.{
+                .name = b.fmt("{s}-provider", .{variant.name}),
+                .linkage = .static,
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(dir ++ "provider.zig"),
+                    .target = target,
+                    .sanitize_thread = sanitize_thread,
+                    .link_libc = true,
+                    .imports = &.{ .{ .name = "wide_abi", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+                }),
+            });
+            const c_gen = gens.run();
+            c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport" });
+            c_gen.addArgs(variant.gen_args);
+            c_gen.addArg("-o");
+            const c_dir = c_gen.addOutputDirectoryArg(b.fmt("{s}-c", .{variant.name}));
+            c_gen.addFileArg(source);
+            const consumer = b.createModule(.{
+                .root_source_file = null,
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+            });
+            consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = variant.flags });
+            consumer.addIncludePath(c_dir);
+            consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+            consumer.linkLibrary(provider);
+            const test_exe = b.addExecutable(.{ .name = variant.name, .root_module = consumer });
+            binary128_step.dependOn(&b.addRunArtifact(test_exe).step);
+        }
+    }
+
     // ── XCDR known-answer checks ──────────────────────────────────────────────
     // test/integration/xcdr_known_answer/ka.idl covers every collection kind
     // (primitive / non-primitive / nested / array-typedef elements, multi-
