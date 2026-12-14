@@ -38,6 +38,7 @@ const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const interface = @import("interface.zig");
 const zig_to = @import("zig_typeobject.zig");
+const xtypes_mod = @import("../xtypes/root.zig");
 const canonical = @import("canonical_key.zig");
 const cdr_skip = @import("cdr_skip.zig");
 
@@ -298,8 +299,11 @@ const Generator = struct {
     /// interface `emitItems` has emitted in the current module scope, which
     /// that scope's `exportCAbi` calls (see `emitModuleCApiExport`).
     cabi_helpers: std.ArrayListUnmanaged([]u8) = .empty,
+    /// TypeObjects computed so far; created on first use.
+    xtypes: ?xtypes_mod.Registry = null,
 
     fn deinit(self: *Generator) void {
+        if (self.xtypes) |*reg| reg.deinit();
         self.callback_structs.deinit(self.alloc);
         for (self.cabi_helpers.items) |h| self.alloc.free(h);
         self.cabi_helpers.deinit(self.alloc);
@@ -7807,8 +7811,20 @@ const Generator = struct {
 
     /// Emit `type_object`, `equivalence_hash`, and `type_identifier` constants
     /// inside the struct body.  The bytes are computed at code-gen time.
+    /// Nothing is emitted for a struct XTypes 1.3 cannot describe; the CLI
+    /// warns about those (`xtypes.Registry.diagnostic`).
     fn emitStructTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
-        const bytes = try zig_to.encodeMinimalStruct(self.alloc, s);
+        if (self.xtypes == null) self.xtypes = xtypes_mod.Registry.init(self.alloc);
+        const td: ir.TypeDecl = .{ .struct_ = @constCast(s) };
+        const entry = self.xtypes.?.get(.minimal, td) catch |err| switch (err) {
+            error.Undescribable => return,
+            else => |e| return e,
+        };
+        // A recursive type's identifier is its component's, not a hash of its
+        // object, and its object needs the component's other objects; both
+        // come with TypeInformation.
+        if (entry.ident == .scc) return;
+        const bytes = try zig_to.minimalObject(self.alloc, &self.xtypes.?, td);
         defer self.alloc.free(bytes);
 
         const eq_hash = zig_to.computeEquivalenceHash(bytes[zig_to.encap_header_len..]);
@@ -10772,6 +10788,21 @@ test "zig_backend: typeobject constants present for struct" {
     try testing.expect(has(s, "0xF1"));
     // TK_STRUCTURE = 0x51
     try testing.expect(has(s, "0x51"));
+}
+
+test "zig_backend: typeobject constants only for types with a hash identifier" {
+    // F has no XTypes 1.3 description; Node's identifier is its recursive
+    // component's. Only User, which merely refers to Node, gets constants.
+    var out = try testGen(
+        \\struct F { fixed<9,2> amount; };
+        \\struct Node; struct Node { long v; sequence<Node> kids; };
+        \\struct User { Node n; };
+    , "rec");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "pub const equivalence_hash: [14]u8 ="));
+    const user = std.mem.indexOf(u8, s, "pub const User = ").?;
+    try testing.expect(std.mem.indexOf(u8, s, "pub const equivalence_hash").? > user);
 }
 
 test "zig_backend: typeobject no_typeobject_support suppresses constants" {

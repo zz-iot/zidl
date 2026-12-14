@@ -777,6 +777,12 @@ fn processFile(
         try zidl.backend.validateXrce(&ir_spec, stderr);
     }
 
+    // Types the generated TypeObject constants leave out (Zig emits them).
+    if (std.mem.eql(u8, opts.backend, "zig") and !opts.no_typeobject_support and opts.profile != .xrce) {
+        try zidl.xtypes.warnUndescribable(alloc, ir_spec.items, stderr);
+        try stderr.flush();
+    }
+
     if (opts.zig_typesupport_library and (!std.mem.eql(u8, opts.backend, "zig") or opts.profile != .full or opts.split_files or opts.no_typesupport or opts.no_typeobject_support or opts.pl_cdr or opts.type_prefix.len != 0 or opts.zig_idiomatic_enums or opts.default_extensibility != .final))
         return error.TypesupportLibraryIncompatibleOptions;
 

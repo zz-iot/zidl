@@ -1565,13 +1565,18 @@ pub const Parser = struct {
             return self.fail(start, "expected 'case' or 'default' label in union", .{});
         }
 
+        // Annotations may also prefix the element itself (IDL 4.2 7.4.15.4.2:
+        // an annotation prefixes the element under annotation).
+        const element_annotations = try self.parseAnnotations();
+        const all_annotations = if (element_annotations.len == 0) annotations else if (annotations.len == 0) element_annotations else try std.mem.concat(self.alloc, ast.AnnotationAppl, &.{ annotations, element_annotations });
+
         // Element spec: <type_spec> <declarator>.
         const type_spec = try self.parseTypeSpec();
         const declarator = try self.parseDeclarator();
         const end = try self.expect(.semi);
 
         return .{
-            .annotations = annotations,
+            .annotations = all_annotations,
             .labels = try labels.toOwnedSlice(self.alloc),
             .type_spec = type_spec,
             .declarator = declarator,

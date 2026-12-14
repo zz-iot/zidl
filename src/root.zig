@@ -15,6 +15,7 @@ pub const preprocessor = @import("preprocessor.zig");
 pub const parser = @import("parser.zig"); // phase 2
 pub const semantic = @import("semantic/root.zig"); // phase 3
 pub const ir = @import("ir/root.zig"); // phase 4 IR
+pub const xtypes = @import("xtypes/root.zig"); // XTypes TypeObjects
 pub const backend = @import("backend/root.zig"); // phase 5+
 pub const test_corpus = @import("test_corpus.zig"); // integration corpus
 

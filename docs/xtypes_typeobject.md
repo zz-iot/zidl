@@ -1,7 +1,9 @@
 # TypeIdentifier / TypeObject Reference
 
 Extracted from DDS-XTypes v1.3 (formal/20-02-04), Annex B and §7.3.4.
-Implementation: `src/backend/zig_typeobject.zig`, `packages/zidl-xtypes/src/root.zig`.
+Implementation: `src/xtypes/root.zig` (minimal and complete TypeObjects and identifiers for
+every IR type, backend-neutral), `src/backend/zig_typeobject.zig` (Zig constants),
+`packages/zidl-xtypes/src/root.zig` (constants).
 
 ---
 
@@ -165,6 +167,7 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
         (MinimalTypeDetail is @final and empty — nothing written)
       [sequence<MinimalStructMember>]:
         [4]  count (u32, 4-byte aligned)
+        Members in declaration order (member_index, §7.3.4.5), not member_id order.
         for each member:
           [MinimalStructMember — @appendable]:
             [4]  DHEADER
@@ -176,8 +179,10 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
               [4]  name_hash ([4]u8, no alignment — written as raw bytes)
 ```
 
-**member_id** rule: use `@id` annotation value if present; otherwise use the member's
-0-based index counting from the first member of the root base class (inheritance flattening).
+**member_id** rule: the resolved member id — `@id` if present, the name hash under
+`@autoid(HASH)` (or `@hashid`), otherwise the 0-based index counting from the first member of
+the root base class (inheritance flattening). `@autoid(HASH)` also sets `IS_AUTOID_HASH`
+(0x10) in the struct flags.
 
 ---
 
@@ -235,7 +240,7 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
           [1+…]  type_id TypeIdentifier (discriminant type)
       [sequence<MinimalUnionMember>]:
         [4]  count (u32, 4-byte aligned)
-        Members ordered by member_id ascending.
+        Members in declaration order (member_index, §7.3.4.5).
         for each member:
           [MinimalUnionMember — @appendable]:
             [4]  DHEADER
@@ -250,7 +255,9 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
               [4]  name_hash ([4]u8)
 ```
 
-**default arm**: empty `labels` slice in IR → `IS_DEFAULT` flag set, `label_seq` count = 0.
+**default arm**: a `default` label (or an empty `labels` slice) → `IS_DEFAULT` flag set,
+`label_seq` holds the arm's other labels. Labels outside the `int32` range make the union
+undescribable (see below).
 **enumerator labels**: resolved to numeric value by looking up the discriminant's enum IR node.
 
 ---
@@ -302,7 +309,8 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
         [4]  DHEADER (payload = 0)
       [sequence<MinimalBitfield>]:
         [4]  count (u32, 4-byte aligned)  — one entry per name (multi-name fields → N entries)
-        Ordered by bit position (accumulated from field 0).
+        Ordered by bit position (accumulated from field 0; an unnamed field only
+        reserves its bits).
         for each named bitfield:
           [MinimalBitfield — @appendable]:
             [4]  DHEADER
@@ -310,7 +318,9 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
               [2]  position (u16, starting bit index)
               [2]  flags (BitsetMemberFlag u16 = 0, unused)
               [1]  bitcount (octet = field.bits)
-              [1]  holder_type (TypeKind; TK_BOOLEAN for null/single-bit type_ref)
+              [1]  holder_type (TypeKind of an explicit `bitfield<N, T>`; otherwise IDL
+                   4.2's default: TK_BOOLEAN for 1 bit, TK_BYTE 2–8, TK_UINT16 9–16,
+                   TK_UINT32 17–32, TK_UINT64 33–64)
             [4]  name_hash ([4]u8, written directly)
 ```
 
@@ -329,12 +339,85 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
 | `sequence<T,B>` B>=256 | `TI_PLAIN_SEQUENCE_LARGE` | PlainCollectionHeader + LBound(u32) + elem TI |
 | Array (all dims<256) | `TI_PLAIN_ARRAY_SMALL` | PlainCollectionHeader + SBoundSeq + elem TI |
 | Array (any dim>=256) | `TI_PLAIN_ARRAY_LARGE` | PlainCollectionHeader + LBoundSeq + elem TI |
-| Named type | `EK_MINIMAL` | 14-byte EquivalenceHash |
+| `map<K,V,B>` B<256 | `TI_PLAIN_MAP_SMALL` | PlainCollectionHeader + SBound + value TI + key_flags (u16) + key TI |
+| `map<K,V,B>` B>=256 | `TI_PLAIN_MAP_LARGE` | PlainCollectionHeader + LBound + value TI + key_flags (u16) + key TI |
+| Named type | `EK_MINIMAL` / `EK_COMPLETE` | 14-byte EquivalenceHash |
+| Type in a cycle | `TI_STRONGLY_CONNECTED_COMPONENT` | 3 pad + DHEADER(24) + EK + 14-byte hash + pad + scc_length (i32) + scc_index (i32) |
 
 **PlainCollectionHeader** (@final struct, no DHEADER):
 ```
-[1]  equiv_kind   (EK_BOTH for fully-descriptive elements; EK_MINIMAL otherwise)
+[1]  equiv_kind   (EK_BOTH for fully-descriptive elements; else EK_MINIMAL / EK_COMPLETE)
 [2]  element_flags (u16 = TRY_CONSTRUCT_DISCARD = 0x0001, 2-byte aligned)
+```
+
+---
+
+## Complete TypeObjects
+
+Complete objects follow the same layouts with `CompleteTypeDetail` (the qualified type name)
+and `CompleteMemberDetail` (the member name) in place of name hashes. They carry XTypes 1.3's
+built-in annotations only (decision 5 in the TypeObject project; custom annotations and
+`@default` have no 1.3 slot):
+
+| Annotation | Where |
+|---|---|
+| `@verbatim` | `CompleteTypeDetail.ann_builtin` (first one only; defaults `BEFORE_DECLARATION`, `*`) |
+| `@unit`, `@min`, `@max`, `@range` | `CompleteMemberDetail.ann_builtin` (constant expressions are evaluated; the value kind follows the value: integers → INT32/INT64/UINT64, floats → FLOAT64/FLOAT128, `char`/`wchar` → CHAR8/CHAR16, strings → STRING8/STRING16, an enumerator of the member's enum type → ENUM) |
+| `@hashid` | `ann_builtin.hash_id` (`""` when bare) |
+| `@external` | `IS_EXTERNAL` member flag (minimal too) |
+| `@try_construct` | `TRY_CONSTRUCT` member flag bits (DISCARD 1, USE_DEFAULT 2, TRIM 3) |
+
+---
+
+## Recursive types (strongly connected components)
+
+Types that refer to each other, directly or through collections, form a strongly connected
+component (§7.3.4.9) and share one `TI_STRONGLY_CONNECTED_COMPONENT` hash:
+
+- **Members** are the named types *and the anonymous sequences, arrays and maps* in the cycle
+  (§7.3.4.8.1 / Figure 22: `TreeNode` and `sequence<TreeNode>`). `struct Node {
+  sequence<Node> kids; }` is a component of two. An anonymous collection in a cycle gets its
+  own Minimal/Complete Sequence, Array or Map TypeObject: no detail for sequences and maps
+  (anonymous types have no name, XTypes 1.4 §7.2.2.2.2), an empty name in the array header's
+  required detail, and `TRY_CONSTRUCT_DISCARD` element flags. Anonymous collections outside
+  any cycle stay plain types with no TypeObject.
+- **Order**: by sort label (§7.3.4.9.2 step 4b; spelled out by 1.4 §7.3.3.10.2). A named
+  type's label is its qualified name; an anonymous type's is its container's label plus
+  `.member`, `.t` (aliased type), `.s` / `.a` (sequence / array element) or `.k` / `.v` (map
+  key / value), e.g. `M::Q.grid.a`. `scc_index` is 1-based.
+- **Hash**: the objects are built with zero-hash component identifiers, serialized as an XCDR2
+  `TypeObjectSeq` (DHEADER, count, each object 4-aligned — rule (12) gives sequences of
+  non-primitive elements a DHEADER), and hashed with MD5 (first 14 bytes). The published
+  objects are rebuilt with the final identifiers; a receiver zeroes them again to check.
+- Each declarator is its own position: `sequence<sequence<Q> > a, b;` has four anonymous types.
+- A type that refers to itself with no collection in between (`@external S next;`) is a
+  component of one.
+
+**Interop**: one independent implementation builds components the same way and matches byte
+for byte, except that it labels anonymous types by member id (`M::S.0.s`) where the spec uses
+the member name, and names the anonymous array in a complete array header. The two differ only
+for a struct with two or more anonymous members in one component declared out of alphabetical
+order, or an anonymous array in a cycle (complete objects). Another leaves anonymous
+collections out of components, treats a self-referencing struct as a component of one, and
+hashes the sequence without its DHEADER, so it rejects these identifiers.
+
+---
+
+## Types XTypes 1.3 cannot describe
+
+A type that is, or reaches, one of these gets no TypeObject and no identifier (never a
+`TK_NONE` placeholder): `fixed<D,S>` (1.3 has no fixed-point type; 1.4 adds one), `native`,
+`any` / `Object` / `ValueBase`, exceptions, interfaces, bitset inheritance, union labels or
+enumerator values outside `int32`, bounds above `uint32`, names over 256 characters, bitfield
+positions beyond 16 bits and `@min` / `@max` values the annotation union cannot hold: `fixed`
+values, names that are not enumerators of the member's enumerated type, integers outside
+`int64`..`uint64`, `wchar` values that are not BMP code points (surrogates included), wide
+strings with lone surrogates, strings over 128 bytes and wide strings over 128 UTF-16 code
+units. Codecs are still generated. The CLI (`-b zig`, unless `--no-typeobject-support` or the
+XRCE profile) prints one warning per struct, naming the member:
+
+```
+warning: no XTypes TypeObject for 'M::G': 'M::F' member 'amount' (fixed-point types have no XTypes 1.3 type)
 ```
 
 ---
@@ -343,10 +426,8 @@ pub const type_identifier: [32]u8 = [32]u8{ … };
 
 | Type | Status |
 |---|---|
-| `struct` | Full MinimalTypeObject |
-| `enum` | Full MinimalTypeObject |
-| `union` | Full MinimalTypeObject |
-| `bitmask` | Full MinimalTypeObject |
-| `bitset` | Full MinimalTypeObject |
-| `typedef` / alias | Deferred |
-| Collections (array, sequence) | TypeIdentifier only (inline in member TI) |
+| `struct`, `union`, `enum`, `bitmask`, `bitset`, `typedef` | Minimal and complete TypeObjects |
+| Collections (array, sequence, map) | TypeIdentifier only, unless part of a cycle |
+| Recursive types | Strongly connected components (above) |
+| Generated constants | Zig only: a struct's minimal `type_object` and `equivalence_hash`, except for recursive structs (their identifier is the component's; it comes with TypeInformation) |
+| TypeInformation, dependency closure, other backends | Planned |

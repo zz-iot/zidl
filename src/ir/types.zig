@@ -63,6 +63,8 @@ pub const AutoId = enum { sequential, hash };
 
 /// Pre-interpreted annotations on a type declaration (struct, union, enum, …).
 pub const TypeAnnotations = struct {
+    /// `@autoid`, explicit or inherited from a module; member-ID resolution
+    /// records the effective mode on structs and unions.
     autoid: ?AutoId = null,
     extensibility: Extensibility = .final,
     /// `@topic` — this type is a DDS topic type.
