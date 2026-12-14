@@ -108,6 +108,85 @@ pub const Registry = struct {
         return self.entries[@backingInt(eq)].get(declKey(td)).?;
     }
 
+    /// TypeInformation and TypeObjects of a topic type (7.6.3.2.1). Caller
+    /// frees with `Metadata.deinit`.
+    pub fn metadata(self: *Registry, td: ir.TypeDecl) Error!Metadata {
+        const a = self.alloc;
+        var closures: [2]Closure = .{ .{}, .{} };
+        defer for (&closures) |*c| c.deinit(a);
+        inline for (.{ Equivalence.minimal, Equivalence.complete }) |eq|
+            closures[@backingInt(eq)] = try self.closure(eq, td);
+
+        var info: Encoder = .{};
+        errdefer info.deinit(a);
+        const dh = try info.reserveDheader(a); // TypeInformation is @mutable
+        inline for (.{ Equivalence.minimal, Equivalence.complete }, .{ 0x1001, 0x1002 }) |eq, id| {
+            try info.writeU32(a, 0x4000_0000 | id); // EMHEADER: LC 4, NEXTINT is the length
+            const next = try info.reserveDheader(a);
+            try writeWithDependencies(a, &info, &closures[@backingInt(eq)]);
+            info.patchDheader(next);
+        }
+        info.patchDheader(dh);
+
+        var pairs: Encoder = .{};
+        errdefer pairs.deinit(a);
+        const seq = try pairs.reserveDheader(a);
+        const count = try pairs.reserveDheader(a);
+        var n: u32 = 0;
+        for (&closures) |*c| for (c.entries.items, 0..) |e, i| {
+            // Types with equal objects (aliases of one type, say) share an identifier.
+            for (c.entries.items[0..i]) |prev| {
+                if (std.meta.eql(prev.ident, e.ident)) break;
+            } else {
+                try pairs.writeIdent(a, e.ident); // TypeIdentifierTypeObjectPair is @final
+                try pairs.writePad(a, 4);
+                try pairs.writeBytes(a, e.object);
+                n += 1;
+            }
+        };
+        std.mem.writeInt(u32, pairs.buf.items[count..][0..4], n, .little);
+        pairs.patchDheader(seq);
+
+        const type_objects = try pairs.buf.toOwnedSlice(a);
+        errdefer a.free(type_objects);
+        return .{ .type_information = try info.buf.toOwnedSlice(a), .type_objects = type_objects };
+    }
+
+    /// Every type the TypeObject of `td` reaches, and the identifiers it
+    /// depends on.
+    fn closure(self: *Registry, eq: Equivalence, td: ir.TypeDecl) Error!Closure {
+        const root = try self.get(eq, td);
+        var c: Closure = .{};
+        errdefer c.deinit(self.alloc);
+        var walk: Walk = .init(self, eq);
+        defer walk.deinit();
+        var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+        defer seen.deinit(self.alloc);
+        try c.entries.append(self.alloc, root);
+        try seen.put(self.alloc, declKey(td), {});
+        try self.reach(&walk, &seen, &c, declVertex(td));
+        for (c.deps.items) |*d| if (d.ident == .scc) {
+            d.size = componentSize(c.entries.items, d.ident.scc);
+        };
+        return c;
+    }
+
+    /// Depth-first, in the order the types are referred to (base, discriminant,
+    /// members, elements), as the reference implementations list them.
+    fn reach(self: *Registry, walk: *Walk, seen: *std.AutoHashMapUnmanaged(usize, void), c: *Closure, v: Vertex) Allocator.Error!void {
+        const a = self.alloc;
+        var refs: std.ArrayList(Vertex) = .empty;
+        defer refs.deinit(a);
+        try walk.edges(v, &refs);
+        for (refs.items) |r| {
+            const entry = self.entries[@backingInt(walk.eq)].get(r.key);
+            if (entry) |e| try c.addDependency(a, e);
+            if ((try seen.getOrPut(a, r.key)).found_existing) continue;
+            if (entry) |e| try c.entries.append(a, e);
+            try self.reach(walk, seen, c, r);
+        }
+    }
+
     fn fail(self: *Registry, type_name: []const u8, member: []const u8, reason: []const u8) error{Undescribable} {
         self.diagnostic = .{ .type_name = type_name, .member = member, .reason = reason };
         return error.Undescribable;
@@ -118,9 +197,89 @@ pub const Registry = struct {
     }
 };
 
+/// A topic type's metadata, as XCDR2 little-endian bytes without encapsulation.
+pub const Metadata = struct {
+    /// TypeInformation (7.6.3.2.1), the value of PID_TYPE_INFORMATION.
+    type_information: []const u8,
+    /// TypeIdentifierTypeObjectPairSeq: the minimal, then the complete,
+    /// TypeObject of the type and of every type it depends on, each once.
+    /// Members of a strongly connected component are listed one by one.
+    type_objects: []const u8,
+
+    pub fn deinit(self: Metadata, alloc: Allocator) void {
+        alloc.free(self.type_information);
+        alloc.free(self.type_objects);
+    }
+};
+
+/// The types one TypeObject reaches.
+const Closure = struct {
+    /// The root's entry, then every other type with a TypeObject it reaches,
+    /// each once.
+    entries: std.ArrayList(Registry.Entry) = .empty,
+    /// The identifiers TypeInformation lists as dependencies, each once:
+    /// hash identifiers, and a component's identifier with `index` 0 for its
+    /// members (7.3.4.9.3), including the root's own component.
+    deps: std.ArrayList(Dependency) = .empty,
+
+    const Dependency = struct { ident: Ident, size: u32 };
+
+    fn deinit(self: *Closure, alloc: Allocator) void {
+        self.entries.deinit(alloc);
+        self.deps.deinit(alloc);
+    }
+
+    fn addDependency(self: *Closure, alloc: Allocator, e: Registry.Entry) Allocator.Error!void {
+        var ident = e.ident;
+        if (ident == .scc) ident.scc.index = 0;
+        for (self.deps.items) |d| if (std.meta.eql(d.ident, ident)) return;
+        // A component's size is known once all its members are reached.
+        try self.deps.append(alloc, .{ .ident = ident, .size = @intCast(e.object.len) });
+    }
+};
+
+/// Serialized size of a component's TypeObjectSeq: DHEADER, length, and each
+/// member's object, 4-aligned, in index order.
+fn componentSize(entries: []const Registry.Entry, id: @FieldType(Ident, "scc")) u32 {
+    var size: usize = 8;
+    var index: i32 = 1;
+    while (index <= id.length) : (index += 1) {
+        // Members reach each other, so reaching one reaches all.
+        for (entries) |e| {
+            if (e.ident == .scc and e.ident.scc.index == index and
+                e.ident.scc.kind == id.kind and std.mem.eql(u8, &e.ident.scc.hash, &id.hash))
+            {
+                size = std.mem.alignForward(usize, size, 4) + e.object.len;
+                break;
+            }
+        } else unreachable;
+    }
+    return @intCast(size);
+}
+
+/// TypeIdentifierWithDependencies (@appendable).
+fn writeWithDependencies(a: Allocator, enc: *Encoder, c: *const Closure) Allocator.Error!void {
+    const dh = try enc.reserveDheader(a);
+    const root = c.entries.items[0];
+    try writeWithSize(a, enc, root.ident, @intCast(root.object.len));
+    try enc.writeU32(a, @intCast(c.deps.items.len)); // dependent_typeid_count: all of them
+    const seq = try enc.reserveDheader(a);
+    try enc.writeU32(a, @intCast(c.deps.items.len));
+    for (c.deps.items) |d| try writeWithSize(a, enc, d.ident, d.size);
+    enc.patchDheader(seq);
+    enc.patchDheader(dh);
+}
+
+/// TypeIdentfierWithSize (@appendable; the spec's spelling).
+fn writeWithSize(a: Allocator, enc: *Encoder, ident: Ident, size: u32) Allocator.Error!void {
+    const dh = try enc.reserveDheader(a);
+    try enc.writeIdent(a, ident);
+    try enc.writeU32(a, size);
+    enc.patchDheader(dh);
+}
+
 /// Print a warning for each struct declared in `items` (imported modules
-/// excluded) that gets no TypeObject, naming what XTypes 1.3 cannot describe,
-/// and a note for each recursive struct, whose constants wait for TypeInformation.
+/// excluded) that gets no TypeObject, naming what XTypes 1.3 cannot describe.
 pub fn warnUndescribable(alloc: Allocator, items: []const ir.ModuleItem, w: *std.Io.Writer) (Allocator.Error || std.Io.Writer.Error)!void {
     var reg = Registry.init(alloc);
     defer reg.deinit();
@@ -131,19 +290,16 @@ fn warnItems(reg: *Registry, items: []const ir.ModuleItem, w: *std.Io.Writer) (A
     for (items) |item| switch (item) {
         .module => |m| if (!m.is_imported) try warnItems(reg, m.items, w),
         .type_decl => |td| if (td == .struct_) {
-            const entry = reg.get(.minimal, td) catch |err| switch (err) {
+            _ = reg.get(.minimal, td) catch |err| switch (err) {
                 error.Undescribable => {
                     const d = reg.diagnostic.?;
                     try w.print("warning: no XTypes TypeObject for '{s}': ", .{td.struct_.qualified_name});
                     if (!std.mem.eql(u8, d.type_name, td.struct_.qualified_name)) try w.print("'{s}' ", .{d.type_name});
                     if (d.member.len > 0) try w.print("member '{s}' ", .{d.member});
                     try w.print("({s})\n", .{d.reason});
-                    continue;
                 },
                 else => |e| return e,
             };
-            if (entry.ident == .scc)
-                try w.print("note: no TypeObject constants for recursive type '{s}' yet\n", .{td.struct_.qualified_name});
         },
         .const_ => {},
     };
@@ -1267,7 +1423,7 @@ fn findDecl(decls: []const ir.TypeDecl, name: []const u8) ?ir.TypeDecl {
 }
 
 /// Every reference pair and root identifier must match ours exactly.
-fn expectReference(idl: []const u8, vectors: []const u8) !void {
+fn expectReference(idl: []const u8, vectors: []const u8, want_infos: usize) !void {
     const alloc = testing.allocator;
     var spec = try buildSpec(alloc, idl);
     defer spec.deinit();
@@ -1294,6 +1450,7 @@ fn expectReference(idl: []const u8, vectors: []const u8) !void {
     }
 
     var pairs: usize = 0;
+    var infos: usize = 0;
     var failures: usize = 0;
     var lines = std.mem.tokenizeScalar(u8, vectors, '\n');
     while (lines.next()) |line| {
@@ -1325,6 +1482,18 @@ fn expectReference(idl: []const u8, vectors: []const u8) !void {
                     failures += 1;
                 }
             }
+        } else if (std.mem.eql(u8, tag, "typeinfo")) {
+            const name = f.next().?;
+            const want = f.next().?;
+            const td = findDecl(decls.items, name) orelse return error.TestUnexpectedResult;
+            const md = try reg.metadata(td);
+            defer md.deinit(alloc);
+            const got = try std.fmt.allocPrint(aa, "{x}", .{md.type_information});
+            if (!std.mem.eql(u8, want, got)) {
+                std.debug.print("{s} TypeInformation\n  want {s}\n  got  {s}\n", .{ name, want, got });
+                failures += 1;
+            }
+            infos += 1;
         }
     }
     if (failures > 0) for (decls.items) |td| {
@@ -1335,14 +1504,16 @@ fn expectReference(idl: []const u8, vectors: []const u8) !void {
     };
     try testing.expectEqual(@as(usize, 0), failures);
     try testing.expect(pairs > 0);
+    try testing.expectEqual(want_infos, infos);
 }
 
 test "xtypes: TypeObjects match reference implementation A" {
-    try expectReference(@embedFile("testdata/typeobjects.idl"), @embedFile("testdata/reference_a.txt"));
+    try expectReference(@embedFile("testdata/typeobjects.idl"), @embedFile("testdata/reference_a.txt"), 10);
 }
 
 test "xtypes: TypeObjects match reference implementation B" {
-    try expectReference(@embedFile("testdata/typeobjects_b.idl"), @embedFile("testdata/reference_b.txt"));
+    // That implementation builds TypeInformation at run time, so B has none.
+    try expectReference(@embedFile("testdata/typeobjects_b.idl"), @embedFile("testdata/reference_b.txt"), 0);
 }
 
 /// The declaration named `name` in `spec`.
@@ -1476,7 +1647,6 @@ test "xtypes: types XTypes 1.3 cannot describe get no TypeObject" {
         \\warning: no XTypes TypeObject for 'M::F': member 'amount' (fixed-point types have no XTypes 1.3 type)
         \\warning: no XTypes TypeObject for 'M::G': 'M::F' member 'amount' (fixed-point types have no XTypes 1.3 type)
         \\warning: no XTypes TypeObject for 'M::H': 'M::W' member 'a' (case label outside the 32-bit range XTypes 1.3 can describe)
-        \\note: no TypeObject constants for recursive type 'M::Node' yet
         \\
     , out.written());
 }
@@ -1578,6 +1748,38 @@ test "xtypes: a get that runs out of memory leaves the registry usable" {
         const a_clean = try clean.get(.minimal, try declNamed(&spec, "M::A"));
         try testing.expectEqualSlices(u8, a_clean.object, a.object);
         if (done) break;
+    }
+}
+
+test "xtypes: metadata that runs out of memory leaks nothing" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M {
+        \\  struct Node; struct Node { long v; sequence<Node> kids; };
+        \\  typedef long L;
+        \\  struct Top { Node head; L size; sequence<Node> ns; };
+        \\};
+    );
+    defer spec.deinit();
+    const top = try declNamed(&spec, "M::Top");
+    var clean = Registry.init(alloc);
+    defer clean.deinit();
+    const want = try clean.metadata(top);
+    defer want.deinit(alloc);
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = fail_index });
+        var reg = Registry.init(failing.allocator());
+        defer reg.deinit();
+        const got = reg.metadata(top) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        defer got.deinit(failing.allocator());
+        try testing.expectEqualSlices(u8, want.type_information, got.type_information);
+        try testing.expectEqualSlices(u8, want.type_objects, got.type_objects);
+        break;
     }
 }
 
@@ -1696,4 +1898,178 @@ test "xtypes: enumerator, wide and alias annotation values are encoded" {
     );
     defer bad.deinit();
     try testing.expectError(error.Undescribable, reg.get(.minimal, try declNamed(&bad, "M::T")));
+}
+
+/// One TypeIdentifierWithDependencies, decoded from TypeInformation.
+const Decoded = struct {
+    top: []const u8,
+    size: u32,
+    count: i32,
+    deps: [8]struct { ident: []const u8, size: u32 } = undefined,
+    n: usize = 0,
+};
+
+/// Decode a TypeInformation: identifiers come back with any trailing pad.
+fn decodeInfo(b: []const u8) ![2]Decoded {
+    const rd = struct {
+        fn u(bytes: []const u8, p: usize) u32 {
+            return std.mem.readInt(u32, bytes[p..][0..4], .little);
+        }
+    }.u;
+    var out: [2]Decoded = undefined;
+    try testing.expectEqual(b.len - 4, rd(b, 0));
+    var p: usize = 4;
+    for (&out, [_]u32{ 0x4000_1001, 0x4000_1002 }) |*d, emh| {
+        try testing.expectEqual(emh, rd(b, p));
+        const end = p + 8 + rd(b, p + 4);
+        try testing.expectEqual(end - p - 12, rd(b, p + 8)); // the member's DHEADER
+        p += 12; // EMHEADER, NEXTINT, DHEADER
+        var len = rd(b, p);
+        d.* = .{ .top = b[p + 4 .. p + len], .size = rd(b, p + len), .count = @bitCast(rd(b, p + 4 + len)) };
+        p += 4 + len + 4 + 4; // TypeIdentfierWithSize, count, sequence DHEADER
+        d.n = rd(b, p);
+        p += 4;
+        for (d.deps[0..d.n]) |*dep| {
+            p = std.mem.alignForward(usize, p, 4);
+            len = rd(b, p);
+            dep.* = .{ .ident = b[p + 4 .. p + len], .size = rd(b, p + len) };
+            p += 4 + len;
+        }
+        try testing.expectEqual(end, p);
+        p = std.mem.alignForward(usize, p, 4);
+    }
+    try testing.expectEqual(b.len, p);
+    return out;
+}
+
+/// The identifiers of a TypeIdentifierTypeObjectPairSeq, checking each object
+/// against the registry.
+fn decodePairs(reg: *Registry, b: []const u8, out: *std.ArrayList(Ident)) !void {
+    try testing.expectEqual(b.len - 4, std.mem.readInt(u32, b[0..4], .little));
+    const n = std.mem.readInt(u32, b[4..8], .little);
+    var p: usize = 8;
+    for (0..n) |_| {
+        var found = false;
+        for (&reg.entries) |*map| {
+            var it = map.valueIterator();
+            while (it.next()) |e| {
+                var enc: Encoder = .{ .buf = .fromOwnedSlice(try testing.allocator.dupe(u8, b[0..p])) };
+                defer enc.deinit(testing.allocator);
+                try enc.writeIdent(testing.allocator, e.ident);
+                if (!std.mem.eql(u8, enc.buf.items[p..], b[p..@min(b.len, enc.buf.items.len)])) continue;
+                const q = std.mem.alignForward(usize, enc.buf.items.len, 4);
+                if (!std.mem.startsWith(u8, b[q..], e.object)) continue;
+                try out.append(testing.allocator, e.ident);
+                p = q + e.object.len;
+                found = true;
+                break;
+            }
+            if (found) break;
+        }
+        try testing.expect(found);
+    }
+    try testing.expectEqual(b.len, p);
+}
+
+test "xtypes: TypeInformation lists a component once, by its identifier with index 0" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M {
+        \\  struct Node { long v; sequence<Node> kids; };
+        \\  struct User { Node n; sequence<Node> ns; long x; };
+        \\  struct Self { long v; @external Self next; };
+        \\};
+    );
+    defer spec.deinit();
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    const node = try declNamed(&spec, "M::Node");
+    const kids = &node.struct_.members[1].type_ref;
+
+    inline for (.{ Equivalence.minimal, Equivalence.complete }, 0..) |eq, i| {
+        const n = try reg.get(eq, node);
+        const anon = reg.entries[@backingInt(eq)].get(anonKey(kids, &.{})).?;
+        var component = n.ident;
+        component.scc.index = 0;
+        const component_bytes = try component.bytes(alloc);
+        defer alloc.free(component_bytes);
+        const node_bytes = try n.ident.bytes(alloc);
+        defer alloc.free(node_bytes);
+        // DHEADER, length, then both objects 4-aligned in index order.
+        const first, const second = if (n.ident.scc.index == 1) .{ n, anon } else .{ anon, n };
+        const seq_size = std.mem.alignForward(usize, 8 + first.object.len, 4) + second.object.len;
+
+        // A user of the component depends on it, once, with the sequence's size.
+        const user_md = try reg.metadata(try declNamed(&spec, "M::User"));
+        defer user_md.deinit(alloc);
+        const user = (try decodeInfo(user_md.type_information))[i];
+        try testing.expectEqual(@as(i32, 1), user.count);
+        try testing.expectEqual(@as(usize, 1), user.n);
+        try testing.expectEqualSlices(u8, component_bytes, user.deps[0].ident);
+        try testing.expectEqual(seq_size, user.deps[0].size);
+
+        // A recursive topic type is announced by its own identifier, and
+        // depends on its component.
+        const node_md = try reg.metadata(node);
+        defer node_md.deinit(alloc);
+        const own = (try decodeInfo(node_md.type_information))[i];
+        try testing.expectEqualSlices(u8, node_bytes, own.top);
+        try testing.expectEqual(n.object.len, own.size);
+        try testing.expectEqual(@as(usize, 1), own.n);
+        try testing.expectEqualSlices(u8, component_bytes, own.deps[0].ident);
+
+        // So does a type that refers to itself directly.
+        const self_md = try reg.metadata(try declNamed(&spec, "M::Self"));
+        defer self_md.deinit(alloc);
+        const self_info = (try decodeInfo(self_md.type_information))[i];
+        try testing.expectEqual(@as(usize, 1), self_info.n);
+        try testing.expectEqual(@as(u8, x.TI_STRONGLY_CONNECTED_COMPONENT), self_info.deps[0].ident[0]);
+    }
+
+    // The objects: every component member individually, minimal then complete.
+    const md = try reg.metadata(try declNamed(&spec, "M::User"));
+    defer md.deinit(alloc);
+    var ids: std.ArrayList(Ident) = .empty;
+    defer ids.deinit(alloc);
+    try decodePairs(&reg, md.type_objects, &ids);
+    try testing.expectEqual(@as(usize, 6), ids.items.len);
+    for (ids.items, 0..) |id, k| {
+        const kind = switch (id) {
+            .hash => |h| h[0],
+            .scc => |c| c.kind,
+        };
+        try testing.expectEqual(if (k < 3) x.EK_MINIMAL else x.EK_COMPLETE, kind);
+    }
+    try testing.expect(ids.items[0] == .hash and ids.items[1] == .scc and ids.items[2] == .scc);
+}
+
+test "xtypes: equal minimal objects are listed once" {
+    // Minimal alias objects have no name, so A and B share one.
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M { typedef long A; typedef long B; struct T { A first; B second; }; };
+    );
+    defer spec.deinit();
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    const md = try reg.metadata(try declNamed(&spec, "M::T"));
+    defer md.deinit(alloc);
+    const info = try decodeInfo(md.type_information);
+    try testing.expectEqual(@as(i32, 1), info[0].count);
+    try testing.expectEqual(@as(i32, 2), info[1].count);
+    var ids: std.ArrayList(Ident) = .empty;
+    defer ids.deinit(alloc);
+    try decodePairs(&reg, md.type_objects, &ids);
+    try testing.expectEqual(@as(usize, 2 + 3), ids.items.len);
+}
+
+test "xtypes: metadata of a type that cannot be described fails" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M { struct F { fixed<5,2> amount; }; struct T { F inner; }; };
+    );
+    defer spec.deinit();
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    try testing.expectError(error.Undescribable, reg.metadata(try declNamed(&spec, "M::T")));
 }

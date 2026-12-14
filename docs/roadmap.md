@@ -30,10 +30,10 @@ Features*.
   CDR1 identifier. XCDR2 mutable types are correct (PL_CDR2, EMHEADERs).
 - **TypeObject metadata is computed but only partly emitted.** `src/xtypes/` builds
   minimal and complete TypeObjects for every type kind, including recursive types, and
-  checks them against two independent implementations. Backends emit only a struct's
-  minimal object and hash, in Zig. Still to come: TypeInformation and the dependency
-  object table, constants for C/C++/Java/Python/Rust, and handing them to zzdds
-  (`docs/xtypes_typeobject.md`).
+  checks them against two independent implementations. `Registry.metadata` also builds each
+  struct's TypeInformation (checked against one implementation, for non-recursive types) and
+  TypeObject table. Only the Zig backend emits them. Still to come: constants for
+  C/C++/Java/Python/Rust, and handing them to zzdds (`docs/xtypes_typeobject.md`).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
   exports a separate minimal-object table for its supported final/bounded subset;
   broader coverage, complete metadata and reusable DDS integration remain open.
@@ -279,8 +279,8 @@ OMG C PSM companion struct for unions; fixed-width `uint16_t *` for `wstring`;
 
 ### TypeObject encoder (Zig backend only)
 
-`pub const type_object` / `equivalence_hash` are emitted only inside `struct` decls, minimal
-only; `src/xtypes/` computes the rest (complete objects, other kinds, components). The opt-in
+`type_information` / `type_objects` and the minimal `type_object` / `equivalence_hash` are
+emitted only inside `struct` decls; `src/xtypes/` computes them. The opt-in
 typesupport library still uses the minimal encoder through `zig_typeobject.zig`.
 `src/backend/zig_typeobject_proto.zig` is a spike (one hardcoded `@final struct Point`).
 No TypeObject constants in the non-Zig backends yet.

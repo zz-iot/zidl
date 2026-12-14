@@ -7833,28 +7833,47 @@ const Generator = struct {
 
     // ── TypeObject / TypeIdentifier constant emission ─────────────────────────
 
-    /// Emit `type_object`, `equivalence_hash`, and `type_identifier` constants
+    /// Emit `type_information` and `type_objects`, then (unless the struct is
+    /// recursive) `type_object`, `equivalence_hash` and `type_identifier`,
     /// inside the struct body.  The bytes are computed at code-gen time.
     /// Nothing is emitted for a struct XTypes 1.3 cannot describe; the CLI
     /// warns about those (`xtypes.Registry.diagnostic`).
     fn emitStructTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
         if (self.xtypes == null) self.xtypes = xtypes_mod.Registry.init(self.alloc);
         const td: ir.TypeDecl = .{ .struct_ = @constCast(s) };
-        const entry = self.xtypes.?.get(.minimal, td) catch |err| switch (err) {
+        const md = self.xtypes.?.metadata(td) catch |err| switch (err) {
             error.Undescribable => return,
             else => |e| return e,
         };
-        // A recursive type's identifier is its component's, not a hash of its
-        // object, and its object needs the component's other objects; both
-        // come with TypeInformation.
-        if (entry.ident == .scc) return;
+        defer md.deinit(self.alloc);
+        // A recursive type's identifier is its component's, not a hash of
+        // its own object; type_information and type_objects describe it.
+        const recursive = (try self.xtypes.?.get(.minimal, td)).ident == .scc;
+        for (s.members) |m| {
+            inline for (.{ "type_information", "type_objects", "type_object", "equivalence_hash", "type_identifier" }, 0..) |name, i| {
+                if ((i < 2 or !recursive) and std.mem.eql(u8, m.name, name)) return error.TypeObjectGeneratedNameCollision;
+            }
+        }
+        try self.write("\n");
+
+        // type_information — XCDR2 LE TypeInformation, the PID_TYPE_INFORMATION value
+        try self.ind();
+        try self.write("    pub const type_information: []const u8 = &[_]u8{");
+        try emitByteSlice(self, md.type_information);
+        try self.write(" };\n");
+
+        // type_objects — XCDR2 LE TypeIdentifierTypeObjectPairSeq for the type and its dependencies
+        try self.ind();
+        try self.write("    pub const type_objects: []const u8 = &[_]u8{");
+        try emitByteSlice(self, md.type_objects);
+        try self.write(" };\n");
+
+        if (recursive) return;
         const bytes = try zig_to.minimalObject(self.alloc, &self.xtypes.?, td);
         defer self.alloc.free(bytes);
 
         const eq_hash = zig_to.computeEquivalenceHash(bytes[zig_to.encap_header_len..]);
         const type_id = zig_to.computeTypeIdentifier(bytes);
-
-        try self.write("\n");
 
         // type_object — full XCDR2 LE MinimalTypeObject CDR bytes
         try self.ind();
@@ -10815,8 +10834,8 @@ test "zig_backend: typeobject constants present for struct" {
 }
 
 test "zig_backend: typeobject constants only for types with a hash identifier" {
-    // F has no XTypes 1.3 description; Node's identifier is its recursive
-    // component's. Only User, which merely refers to Node, gets constants.
+    // F has no XTypes 1.3 description: no constants. Node's identifier is its
+    // recursive component's: TypeInformation and objects, but no hash.
     var out = try testGen(
         \\struct F { fixed<9,2> amount; };
         \\struct Node; struct Node { long v; sequence<Node> kids; };
@@ -10824,9 +10843,29 @@ test "zig_backend: typeobject constants only for types with a hash identifier" {
     , "rec");
     defer out.deinit(testing.allocator);
     const s = out.items;
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s, "pub const type_information: []const u8 ="));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s, "pub const type_objects: []const u8 ="));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "pub const equivalence_hash: [14]u8 ="));
+    const node = std.mem.indexOf(u8, s, "pub const Node = ").?;
     const user = std.mem.indexOf(u8, s, "pub const User = ").?;
+    try testing.expect(std.mem.indexOf(u8, s, "pub const type_information").? > node);
     try testing.expect(std.mem.indexOf(u8, s, "pub const equivalence_hash").? > user);
+}
+
+/// The generated `type_object` constant's line: EK_MINIMAL, TK_STRUCTURE and
+/// the struct flags follow its header.
+fn typeObjectLine(s: []const u8) []const u8 {
+    const start = std.mem.indexOf(u8, s, "pub const type_object: []const u8 =").?;
+    return s[start .. std.mem.indexOfScalarPos(u8, s, start, '\n') orelse s.len];
+}
+
+test "zig_backend: a member named like a TypeObject constant is an error" {
+    try testing.expectError(error.TypeObjectGeneratedNameCollision, testGen("struct S { long type_information; };", "s"));
+    var out = try testGenOpts("struct S { long type_information; };", "s", .{ .no_typeobject_support = true });
+    out.deinit(testing.allocator);
+    // A recursive struct gets no type_object, so that name is free.
+    var rec = try testGen("struct R; struct R { sequence<R> kids; long type_object; };", "r");
+    rec.deinit(testing.allocator);
 }
 
 test "zig_backend: typeobject no_typeobject_support suppresses constants" {
@@ -10834,6 +10873,7 @@ test "zig_backend: typeobject no_typeobject_support suppresses constants" {
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(!has(s, "type_object"));
+    try testing.expect(!has(s, "type_information"));
     try testing.expect(!has(s, "equivalence_hash"));
     try testing.expect(!has(s, "type_identifier"));
 }
@@ -10842,17 +10882,14 @@ test "zig_backend: typeobject IS_FINAL flag for default extensibility" {
     var out = try testGen("struct F { long x; };", "f");
     defer out.deinit(testing.allocator);
     // IS_FINAL = 0x0001, encoded LE as first u16 of struct_flags in type_object.
-    // The byte 0x01 must appear in the type_object hex string.
-    try testing.expect(has(out.items, "type_object"));
+    try testing.expect(has(typeObjectLine(out.items), "0xF1, 0x51, 0x01, 0x00,"));
 }
 
 test "zig_backend: typeobject IS_APPENDABLE flag" {
     var out = try testGen("@appendable struct A { long x; };", "a");
     defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "type_object"));
-    // IS_APPENDABLE = 0x0002, encoded LE as 0x02, 0x00 somewhere in bytes
-    try testing.expect(has(s, "0x02, 0x00"));
+    // IS_APPENDABLE = 0x0002: the struct flags after the TK_STRUCTURE kind.
+    try testing.expect(has(typeObjectLine(out.items), "0xF1, 0x51, 0x02, 0x00,"));
 }
 
 test "zig_backend: typeobject both typesupport and typeobject by default" {

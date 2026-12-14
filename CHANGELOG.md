@@ -21,11 +21,10 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
-  two independent implementations. Zig output still emits only a struct's minimal object.
+  two independent implementations.
   - Recursive types no longer overflow the stack. They are identified as strongly
     connected components (1.3 §7.3.4.9), with the anonymous collections in a cycle as
-    members, sorted by the spec's labels. Their Zig constants wait for TypeInformation,
-    since their identifier is the component's.
+    members, sorted by the spec's labels.
   - Types XTypes 1.3 cannot describe (`fixed<D,S>`, `native`, `any`, union labels outside
     `int32`, ...) and every type that uses one get no TypeObject, instead of a `TK_NONE`
     member and a hash peers cannot reproduce. The CLI warns once per struct, naming the
@@ -35,6 +34,11 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   - Default union arms set `IS_DEFAULT`, untyped bitfields get IDL 4.2's holder type and
     their own positions, `@external` sets `IS_EXTERNAL`, and `@autoid(HASH)` sets
     `IS_AUTOID_HASH`; each changes the hash of the types it affects.
+- **TypeInformation and TypeObject tables.** Generated Zig structs get `type_information`
+  (the PID_TYPE_INFORMATION value, listing every dependency) and `type_objects` (every
+  TypeObject a TypeLookup server needs for the type), recursive structs included. A member
+  named like one of the generated constants is now a generation error
+  (`TypeObjectGeneratedNameCollision`) unless `--no-typeobject-support` is given.
 - **`case 2: @id(7) string b;` parses**, with the annotation applied to the case member
   (IDL 4.2 §7.4.15.4.2).
 - **`@max` on a non-string member stays a range maximum** instead of being dropped, and
