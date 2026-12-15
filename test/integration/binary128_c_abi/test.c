@@ -106,6 +106,10 @@ int main(void) {
     assert(collections_layout[5] == sizeof collections.bounded_values);
     WIDE(Collections) copy = WIDE(Calc_echo_collections)(calc, &collections);
     assert(copy.tag == collections.tag);
+    assert(!WIDE(Collections_has_maybe_fixed)(&copy));
+    assert(!WIDE(Collections_has_maybe_grid)(&copy));
+    assert(!WIDE(Collections_has_maybe_bounded)(&copy));
+    assert(!WIDE(Collections_has_maybe_unbounded)(&copy));
     assert(memcmp(copy.fixed_values, collections.fixed_values, sizeof copy.fixed_values) == 0);
     assert(memcmp(copy.grid, collections.grid, sizeof copy.grid) == 0);
     assert(copy.bounded_values._length == 2 && copy.bounded_values._release);
@@ -131,6 +135,55 @@ int main(void) {
     copy = WIDE(Calc_echo_collections)(calc, &collections);
     assert(copy.bounded_values._length == 0);
     WIDE(Collections_free)(&copy);
+
+    WIDE(Collections) optional = {
+        // Arrays are assigned directly. The first two bits mark their presence.
+        ._present = 3,
+        .maybe_fixed = {values[0], values[4]},
+        .maybe_grid = {{values[1], values[2]}, {values[3], values[4]}},
+    };
+    collections.bounded_values._maximum = collections.bounded_values._length = 2;
+    collections.bounded_values._buffer = borrowed;
+    collections.unbounded_values._buffer = borrowed;
+    WIDE(Collections_set_maybe_bounded)(&optional, collections.bounded_values);
+    WIDE(Collections_set_maybe_unbounded)(&optional, collections.unbounded_values);
+    copy = WIDE(Calc_echo_collections)(calc, &optional);
+    assert(WIDE(Collections_has_maybe_fixed)(&copy));
+    assert(WIDE(Collections_has_maybe_grid)(&copy));
+    assert(WIDE(Collections_has_maybe_bounded)(&copy));
+    assert(WIDE(Collections_has_maybe_unbounded)(&copy));
+    assert(memcmp(copy.maybe_fixed, optional.maybe_fixed, sizeof copy.maybe_fixed) == 0);
+    assert(memcmp(copy.maybe_grid, optional.maybe_grid, sizeof copy.maybe_grid) == 0);
+    assert(copy.maybe_bounded._length == 2 && copy.maybe_bounded._release);
+    assert(copy.maybe_unbounded._length == 2 && copy.maybe_unbounded._release);
+    assert(copy.maybe_bounded._buffer != borrowed && copy.maybe_unbounded._buffer != borrowed);
+    assert(copy.maybe_bounded._buffer != copy.maybe_unbounded._buffer);
+    assert(memcmp(copy.maybe_bounded._buffer, borrowed, sizeof borrowed) == 0);
+    assert(memcmp(copy.maybe_unbounded._buffer, borrowed, sizeof borrowed) == 0);
+    WIDE(Collections_free)(&copy);
+    WIDE(Collections_free)(&copy);
+    assert(copy._present == 0);
+    assert(copy.maybe_bounded._buffer == NULL && copy.maybe_unbounded._buffer == NULL);
+
+    optional.maybe_bounded._maximum = optional.maybe_bounded._length = 3;
+    optional.maybe_bounded._buffer = over_bound;
+    optional.maybe_unbounded._length = 0;
+    copy = WIDE(Calc_echo_collections)(calc, &optional);
+    assert(WIDE(Collections_has_maybe_bounded)(&copy) && copy.maybe_bounded._length == 0);
+    assert(WIDE(Collections_has_maybe_unbounded)(&copy) && copy.maybe_unbounded._length == 0);
+    WIDE(Collections_free)(&copy);
+
+    // Clearing presence ignores the payload even when its descriptor is populated.
+    optional._present = 0;
+    optional.maybe_unbounded._length = 2;
+    copy = WIDE(Calc_echo_collections)(calc, &optional);
+    assert(copy._present == 0);
+    assert(copy.maybe_bounded._buffer == NULL && copy.maybe_unbounded._buffer == NULL);
+    WIDE(Collections_free)(&copy);
+    optional.maybe_unbounded._release = true;
+    WIDE(Collections_free)(&optional);
+    assert(optional.maybe_unbounded._buffer == NULL);
+    assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
 
     WIDE(Values) owned = {._maximum = 2, ._length = 2, ._buffer = malloc(sizeof borrowed), ._release = true};
     assert(owned._buffer != NULL);

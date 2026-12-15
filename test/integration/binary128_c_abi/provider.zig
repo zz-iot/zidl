@@ -66,6 +66,10 @@ fn echoCollections(_: *anyopaque, value: *const Collections) Collections {
         .grid = value.grid,
         .bounded_values = value.bounded_values,
         .unbounded_values = value.unbounded_values.clone(std.heap.c_allocator) catch unreachable,
+        .maybe_fixed = value.maybe_fixed,
+        .maybe_grid = value.maybe_grid,
+        .maybe_bounded = value.maybe_bounded,
+        .maybe_unbounded = if (value.maybe_unbounded) |seq| seq.clone(std.heap.c_allocator) catch unreachable else null,
     };
 }
 

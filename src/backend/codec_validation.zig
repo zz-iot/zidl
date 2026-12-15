@@ -81,7 +81,7 @@ const Visitor = struct {
             .struct_ => |s| {
                 if (s.base) |base| try self.named(base, restricted or zig_scalar);
                 for (s.members) |m| {
-                    if (zig_scalar and s.base == null and !m.annotations.is_optional and
+                    if (zig_scalar and s.base == null and
                         (isBinary128Array(m.type_ref, m.dimensions.len != 0) or
                             (m.dimensions.len == 0 and isBinary128Sequence(m.type_ref)))) continue;
                     if (zig_scalar and s.base == null and m.dimensions.len == 0 and
