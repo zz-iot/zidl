@@ -33,6 +33,22 @@ pub const Binary128Sequence = extern struct {
         return buffer[0..self._length];
     }
 
+    /// Copy into a generated native sequence. Invalid descriptors and failed
+    /// allocations give an empty sequence. The caller owns the native copy.
+    pub fn toNative(self: Binary128Sequence, comptime Sequence: type, comptime bounded: bool, alloc: std.mem.Allocator) Sequence {
+        const values = self.slice();
+        if (bounded) {
+            var out: Sequence = .{};
+            out.ensureTotalCapacity(alloc, values.len) catch return out;
+            for (values) |value| out.appendAssumeCapacity(value.toFloat());
+            return out;
+        }
+        if (values.len == 0) return .{};
+        const buffer = alloc.alloc(f128, values.len) catch return .{};
+        for (buffer, values) |*out, value| out.* = value.toFloat();
+        return .{ ._maximum = self._length, ._length = self._length, ._buffer = buffer.ptr, ._release = true };
+    }
+
     pub fn fromFloats(values: []const f128, alloc: std.mem.Allocator) !Binary128Sequence {
         if (values.len == 0) return .{};
         const len = std.math.cast(u32, values.len) orelse return error.Overflow;
@@ -68,4 +84,32 @@ test "binary128 sequence owns an aligned copy and clears its descriptor on relea
     try testing.expectEqual(@as(usize, 0), seq.slice().len);
     seq.deinit(alloc);
     try testing.expectEqual(Binary128Sequence{}, seq);
+}
+
+test "binary128 sequence converts to bounded and owned native storage" {
+    const testing = std.testing;
+    const Bounded = @import("cdr.zig").BoundedArray(f128, 1);
+    const Native = extern struct {
+        _maximum: u32 = 0,
+        _length: u32 = 0,
+        _buffer: ?[*]f128 = null,
+        _release: bool = false,
+    };
+    const bits: u128 = 0x7fff0000000000000000000000000001;
+    var elements = [_]Binary128{ .fromFloat(@bitCast(bits)), .{} };
+    var seq: Binary128Sequence = .{ ._maximum = 2, ._length = 2, ._buffer = &elements };
+    try testing.expectEqual(@as(usize, 0), seq.toNative(Bounded, true, testing.allocator).slice().len);
+    const owned = seq.toNative(Native, false, testing.allocator);
+    try testing.expect(owned._release);
+    defer testing.allocator.free(owned._buffer.?[0..owned._maximum]);
+    try testing.expectEqual(@as(u32, 2), owned._length);
+    try testing.expectEqual(bits, @as(u128, @bitCast(owned._buffer.?[0])));
+    try testing.expectEqual(Native{}, seq.toNative(Native, false, testing.failing_allocator));
+
+    seq._length = 1;
+    const bounded = seq.toNative(Bounded, true, testing.failing_allocator);
+    try testing.expectEqual(@as(usize, 1), bounded.slice().len);
+    try testing.expectEqual(bits, @as(u128, @bitCast(bounded.slice()[0])));
+    seq._buffer = null;
+    try testing.expectEqual(Native{}, seq.toNative(Native, false, testing.allocator));
 }

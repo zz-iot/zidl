@@ -114,6 +114,7 @@ const Visitor = struct {
                             }
                             for (op.params) |param| {
                                 if (scalar_ops and param.mode == .in_) {
+                                    if (param.type_ref == .named and isBinary128Sequence(param.type_ref)) continue;
                                     try self.scalarOrRef(param.type_ref);
                                 } else if (!(scalar_ops and isBinary128Scalar(param.type_ref))) {
                                     try self.refWithMode(param.type_ref, restricted or zig_scalar);
