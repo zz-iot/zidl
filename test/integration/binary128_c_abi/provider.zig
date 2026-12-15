@@ -6,6 +6,8 @@ const Calc = @field(Wide, prefix ++ "Calc");
 const Payload = @field(Wide, prefix ++ "Payload");
 const PayloadCAbi = @field(Wide, prefix ++ "PayloadCAbi");
 const Wrapped = @field(Wide, prefix ++ "Wrapped");
+const Collections = @field(Wide, prefix ++ "Collections");
+const CollectionsCAbi = @field(Wide, prefix ++ "CollectionsCAbi");
 const WrappedCAbi = @field(Wide, prefix ++ "WrappedCAbi");
 
 comptime {
@@ -24,6 +26,7 @@ const vtable: Calc.Vtable = .{
     .update = update,
     .echo_payload = echoPayload,
     .echo_wrapped = echoWrapped,
+    .echo_collections = echoCollections,
     .deinit = deinit,
     .get_c_abi_handle = getHandle,
     .get_allocator = getAllocator,
@@ -54,6 +57,27 @@ fn echoPayload(_: *anyopaque, value: *const Payload) Payload {
 
 fn echoWrapped(ptr: *anyopaque, value: *const Wrapped) Wrapped {
     return .{ .tag = value.tag, .body = echoPayload(ptr, &value.body) };
+}
+
+fn echoCollections(_: *anyopaque, value: *const Collections) Collections {
+    return .{
+        .tag = value.tag,
+        .fixed_values = value.fixed_values,
+        .grid = value.grid,
+        .bounded_values = value.bounded_values,
+        .unbounded_values = value.unbounded_values.clone(std.heap.c_allocator) catch unreachable,
+    };
+}
+
+export fn test_collections_layout(out: *[6]usize) callconv(.c) void {
+    out.* = .{
+        @sizeOf(CollectionsCAbi),
+        @offsetOf(CollectionsCAbi, "fixed_values"),
+        @offsetOf(CollectionsCAbi, "grid"),
+        @offsetOf(CollectionsCAbi, "bounded_values"),
+        @offsetOf(CollectionsCAbi, "unbounded_values"),
+        @sizeOf(@FieldType(CollectionsCAbi, "bounded_values")),
+    };
 }
 
 fn deinit(_: *anyopaque) void {}

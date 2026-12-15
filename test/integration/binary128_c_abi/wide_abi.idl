@@ -17,10 +17,21 @@ module WideAbi {
         Payload body;
     };
 
+    typedef Scalar Pair[2];
+    typedef sequence<Scalar> Values;
+    struct Collections {
+        octet tag;
+        Scalar fixed_values[2];
+        Pair grid[2];
+        sequence<Scalar, 2> bounded_values;
+        Values unbounded_values;
+    };
+
     interface Calc {
         Scalar echo(in Scalar value);
         unsigned long update(inout Scalar value, out long double previous);
         Payload echo_payload(in Payload value);
         Wrapped echo_wrapped(in Wrapped value);
+        Collections echo_collections(in Collections value);
     };
 };

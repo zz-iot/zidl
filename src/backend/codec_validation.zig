@@ -14,6 +14,18 @@ pub const Options = struct {
     zig_map_keys: bool = false,
 };
 
+/// Whether a field is an array whose innermost element is binary128.
+pub fn isBinary128Array(tr: ir.TypeRef, has_dimensions: bool) bool {
+    var current = tr;
+    var array = has_dimensions;
+    while (current == .named and current.named == .typedef) {
+        const td = current.named.typedef;
+        array = array or td.dimensions.len != 0;
+        current = td.type_ref;
+    }
+    return array and current == .base and current.base == .long_double;
+}
+
 pub fn validateWithOptions(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: Options) !void {
     var visitor = Visitor{ .alloc = alloc, .opts = opts };
     defer visitor.seen.deinit(alloc);
@@ -37,7 +49,10 @@ const Visitor = struct {
                     // The Zig C ABI emits a free function for a sequence
                     // typedef even when no other declaration uses it.
                     if (self.opts.zig_c_abi_scalar_binary128 and td_alias.type_ref == .sequence) {
-                        try self.named(td, true);
+                        const seq = td_alias.type_ref.sequence;
+                        if (td_alias.dimensions.len != 0 or !isBinary128Scalar(seq.element.*)) {
+                            try self.named(td, true);
+                        }
                     }
                     // A standalone alias is a binding declaration, not a codec
                     // root. Reaching it from an encoded field still validates
@@ -66,6 +81,9 @@ const Visitor = struct {
             .struct_ => |s| {
                 if (s.base) |base| try self.named(base, restricted or zig_scalar);
                 for (s.members) |m| {
+                    if (zig_scalar and s.base == null and !m.annotations.is_optional and
+                        (isBinary128Array(m.type_ref, m.dimensions.len != 0) or
+                            (m.dimensions.len == 0 and isBinary128Sequence(m.type_ref)))) continue;
                     if (zig_scalar and s.base == null and m.dimensions.len == 0 and
                         (!m.annotations.is_optional or isBinary128Scalar(m.type_ref)))
                     {
@@ -115,6 +133,11 @@ const Visitor = struct {
     fn isBinary128Scalar(tr: ir.TypeRef) bool {
         const resolved = ir.resolveAlias(tr);
         return resolved == .base and resolved.base == .long_double;
+    }
+
+    fn isBinary128Sequence(tr: ir.TypeRef) bool {
+        const resolved = ir.resolveAlias(tr);
+        return resolved == .sequence and isBinary128Scalar(resolved.sequence.element.*);
     }
 
     fn scalarOrRef(self: *Visitor, tr: ir.TypeRef) anyerror!void {
