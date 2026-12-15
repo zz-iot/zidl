@@ -5,7 +5,8 @@ Zig C ABI generation uses `ZidlCdrBinary128` for required and optional scalar
 fields in non-inherited structs with supported C ABI field mappings. This
 also applies to scalar `in`, `out`, and `inout` arguments and scalar returns.
 Fixed arrays and bounded or unbounded sequences of scalar binary128
-are supported as required and optional struct fields.
+are supported as required and optional struct fields. Named bounded and
+unbounded binary128 sequences can also be used as `in` parameters.
 Java middleware wrappers and the other Zig C ABI positions report
 `UnsupportedLongDoubleCdrValue`. C map values still have separate restrictions.
 Constants and aliases do not introduce codec roots. Sequence typedefs that
@@ -21,6 +22,9 @@ Sequence input is copied into native Zig storage. A returned C sequence owns
 a separate buffer and is released through the generated struct free function.
 A descriptor with a null buffer, a length above its capacity or declared
 bound, or a failed conversion allocation produces an empty sequence.
+For an `in` parameter, a null pointer maps to an empty sequence. The native
+copy is valid for the call and the original C descriptor and buffer stay
+with the caller.
 An optional sequence with its presence bit set remains present when empty.
 Release an owned optional sequence before clearing its presence bit or
 replacing its descriptor. The generated struct free function releases

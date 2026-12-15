@@ -2595,34 +2595,15 @@ const Generator = struct {
             return self.emitCApiMirrorArrayLoop(m.name, dims, "out", "c", .neither, "_o.* = _i.*.toFloat();");
         }
         if (binary128Sequence(m.type_ref)) |seq| {
-            const optional = m.annotations.is_optional;
-            const unwrap: []const u8 = if (optional) ".?" else "";
             try self.ind();
-            if (optional) {
-                try self.print("    out.{s} = null;\n", .{m.name});
-                try self.ind();
-                try self.print("    if (c._present & (@as(u64, 1) << {d}) != 0) {{\n", .{cApiMirrorOptBitIdx(s, idx)});
-                try self.ind();
-                try self.print("        out.{s} = .{{}};\n", .{m.name});
-            } else {
-                try self.write("    {\n");
+            try self.print("    out.{s} = ", .{m.name});
+            if (m.annotations.is_optional) {
+                try self.print("if (c._present & (@as(u64, 1) << {d}) != 0) ", .{cApiMirrorOptBitIdx(s, idx)});
             }
-            try self.ind();
-            try self.print("        const _values = c.{s}.slice();\n", .{m.name});
-            try self.ind();
-            if (seq.bound) |bound| {
-                try self.print("        if (_values.len <= {d}) for (_values) |_elem| out.{s}{s}.appendAssumeCapacity(_elem.toFloat());\n", .{ bound, m.name, unwrap });
-            } else {
-                try self.write("        if (_values.len != 0) if (zidlCAbiFreeAllocator().alloc(f128, _values.len)) |_buf| {\n");
-                try self.ind();
-                try self.write("            for (_buf, _values) |*_dst, _src| _dst.* = _src.toFloat();\n");
-                try self.ind();
-                try self.print("            out.{s} = .{{ ._maximum = c.{s}._length, ._length = c.{s}._length, ._buffer = _buf.ptr, ._release = true }};\n", .{ m.name, m.name, m.name });
-                try self.ind();
-                try self.write("        } else |_| {};\n");
-            }
-            try self.ind();
-            try self.write("    }\n");
+            try self.print("c.{s}.toNative(@TypeOf(out.{s}{s}), {}, zidlCAbiFreeAllocator())", .{
+                m.name, m.name, if (m.annotations.is_optional) ".?" else "", seq.bound != null,
+            });
+            try self.write(if (m.annotations.is_optional) " else null;\n" else ";\n");
             return;
         }
         if (m.dimensions.len > 0) {
@@ -3523,6 +3504,21 @@ const Generator = struct {
             }
         }
 
+        // Read-only sequence arguments borrow a native copy for this call.
+        for (op.params) |p| {
+            const seq = binary128InputSequence(p) orelse continue;
+            const native_ty = try self.typeRefToZig(p.type_ref);
+            defer self.alloc.free(native_ty);
+            try self.ind();
+            try self.print("    {s} _wide_seq_{s}: {s} = if ({s}) |_c| _c.toNative({s}, {}, zidlCAbiFreeAllocator()) else .{{}};\n", .{
+                if (seq.bound == null) "var" else "const", p.name, native_ty, p.name, native_ty, seq.bound != null,
+            });
+            if (seq.bound == null) {
+                try self.ind();
+                try self.print("    defer _wide_seq_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
+            }
+        }
+
         // Struct params needing a C-ABI mirror (see that section's doc
         // comment): the exported signature above already took the mirror
         // type, not the internal one the vtable slot expects — build a real,
@@ -3624,6 +3620,8 @@ const Generator = struct {
             if (mode != .static or pi > 0) try self.write(", ");
             if (typeRefIsEntitySequence(p.type_ref)) {
                 try self.print("&_native_{s}", .{p.name});
+            } else if (binary128InputSequence(p) != null) {
+                try self.print("&_wide_seq_{s}", .{p.name});
             } else if (isBinary128Scalar(p.type_ref)) {
                 if (p.mode == .in_) {
                     try self.print("{s}.toFloat()", .{p.name});
@@ -3939,6 +3937,9 @@ const Generator = struct {
                 .in_ => "zidl_cdr.Binary128",
                 .out, .inout => "*zidl_cdr.Binary128",
             });
+        }
+        if (mode == .in_ and tr == .named and binary128Sequence(tr) != null) {
+            return self.alloc.dupe(u8, "*const zidl_cdr.Binary128Sequence");
         }
         if (typeRefIsEntityInterface(tr)) return self.alloc.dupe(u8, "*anyopaque");
         if (typeRefIsEntitySequence(tr)) return self.alloc.dupe(u8, "*anyopaque");
@@ -10049,6 +10050,11 @@ fn binary128Sequence(tr: ir.TypeRef) ?SequenceRef {
     return if (isBinary128Scalar(seq.element.*)) seq else null;
 }
 
+fn binary128InputSequence(param: ir.Parameter) ?SequenceRef {
+    if (param.mode != .in_ or param.type_ref != .named) return null;
+    return binary128Sequence(param.type_ref);
+}
+
 fn structHasBinary128Sequence(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (binary128Sequence(m.type_ref) != null) return true;
@@ -14081,7 +14087,7 @@ test "zig_backend: binary128 is refused before generating an incompatible C ABI"
         "struct Payload { long double value; }; interface Calc { void edit(inout Payload input); };",
         "struct Payload { long double value; }; interface Calc { void submit(out Payload p); };",
         "struct Payload { long double value; }; struct S { sequence<Payload> values; };",
-        "typedef sequence<long double> Values; interface Calc { void submit(in Values values); };",
+        "typedef sequence<long double> Values; interface Calc { void submit(inout Values values); };",
         "struct Payload { long double value; }; struct S : Payload { long other; };",
         "struct Base { long tag; }; struct S : Base { @optional long double values[2]; };",
         "@callback interface Notice { void value(in long double x); };",

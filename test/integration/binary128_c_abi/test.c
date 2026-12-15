@@ -96,6 +96,30 @@ int main(void) {
     assert(collections_layout[4] == offsetof(WIDE(Collections), unbounded_values));
 
     WIDE(Scalar) borrowed[] = {values[2], values[4]};
+    WIDE(BoundedValues) bounded = {._maximum = 2, ._length = 2, ._buffer = borrowed};
+    WIDE(Values) unbounded = {._maximum = 2, ._length = 2, ._buffer = borrowed};
+    WIDE(Calc) constructed = WIDE(Calc_create)(&bounded);
+    assert(constructed != NULL && WIDE(Calc_create)(NULL) == NULL);
+    WIDE(Calc_destroy)(constructed);
+    assert(WIDE(Calc_count_values)(&unbounded) == 2);
+    assert(WIDE(Calc_count_values)(NULL) == 0);
+    for (size_t i = 0; i < sizeof borrowed / sizeof borrowed[0]; ++i) {
+        WIDE(Scalar) from_bounded = WIDE(Calc_bounded_at)(calc, &bounded, (uint32_t)i);
+        WIDE(Scalar) from_unbounded = WIDE(Calc_value_at)(calc, &unbounded, (uint32_t)i);
+        assert(memcmp(&from_bounded, &borrowed[i], sizeof from_bounded) == 0);
+        assert(memcmp(&from_unbounded, &borrowed[i], sizeof from_unbounded) == 0);
+    }
+    WIDE(Scalar) over_bound_input[] = {values[2], values[4], values[0]};
+    bounded._maximum = bounded._length = 3;
+    bounded._buffer = over_bound_input;
+    assert(WIDE(Calc_create)(&bounded) == NULL);
+    unbounded._maximum = 1;
+    assert(WIDE(Calc_count_values)(&unbounded) == 0);
+    unbounded._maximum = 2;
+    unbounded._buffer = NULL;
+    assert(WIDE(Calc_count_values)(&unbounded) == 0);
+    assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
+
     WIDE(Collections) collections = {
         .tag = 17,
         .fixed_values = {values[0], values[4]},

@@ -3,6 +3,9 @@ const bindings = @import("zidl_bindings");
 const Wide = @import("wide_abi").WideAbi;
 const prefix = if (@hasDecl(Wide, "Test_Calc")) "Test_" else "";
 const Calc = @field(Wide, prefix ++ "Calc");
+const Values = @field(Wide, prefix ++ "Values");
+const ValuesAlias = @field(Wide, prefix ++ "ValuesAlias");
+const BoundedValues = @field(Wide, prefix ++ "BoundedValues");
 const Payload = @field(Wide, prefix ++ "Payload");
 const PayloadCAbi = @field(Wide, prefix ++ "PayloadCAbi");
 const Wrapped = @field(Wide, prefix ++ "Wrapped");
@@ -19,9 +22,32 @@ const Provider = struct {
         if (I != Calc) @compileError("unexpected interface");
         return .{ .ptr = bindings.NIL_PTR, .vtable = &vtable };
     }
+
+    pub fn constructors(comptime I: type) type {
+        if (I != Calc) @compileError("unexpected interface");
+        return struct {
+            pub fn create(_: std.mem.Allocator, input: ?*const BoundedValues) !Calc {
+                const seq = input orelse return error.InvalidInput;
+                if (seq.slice().len != 2) return error.InvalidInput;
+                return .{ .ptr = &receiver, .vtable = &vtable };
+            }
+        };
+    }
+
+    pub fn statics(comptime I: type) type {
+        if (I != Calc) @compileError("unexpected interface");
+        return struct {
+            pub fn count_values(input: *const ValuesAlias) u32 {
+                return input._length;
+            }
+        };
+    }
 };
 
 const vtable: Calc.Vtable = .{
+    .destroy = deinit,
+    .bounded_at = boundedAt,
+    .value_at = valueAt,
     .echo = echo,
     .update = update,
     .echo_payload = echoPayload,
@@ -33,6 +59,18 @@ const vtable: Calc.Vtable = .{
 };
 var receiver: u8 = 0;
 var box: bindings.EntityBox = .{ .ptr = &receiver, .vtable = &vtable };
+
+fn boundedAt(_: *anyopaque, input: ?*const BoundedValues, index: u32) f128 {
+    const seq = input orelse return 0;
+    if (index >= seq.slice().len) return 0;
+    return seq.slice()[index];
+}
+
+fn valueAt(_: *anyopaque, input: ?*const Values, index: u32) f128 {
+    const seq = input orelse return 0;
+    if (index >= seq._length) return 0;
+    return seq._buffer.?[index];
+}
 
 fn echo(_: *anyopaque, value: f128) f128 {
     return value;

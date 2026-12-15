@@ -20,6 +20,8 @@ module WideAbi {
     typedef Scalar Pair[2];
     typedef Pair ScalarGrid[2];
     typedef sequence<Scalar> Values;
+    typedef Values ValuesAlias;
+    typedef sequence<Scalar, 2> BoundedValues;
     struct Collections {
         octet tag;
         Scalar fixed_values[2];
@@ -32,7 +34,12 @@ module WideAbi {
         @optional Values maybe_unbounded;
     };
 
-    interface Calc {
+    @standalone interface Calc {
+        @constructor Calc create(in BoundedValues input);
+        @destructor void destroy();
+        @static unsigned long count_values(in ValuesAlias input);
+        Scalar bounded_at(in BoundedValues input, in unsigned long index);
+        Scalar value_at(in Values input, in unsigned long index);
         Scalar echo(in Scalar value);
         unsigned long update(inout Scalar value, out long double previous);
         Payload echo_payload(in Payload value);
