@@ -2726,15 +2726,7 @@ const Generator = struct {
             };
             const unwrap: []const u8 = if (optional) ".?" else "";
             try self.ind();
-            if (seq.bound != null) {
-                try self.print("    out.{s} = zidl_cdr.Binary128Sequence.fromFloats(v.{s}{s}.slice(), zidlCAbiFreeAllocator()) catch .{{}};\n", .{ m.name, m.name, unwrap });
-            } else {
-                try self.print("    if (v.{s}{s}._buffer) |_buf| {{\n", .{ m.name, unwrap });
-                try self.ind();
-                try self.print("        out.{s} = zidl_cdr.Binary128Sequence.fromFloats(_buf[0..v.{s}{s}._length], zidlCAbiFreeAllocator()) catch .{{}};\n", .{ m.name, m.name, unwrap });
-                try self.ind();
-                try self.write("    }\n");
-            }
+            try self.print("    out.{s} = zidl_cdr.Binary128Sequence.fromNative(&v.{s}{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ m.name, m.name, unwrap, seq.bound != null });
             if (optional) {
                 try self.ind();
                 try self.print("    out._present |= (@as(u64, 1) << {d});\n", .{cApiMirrorOptBitIdx(s, idx)});
@@ -3613,6 +3605,7 @@ const Generator = struct {
         }
 
         const ret_is_binary128 = if (op.return_type) |rt| isBinary128Scalar(rt) else false;
+        const ret_binary128_seq = if (op.return_type) |rt| namedBinary128Sequence(rt) else null;
         const ret_is_entity = if (op.return_type) |rt| typeRefIsEntityInterface(rt) else false;
         const ret_mirror_name = if (op.return_type) |rt| try self.cApiMirrorTypeName(rt) else null;
         defer if (ret_mirror_name) |mn| self.alloc.free(mn);
@@ -3641,11 +3634,11 @@ const Generator = struct {
         // here: the boxing loop below still needs to run afterward, and a
         // `return` already exits the function. Capture it instead and
         // return it for real once boxing is done.
-        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param or has_binary128_copy_back) and !ret_is_entity and !ret_is_binary128 and ret_mirror_name == null and !is_void_ret;
+        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param or has_binary128_copy_back) and !ret_is_entity and !ret_is_binary128 and ret_binary128_seq == null and ret_mirror_name == null and !is_void_ret;
 
         try self.ind();
-        const ret_needs_deinit = ret_mirror_name != null and try self.cApiMirrorInternalNeedsDeinit(op.return_type.?);
-        if (ret_is_entity or ret_is_binary128 or ret_mirror_name != null) {
+        const ret_needs_deinit = if (ret_binary128_seq) |seq| seq.bound == null else ret_mirror_name != null and try self.cApiMirrorInternalNeedsDeinit(op.return_type.?);
+        if (ret_is_entity or ret_is_binary128 or ret_binary128_seq != null or ret_mirror_name != null) {
             try self.write(if (ret_needs_deinit) "    var _r = " else "    const _r = ");
         } else if (defer_plain_return) {
             try self.write("    const _ret_status = ");
@@ -3719,15 +3712,7 @@ const Generator = struct {
                 try self.ind();
                 try self.write("        _c.deinit(zidlCAbiFreeAllocator());\n");
                 try self.ind();
-                if (seq.bound != null) {
-                    try self.print("        _c.* = zidl_cdr.Binary128Sequence.fromFloats(_wide_seq_{s}.slice(), zidlCAbiFreeAllocator()) catch .{{}};\n", .{p.name});
-                } else {
-                    try self.print("        if (_wide_seq_{s}._buffer) |_buf| {{\n", .{p.name});
-                    try self.ind();
-                    try self.print("            _c.* = zidl_cdr.Binary128Sequence.fromFloats(_buf[0.._wide_seq_{s}._length], zidlCAbiFreeAllocator()) catch .{{}};\n", .{p.name});
-                    try self.ind();
-                    try self.write("        }\n");
-                }
+                try self.print("        _c.* = zidl_cdr.Binary128Sequence.fromNative(&_wide_seq_{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ p.name, seq.bound != null });
                 try self.ind();
                 try self.write("    }\n");
                 continue;
@@ -3799,6 +3784,13 @@ const Generator = struct {
         } else if (ret_is_binary128) {
             try self.ind();
             try self.write("    return .fromFloat(_r);\n");
+        } else if (ret_binary128_seq) |seq| {
+            if (ret_needs_deinit) {
+                try self.ind();
+                try self.write("    defer _r.deinit(_self.vtable.get_allocator(_self.ptr));\n");
+            }
+            try self.ind();
+            try self.print("    return zidl_cdr.Binary128Sequence.fromNative(&_r, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{seq.bound != null});
         } else if (ret_mirror_name) |mn| {
             try self.ind();
             try self.print("    var _mir_ret: {s} = .{{}};\n", .{mn});
@@ -4035,6 +4027,7 @@ const Generator = struct {
 
     fn cApiExportRetType(self: *Generator, ret: ir.TypeRef) ![]u8 {
         if (isBinary128Scalar(ret)) return self.alloc.dupe(u8, "zidl_cdr.Binary128");
+        if (namedBinary128Sequence(ret) != null) return self.alloc.dupe(u8, "zidl_cdr.Binary128Sequence");
         // NULL stands for a nil entity.
         if (typeRefIsEntityInterface(ret)) return self.alloc.dupe(u8, "?*anyopaque");
         // A by-value return of a plain struct needing a C-ABI mirror (see
@@ -14154,7 +14147,7 @@ test "zig_backend: binary128 is refused before generating an incompatible C ABI"
         "struct Payload { long double value; }; interface Calc { void edit(inout Payload input); };",
         "struct Payload { long double value; }; interface Calc { void submit(out Payload p); };",
         "struct Payload { long double value; }; struct S { sequence<Payload> values; };",
-        "typedef sequence<long double> Values; interface Calc { Values produce(); };",
+        "typedef sequence<long double> Values; interface Calc { readonly attribute Values samples; };",
         "struct Payload { long double value; }; struct S : Payload { long other; };",
         "struct Base { long tag; }; struct S : Base { @optional long double values[2]; };",
         "@callback interface Notice { void value(in long double x); };",

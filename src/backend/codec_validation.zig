@@ -110,7 +110,9 @@ const Visitor = struct {
                     for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
                         for (ops) |op| {
                             if (op.return_type) |ret| {
-                                if (scalar_ops) try self.scalarOrRef(ret) else try self.refWithMode(ret, restrict_ops);
+                                if (scalar_ops) {
+                                    if (!(ret == .named and isBinary128Sequence(ret))) try self.scalarOrRef(ret);
+                                } else try self.refWithMode(ret, restrict_ops);
                             }
                             for (op.params) |param| {
                                 if (scalar_ops and param.type_ref == .named and isBinary128Sequence(param.type_ref)) continue;
