@@ -2,6 +2,7 @@
 const std = @import("std");
 pub const cdr = @import("cdr.zig");
 pub const Binary128 = @import("binary128.zig").Binary128;
+pub const Binary128Sequence = @import("binary128.zig").Binary128Sequence;
 pub const XcdrVersion = cdr.XcdrVersion;
 pub const ByteOrder = cdr.ByteOrder;
 pub const cdr_primitives = @import("cdr_primitives.zig");

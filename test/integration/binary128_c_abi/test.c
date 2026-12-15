@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wide_abi.h"
@@ -15,6 +16,7 @@
 extern WIDE(Calc) test_wide_calc(void);
 extern void test_wide_layout(size_t out[9]);
 extern WIDE(Scalar) test_wide_default(void);
+extern void test_collections_layout(size_t out[6]);
 
 int main(void) {
     _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 size");
@@ -85,5 +87,55 @@ int main(void) {
     const WIDE(Scalar) mirror_default = test_wide_default();
     assert(memcmp(&defaults.value, &values[0], sizeof mirror_default) == 0);
     assert(memcmp(&mirror_default, &values[0], sizeof mirror_default) == 0);
+    size_t collections_layout[6];
+    test_collections_layout(collections_layout);
+    assert(collections_layout[0] == sizeof(WIDE(Collections)));
+    assert(collections_layout[1] == offsetof(WIDE(Collections), fixed_values));
+    assert(collections_layout[2] == offsetof(WIDE(Collections), grid));
+    assert(collections_layout[3] == offsetof(WIDE(Collections), bounded_values));
+    assert(collections_layout[4] == offsetof(WIDE(Collections), unbounded_values));
+
+    WIDE(Scalar) borrowed[] = {values[2], values[4]};
+    WIDE(Collections) collections = {
+        .tag = 17,
+        .fixed_values = {values[0], values[4]},
+        .grid = {{values[1], values[2]}, {values[3], values[4]}},
+        .bounded_values = {._maximum = 2, ._length = 2, ._buffer = borrowed},
+        .unbounded_values = {._maximum = 2, ._length = 2, ._buffer = borrowed},
+    };
+    assert(collections_layout[5] == sizeof collections.bounded_values);
+    WIDE(Collections) copy = WIDE(Calc_echo_collections)(calc, &collections);
+    assert(copy.tag == collections.tag);
+    assert(memcmp(copy.fixed_values, collections.fixed_values, sizeof copy.fixed_values) == 0);
+    assert(memcmp(copy.grid, collections.grid, sizeof copy.grid) == 0);
+    assert(copy.bounded_values._length == 2 && copy.bounded_values._release);
+    assert(copy.unbounded_values._length == 2 && copy.unbounded_values._release);
+    assert(copy.bounded_values._buffer != borrowed && copy.unbounded_values._buffer != borrowed);
+    assert(copy.bounded_values._buffer != copy.unbounded_values._buffer);
+    assert(memcmp(copy.bounded_values._buffer, borrowed, sizeof borrowed) == 0);
+    assert(memcmp(copy.unbounded_values._buffer, borrowed, sizeof borrowed) == 0);
+    WIDE(Collections_free)(&copy);
+    WIDE(Collections_free)(&copy);
+    assert(copy.bounded_values._buffer == NULL && copy.unbounded_values._buffer == NULL);
+    assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
+
+    collections.bounded_values._maximum = 1;
+    collections.unbounded_values._buffer = NULL;
+    copy = WIDE(Calc_echo_collections)(calc, &collections);
+    assert(copy.bounded_values._length == 0 && copy.unbounded_values._length == 0);
+    WIDE(Collections_free)(&copy);
+
+    WIDE(Scalar) over_bound[] = {values[0], values[1], values[2]};
+    collections.bounded_values._maximum = collections.bounded_values._length = 3;
+    collections.bounded_values._buffer = over_bound;
+    copy = WIDE(Calc_echo_collections)(calc, &collections);
+    assert(copy.bounded_values._length == 0);
+    WIDE(Collections_free)(&copy);
+
+    WIDE(Values) owned = {._maximum = 2, ._length = 2, ._buffer = malloc(sizeof borrowed), ._release = true};
+    assert(owned._buffer != NULL);
+    memcpy(owned._buffer, borrowed, sizeof borrowed);
+    WIDE(Values_free)(&owned);
+    assert(owned._buffer == NULL && owned._length == 0 && !owned._release);
     return 0;
 }
