@@ -1828,7 +1828,7 @@ const Generator = struct {
                     try self.print("{d}", .{v});
                 }
             },
-            .long_float => |v| try self.print("new io.zidl.cdr.Cdr.Binary128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v)),
+            .long_float => |v| try self.print("new io.zidl.cdr.Float128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v)),
             .float => |v| try self.print("{f}{s}", .{ interface.floatLiteral(v), if (is_float) "f" else "" }),
             .boolean => |v| try self.write(if (v) "true" else "false"),
             .character => |ch| {
@@ -3525,7 +3525,7 @@ const Generator = struct {
             .long_float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 if (resolved == .base and resolved.base == .long_double)
-                    break :blk std.fmt.allocPrint(self.alloc, "new io.zidl.cdr.Cdr.Binary128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v));
+                    break :blk std.fmt.allocPrint(self.alloc, "new io.zidl.cdr.Float128(0x{X:0>16}L, 0x{X:0>16}L)", javaBinary128Words(v));
                 if (resolved == .base and resolved.base == .float) {
                     const single = try interface.checkedFloatCast(f32, v);
                     break :blk std.fmt.allocPrint(self.alloc, "{f}f", .{interface.floatLiteral(single)});
@@ -3587,7 +3587,7 @@ const Generator = struct {
                 .boolean => "false",
                 .float => "0.0f",
                 .double => "0.0",
-                .long_double => "io.zidl.cdr.Cdr.Binary128.ZERO",
+                .long_double => "io.zidl.cdr.Float128.ZERO",
                 .char, .wchar => "'\\0'",
                 .any, .object, .value_base => "null",
                 else => "0",
@@ -3641,7 +3641,7 @@ const Generator = struct {
         defer buf.deinit(self.alloc);
         const resolved = cdr_skip.resolveAlias(elem);
         const wide = resolved == .base and resolved.base == .long_double;
-        if (wide) try buf.appendSlice(self.alloc, "io.zidl.cdr.Cdr.zeroBinary128Array(");
+        if (wide) try buf.appendSlice(self.alloc, "io.zidl.cdr.Cdr.zeroF128Array(");
         try buf.appendSlice(self.alloc, "new ");
         // Java can't create generic arrays: use the raw type (an unchecked
         // conversion when assigned to e.g. `List<Integer>[]`).
@@ -4523,7 +4523,7 @@ fn baseToJavaType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "io.zidl.cdr.Cdr.Binary128",
+        .long_double => "io.zidl.cdr.Float128",
         .short, .int16, .unsigned_short, .uint16 => "short",
         .long, .int32, .unsigned_long, .uint32 => "int",
         .long_long, .int64, .unsigned_long_long, .uint64 => "long",
@@ -4540,7 +4540,7 @@ fn baseToJavaBoxedType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "Float",
         .double => "Double",
-        .long_double => "io.zidl.cdr.Cdr.Binary128",
+        .long_double => "io.zidl.cdr.Float128",
         .short, .int16, .unsigned_short, .uint16 => "Short",
         .long, .int32, .unsigned_long, .uint32 => "Integer",
         .long_long, .int64, .unsigned_long_long, .uint64 => "Long",

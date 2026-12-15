@@ -1,14 +1,14 @@
 use wide::Data::{Mutable, Sample};
-use zidl_cdr::{Binary128, ByteOrder, CdrError, CdrReader, CdrWriter, XcdrVersion};
+use zidl_cdr::{Float128, ByteOrder, CdrError, CdrReader, CdrWriter, XcdrVersion};
 
 fn main() {
     let sample = Sample {
         marker: 0xab,
         array: [
-            Binary128::from_bits(0x80000000000000000000000000000000),
-            Binary128::from_bits(0x7fff80000123456789abcdef12345678),
+            Float128::from_bits(0x80000000000000000000000000000000),
+            Float128::from_bits(0x7fff80000123456789abcdef12345678),
         ],
-        sequenceValues: vec![Binary128::from_bits(1)],
+        sequenceValues: vec![Float128::from_bits(1)],
         ..Sample::default()
     };
     assert_eq!(sample.value.to_bits(), 0x3fff0000000000000000000000000001);
@@ -34,7 +34,7 @@ fn main() {
             let mut storage = [0u8; 22];
             let mut writer = CdrWriter::new_fixed(&mut storage, version, order);
             writer.write_u8(0xab).unwrap();
-            writer.write_primitive_slice::<Binary128>(&[]).unwrap();
+            writer.write_primitive_slice::<Float128>(&[]).unwrap();
             assert_eq!(
                 writer.write_primitive_slice(&sample.array),
                 Err(CdrError::Overflow),
@@ -48,7 +48,7 @@ fn main() {
             partial.read_f128().unwrap();
             let before = partial.pos();
             assert_eq!(
-                partial.read_primitive_array::<Binary128, 2>(),
+                partial.read_primitive_array::<Float128, 2>(),
                 Err(CdrError::Truncated),
             );
             assert_eq!(before, partial.pos());
@@ -62,8 +62,8 @@ fn main() {
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
     let mutable = Mutable {
-        keyValue: Binary128::from_bits(0x7fff80000123456789abcdef12345678),
-        optionalValue: Some(Binary128::from_bits(0x80000000000000000000000000000000)),
+        keyValue: Float128::from_bits(0x7fff80000123456789abcdef12345678),
+        optionalValue: Some(Float128::from_bits(0x80000000000000000000000000000000)),
     };
     let mut storage = [0u8; 84];
     let mut writer = CdrWriter::new_fixed(&mut storage, XcdrVersion::Xcdr2, ByteOrder::Little);

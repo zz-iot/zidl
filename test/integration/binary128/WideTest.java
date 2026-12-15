@@ -1,4 +1,4 @@
-import io.zidl.cdr.Cdr.Binary128;
+import io.zidl.cdr.Float128;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -24,12 +24,12 @@ public class WideTest {
         Iterator<String> vectors = Files.readAllLines(Paths.get(args[0])).iterator();
         Wide.Data.Sample sample = new Wide.Data.Sample();
         sample.set_marker((byte) 0xab);
-        Binary128 zero = new Binary128(0x8000000000000000L, 0);
-        Binary128 nan = new Binary128(0x7fff800001234567L, 0x89abcdef12345678L);
-        Binary128 subnormal = new Binary128(0, 1);
-        check(sample.get_value().equals(new Binary128(0x3fff000000000000L, 1)));
-        check(sample.get_array()[0].equals(Binary128.ZERO));
-        sample.set_array(new Binary128[]{zero, nan});
+        Float128 zero = new Float128(0x8000000000000000L, 0);
+        Float128 nan = new Float128(0x7fff800001234567L, 0x89abcdef12345678L);
+        Float128 subnormal = new Float128(0, 1);
+        check(sample.get_value().equals(new Float128(0x3fff000000000000L, 1)));
+        check(sample.get_array()[0].equals(Float128.ZERO));
+        sample.set_array(new Float128[]{zero, nan});
         sample.set_sequenceValues(Collections.singletonList(subnormal));
         for (int version = 1; version <= 2; version++) {
             for (ByteOrder order : new ByteOrder[]{ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {

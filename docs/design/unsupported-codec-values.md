@@ -1,7 +1,7 @@
 # Unsupported codec values
 
 Standalone generated codecs map IDL `long double` to lossless IEEE binary128.
-Zig C ABI generation uses `ZidlCdrBinary128` for required and optional scalar
+Zig C ABI generation uses `ZidlFloat128` for required and optional scalar
 fields in non-inherited structs with supported C ABI field mappings. This
 also applies to scalar `in`, `out`, and `inout` arguments and scalar returns.
 Fixed arrays and bounded or unbounded sequences of scalar binary128

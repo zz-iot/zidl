@@ -25,9 +25,9 @@ pub use key_hash::{compute_key_hash, KeyHashOutput, KeyHashWriter};
 /// IEEE 754 binary128 bits in most-significant-byte-first order.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Binary128(pub [u8; 16]);
+pub struct Float128(pub [u8; 16]);
 
-impl Binary128 {
+impl Float128 {
     pub const ZERO: Self = Self([0; 16]);
 
     pub const fn from_bits(bits: u128) -> Self {

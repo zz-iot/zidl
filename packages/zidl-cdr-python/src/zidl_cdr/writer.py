@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 import struct
 
-from .binary128 import Binary128
+from .float128 import Float128
 from .constants import (
     ByteOrder,
     Extensibility,
@@ -204,18 +204,18 @@ class CdrWriter:
         self.align(8)
         self._buf.extend(struct.pack(f"{self._prefix}d", float(value)))
 
-    def write_f128(self, value: Binary128) -> None:
-        if not isinstance(value, Binary128):
-            raise CdrInvalidDataError("binary128 requires a Binary128 value")
+    def write_f128(self, value: Float128) -> None:
+        if not isinstance(value, Float128):
+            raise CdrInvalidDataError("binary128 requires a Float128 value")
         self.align(16)
         self._buf.extend(value[::-1] if self._prefix == "<" else value)
 
-    def write_f128_array(self, values: Sequence[Binary128]) -> None:
+    def write_f128_array(self, values: Sequence[Float128]) -> None:
         """Write a binary128 array body, validating values before writing."""
         if len(values) == 0:
             return
-        if any(not isinstance(value, Binary128) for value in values):
-            raise CdrInvalidDataError("binary128 array requires Binary128 values")
+        if any(not isinstance(value, Float128) for value in values):
+            raise CdrInvalidDataError("binary128 array requires Float128 values")
         payload = (
             b"".join(value[::-1] for value in values)
             if self._prefix == "<"

@@ -320,7 +320,7 @@ int zidl_cdr_write_f32(ZidlCdrWriter *w, float v);
 int zidl_cdr_write_u64(ZidlCdrWriter *w, uint64_t v);
 int zidl_cdr_write_i64(ZidlCdrWriter *w, int64_t v);
 int zidl_cdr_write_f64(ZidlCdrWriter *w, double v);
-int zidl_cdr_write_f128(ZidlCdrWriter *w, const ZidlCdrBinary128 *v);
+int zidl_cdr_write_f128(ZidlCdrWriter *w, const ZidlFloat128 *v);
 
 // Strings:
 int zidl_cdr_write_string(ZidlCdrWriter *w, const char *s, uint32_t len);
@@ -378,7 +378,7 @@ int zidl_cdr_read_f32(ZidlCdrReader *r, float *out);
 int zidl_cdr_read_u64(ZidlCdrReader *r, uint64_t *out);
 int zidl_cdr_read_i64(ZidlCdrReader *r, int64_t *out);
 int zidl_cdr_read_f64(ZidlCdrReader *r, double *out);
-int zidl_cdr_read_f128(ZidlCdrReader *r, ZidlCdrBinary128 *out);
+int zidl_cdr_read_f128(ZidlCdrReader *r, ZidlFloat128 *out);
 
 // String reads:
 int zidl_cdr_read_string_zerocopy(ZidlCdrReader *r, const char **out, uint32_t *out_len);
@@ -398,7 +398,7 @@ size_t zidl_cdr_remaining(const ZidlCdrReader *r);
 int    zidl_cdr_skip(ZidlCdrReader *r, size_t n);
 ```
 
-`ZidlCdrBinary128` holds 16 caller-owned IEEE 754 bytes, most significant byte
+`ZidlFloat128` holds 16 caller-owned IEEE 754 bytes, most significant byte
 first. Scalar CDR read/write preserves all bits and applies stream byte order
 and XCDR alignment. The [C header](../packages/zidl-cdr/include/zidl_cdr.h)
 also declares `zidl_cdr_f128_*` for arithmetic, classification, comparison,

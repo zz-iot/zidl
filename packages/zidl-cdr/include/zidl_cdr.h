@@ -167,9 +167,9 @@ int zidl_cdr_write_encap_kind(ZidlCdrWriter *w, int extensibility);
  * Caller-owned IEEE 754 binary128 encoding in most-significant-byte-first
  * order, independent of the host and the CDR stream byte order.
  */
-typedef struct ZidlCdrBinary128 {
+typedef struct ZidlFloat128 {
     uint8_t bytes[16];
-} ZidlCdrBinary128;
+} ZidlFloat128;
 
 /**
  * Binary128 operations use caller-owned storage. A Binary128 output may alias
@@ -180,10 +180,10 @@ typedef struct ZidlCdrBinary128 {
  * guarantees about floating-point exception flags or NaN payload propagation
  * during arithmetic and format conversions.
  */
-int zidl_cdr_f128_from_f32(float value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_from_f64(double value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_to_f32(const ZidlCdrBinary128 *value, float *out);
-int zidl_cdr_f128_to_f64(const ZidlCdrBinary128 *value, double *out);
+int zidl_cdr_f128_from_f32(float value, ZidlFloat128 *out);
+int zidl_cdr_f128_from_f64(double value, ZidlFloat128 *out);
+int zidl_cdr_f128_to_f32(const ZidlFloat128 *value, float *out);
+int zidl_cdr_f128_to_f64(const ZidlFloat128 *value, double *out);
 
 /** Sufficient buffer capacity for zidl_cdr_f128_to_decimal, including NUL. */
 #define ZIDL_CDR_F128_DECIMAL_CAPACITY 54
@@ -199,7 +199,7 @@ int zidl_cdr_f128_to_f64(const ZidlCdrBinary128 *value, double *out);
  * underflow yields a subnormal or signed zero. Empty or oversized input,
  * invalid syntax, and null pointers return ZIDL_CDR_INVALID.
  */
-int zidl_cdr_f128_from_decimal(const char *text, size_t len, ZidlCdrBinary128 *out);
+int zidl_cdr_f128_from_decimal(const char *text, size_t len, ZidlFloat128 *out);
 
 /**
  * Write locale-independent, NUL-terminated scientific notation that reads
@@ -208,44 +208,44 @@ int zidl_cdr_f128_from_decimal(const char *text, size_t len, ZidlCdrBinary128 *o
  * Returns ZIDL_CDR_OVERFLOW if capacity is too small, or ZIDL_CDR_INVALID
  * for null pointers. Neither decimal conversion modifies output on error.
  */
-int zidl_cdr_f128_to_decimal(const ZidlCdrBinary128 *value, char *buffer, size_t capacity);
+int zidl_cdr_f128_to_decimal(const ZidlFloat128 *value, char *buffer, size_t capacity);
 
-int zidl_cdr_f128_add(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_sub(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_mul(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_div(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_copysign(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_nextafter(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
+int zidl_cdr_f128_add(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_sub(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_mul(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_div(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_copysign(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_nextafter(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
 /** Remainder with quotient truncated toward zero, as in C fmod. */
-int zidl_cdr_f128_fmod(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_neg(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_abs(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_sqrt(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_floor(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_ceil(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
-int zidl_cdr_f128_trunc(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *out);
+int zidl_cdr_f128_fmod(const ZidlFloat128 *x, const ZidlFloat128 *y, ZidlFloat128 *out);
+int zidl_cdr_f128_neg(const ZidlFloat128 *value, ZidlFloat128 *out);
+int zidl_cdr_f128_abs(const ZidlFloat128 *value, ZidlFloat128 *out);
+int zidl_cdr_f128_sqrt(const ZidlFloat128 *value, ZidlFloat128 *out);
+int zidl_cdr_f128_floor(const ZidlFloat128 *value, ZidlFloat128 *out);
+int zidl_cdr_f128_ceil(const ZidlFloat128 *value, ZidlFloat128 *out);
+int zidl_cdr_f128_trunc(const ZidlFloat128 *value, ZidlFloat128 *out);
 
 /** Compute x*y+z with one rounding. */
-int zidl_cdr_f128_fma(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y,
-                     const ZidlCdrBinary128 *z, ZidlCdrBinary128 *out);
+int zidl_cdr_f128_fma(const ZidlFloat128 *x, const ZidlFloat128 *y,
+                     const ZidlFloat128 *z, ZidlFloat128 *out);
 /** Scale by 2^exponent. */
-int zidl_cdr_f128_scalbn(const ZidlCdrBinary128 *value, int32_t exponent, ZidlCdrBinary128 *out);
+int zidl_cdr_f128_scalbn(const ZidlFloat128 *value, int32_t exponent, ZidlFloat128 *out);
 /** Split into a signed significand and power-of-two exponent. For zero,
  * infinity, or NaN, return the input bits and exponent zero. */
-int zidl_cdr_f128_frexp(const ZidlCdrBinary128 *value, ZidlCdrBinary128 *significand, int32_t *exponent);
+int zidl_cdr_f128_frexp(const ZidlFloat128 *value, ZidlFloat128 *significand, int32_t *exponent);
 
 #define ZIDL_F128_ZERO      0
 #define ZIDL_F128_SUBNORMAL 1
 #define ZIDL_F128_NORMAL    2
 #define ZIDL_F128_INFINITE  3
 #define ZIDL_F128_NAN       4
-int zidl_cdr_f128_classify(const ZidlCdrBinary128 *value, int *out);
+int zidl_cdr_f128_classify(const ZidlFloat128 *value, int *out);
 
 #define ZIDL_F128_LESS      (-1)
 #define ZIDL_F128_EQUAL     0
 #define ZIDL_F128_GREATER   1
 #define ZIDL_F128_UNORDERED 2
-int zidl_cdr_f128_compare(const ZidlCdrBinary128 *x, const ZidlCdrBinary128 *y, int *out);
+int zidl_cdr_f128_compare(const ZidlFloat128 *x, const ZidlFloat128 *y, int *out);
 
 int zidl_cdr_write_u8  (ZidlCdrWriter *w, uint8_t   v);
 int zidl_cdr_write_i8  (ZidlCdrWriter *w, int8_t    v);
@@ -260,7 +260,7 @@ int zidl_cdr_write_u64 (ZidlCdrWriter *w, uint64_t  v);
 int zidl_cdr_write_i64 (ZidlCdrWriter *w, int64_t   v);
 int zidl_cdr_write_f64 (ZidlCdrWriter *w, double    v);
 /** Write all 128 bits in stream byte order, aligned to 8 (XCDR1) or 4 (XCDR2). */
-int zidl_cdr_write_f128(ZidlCdrWriter *w, const ZidlCdrBinary128 *v);
+int zidl_cdr_write_f128(ZidlCdrWriter *w, const ZidlFloat128 *v);
 
 /**
  * Write a fixed<digits,scale> value as packed BCD (alignment 1).
@@ -359,7 +359,7 @@ int zidl_cdr_read_u64 (ZidlCdrReader *r, uint64_t  *out);
 int zidl_cdr_read_i64 (ZidlCdrReader *r, int64_t   *out);
 int zidl_cdr_read_f64 (ZidlCdrReader *r, double    *out);
 /** Read all 128 bits into caller storage. Failure leaves *out unchanged. */
-int zidl_cdr_read_f128(ZidlCdrReader *r, ZidlCdrBinary128 *out);
+int zidl_cdr_read_f128(ZidlCdrReader *r, ZidlFloat128 *out);
 
 /**
  * Read a fixed<digits,scale> value from packed BCD (alignment 1).
@@ -574,10 +574,10 @@ int zidl_cdr_write_bool_array(ZidlCdrWriter *w, const bool *values, size_t count
 int zidl_cdr_read_bool_array(ZidlCdrReader *r, bool *values, size_t count);
 
 /** Binary128 array bodies follow the bulk contract above, with typed
- * 16-byte elements in the canonical ZidlCdrBinary128 byte order. */
+ * 16-byte elements in the canonical ZidlFloat128 byte order. */
 #define ZIDL_CDR_HAS_F128_ARRAYS 1
-int zidl_cdr_write_f128_array(ZidlCdrWriter *w, const ZidlCdrBinary128 *values, size_t count);
-int zidl_cdr_read_f128_array(ZidlCdrReader *r, ZidlCdrBinary128 *values, size_t count);
+int zidl_cdr_write_f128_array(ZidlCdrWriter *w, const ZidlFloat128 *values, size_t count);
+int zidl_cdr_read_f128_array(ZidlCdrReader *r, ZidlFloat128 *values, size_t count);
 
 static inline int zidl_cdr_write_u8_array(ZidlCdrWriter *w, const uint8_t *values, size_t count) {
     return zidl_cdr_write_primitives(w, values, count, sizeof(*values));

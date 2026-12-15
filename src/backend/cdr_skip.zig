@@ -520,7 +520,7 @@ fn baseCType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "ZidlCdrBinary128",
+        .long_double => "ZidlFloat128",
         .short, .int16 => "int16_t",
         .long, .int32 => "int32_t",
         .long_long, .int64 => "int64_t",

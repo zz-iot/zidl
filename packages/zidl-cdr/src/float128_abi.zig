@@ -2,36 +2,36 @@
 const std = @import("std");
 const math = std.math;
 
-pub const Binary128 = @import("zidl_cdr").Binary128;
+pub const Float128 = @import("zidl_cdr").Float128;
 
 const overflow: c_int = -1;
 const invalid: c_int = -3;
 // A longer significand could cancel an exponent that parseFloat has clamped.
 const max_decimal_input_len = 32 * 1024;
 
-export fn zidl_cdr_f128_from_f32(value: f32, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_from_f32(value: f32, out: ?*Float128) c_int {
     (out orelse return invalid).* = .fromFloat(value);
     return 0;
 }
 
-export fn zidl_cdr_f128_from_f64(value: f64, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_from_f64(value: f64, out: ?*Float128) c_int {
     (out orelse return invalid).* = .fromFloat(value);
     return 0;
 }
 
-export fn zidl_cdr_f128_to_f32(value: ?*const Binary128, out: ?*f32) c_int {
+export fn zidl_cdr_f128_to_f32(value: ?*const Float128, out: ?*f32) c_int {
     const input = value orelse return invalid;
     (out orelse return invalid).* = @floatCast(input.toFloat());
     return 0;
 }
 
-export fn zidl_cdr_f128_to_f64(value: ?*const Binary128, out: ?*f64) c_int {
+export fn zidl_cdr_f128_to_f64(value: ?*const Float128, out: ?*f64) c_int {
     const input = value orelse return invalid;
     (out orelse return invalid).* = @floatCast(input.toFloat());
     return 0;
 }
 
-export fn zidl_cdr_f128_from_decimal(text: ?[*]const u8, len: usize, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_from_decimal(text: ?[*]const u8, len: usize, out: ?*Float128) c_int {
     if (len == 0 or len > max_decimal_input_len) return invalid;
     const input = (text orelse return invalid)[0..len];
     const result = out orelse return invalid;
@@ -53,7 +53,7 @@ export fn zidl_cdr_f128_from_decimal(text: ?[*]const u8, len: usize, out: ?*Bina
     return 0;
 }
 
-export fn zidl_cdr_f128_to_decimal(value: ?*const Binary128, buffer: ?[*]u8, capacity: usize) c_int {
+export fn zidl_cdr_f128_to_decimal(value: ?*const Float128, buffer: ?[*]u8, capacity: usize) c_int {
     const input = (value orelse return invalid).toFloat();
     const output = buffer orelse return invalid;
     var scratch: [std.fmt.float.bufferSize(.scientific, f128)]u8 = undefined;
@@ -67,7 +67,7 @@ export fn zidl_cdr_f128_to_decimal(value: ?*const Binary128, buffer: ?[*]u8, cap
     return 0;
 }
 
-fn unary(comptime op: enum { neg, abs, sqrt, floor, ceil, trunc }, value: ?*const Binary128, out: ?*Binary128) c_int {
+fn unary(comptime op: enum { neg, abs, sqrt, floor, ceil, trunc }, value: ?*const Float128, out: ?*Float128) c_int {
     const x = (value orelse return invalid).toFloat();
     const result: f128 = switch (op) {
         .neg => -x,
@@ -81,7 +81,7 @@ fn unary(comptime op: enum { neg, abs, sqrt, floor, ceil, trunc }, value: ?*cons
     return 0;
 }
 
-fn binary(comptime op: enum { add, sub, mul, div, copysign, nextafter, fmod }, x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+fn binary(comptime op: enum { add, sub, mul, div, copysign, nextafter, fmod }, x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     const lhs = (x orelse return invalid).toFloat();
     const rhs = (y orelse return invalid).toFloat();
     const result: f128 = switch (op) {
@@ -102,59 +102,59 @@ fn binary(comptime op: enum { add, sub, mul, div, copysign, nextafter, fmod }, x
     return 0;
 }
 
-export fn zidl_cdr_f128_neg(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_neg(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.neg, value, out);
 }
 
-export fn zidl_cdr_f128_abs(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_abs(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.abs, value, out);
 }
 
-export fn zidl_cdr_f128_sqrt(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_sqrt(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.sqrt, value, out);
 }
 
-export fn zidl_cdr_f128_floor(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_floor(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.floor, value, out);
 }
 
-export fn zidl_cdr_f128_ceil(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_ceil(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.ceil, value, out);
 }
 
-export fn zidl_cdr_f128_trunc(value: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_trunc(value: ?*const Float128, out: ?*Float128) c_int {
     return unary(.trunc, value, out);
 }
 
-export fn zidl_cdr_f128_add(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_add(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.add, x, y, out);
 }
 
-export fn zidl_cdr_f128_sub(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_sub(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.sub, x, y, out);
 }
 
-export fn zidl_cdr_f128_mul(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_mul(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.mul, x, y, out);
 }
 
-export fn zidl_cdr_f128_div(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_div(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.div, x, y, out);
 }
 
-export fn zidl_cdr_f128_copysign(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_copysign(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.copysign, x, y, out);
 }
 
-export fn zidl_cdr_f128_nextafter(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_nextafter(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.nextafter, x, y, out);
 }
 
-export fn zidl_cdr_f128_fmod(x: ?*const Binary128, y: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_fmod(x: ?*const Float128, y: ?*const Float128, out: ?*Float128) c_int {
     return binary(.fmod, x, y, out);
 }
 
-export fn zidl_cdr_f128_fma(x: ?*const Binary128, y: ?*const Binary128, z: ?*const Binary128, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_fma(x: ?*const Float128, y: ?*const Float128, z: ?*const Float128, out: ?*Float128) c_int {
     const lhs = (x orelse return invalid).toFloat();
     const rhs = (y orelse return invalid).toFloat();
     const addend = (z orelse return invalid).toFloat();
@@ -162,14 +162,14 @@ export fn zidl_cdr_f128_fma(x: ?*const Binary128, y: ?*const Binary128, z: ?*con
     return 0;
 }
 
-export fn zidl_cdr_f128_scalbn(value: ?*const Binary128, exponent: i32, out: ?*Binary128) c_int {
+export fn zidl_cdr_f128_scalbn(value: ?*const Float128, exponent: i32, out: ?*Float128) c_int {
     const x = (value orelse return invalid).toFloat();
     // Zig 0.17.1 ldexp can turn signed zero into infinity at large positive exponents.
     (out orelse return invalid).* = .fromFloat(if (x == 0) x else math.scalbn(x, exponent));
     return 0;
 }
 
-export fn zidl_cdr_f128_frexp(value: ?*const Binary128, significand: ?*Binary128, exponent: ?*i32) c_int {
+export fn zidl_cdr_f128_frexp(value: ?*const Float128, significand: ?*Float128, exponent: ?*i32) c_int {
     const input = value orelse return invalid;
     const fraction_out = significand orelse return invalid;
     const exponent_out = exponent orelse return invalid;
@@ -185,14 +185,14 @@ export fn zidl_cdr_f128_frexp(value: ?*const Binary128, significand: ?*Binary128
     return 0;
 }
 
-export fn zidl_cdr_f128_classify(value: ?*const Binary128, out: ?*c_int) c_int {
+export fn zidl_cdr_f128_classify(value: ?*const Float128, out: ?*c_int) c_int {
     const x = (value orelse return invalid).toFloat();
     const result = out orelse return invalid;
     result.* = if (math.isNormal(x)) 2 else if (x == 0) 0 else if (math.isNan(x)) 4 else if (math.isInf(x)) 3 else 1;
     return 0;
 }
 
-export fn zidl_cdr_f128_compare(x: ?*const Binary128, y: ?*const Binary128, out: ?*c_int) c_int {
+export fn zidl_cdr_f128_compare(x: ?*const Float128, y: ?*const Float128, out: ?*c_int) c_int {
     const lhs = (x orelse return invalid).toFloat();
     const rhs = (y orelse return invalid).toFloat();
     const result = out orelse return invalid;

@@ -3227,7 +3227,7 @@ const Generator = struct {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "bool",
                 .float, .double => "float",
-                .long_double => "zidl_cdr.Binary128",
+                .long_double => "zidl_cdr.Float128",
                 .char, .wchar => "str",
                 .any, .object, .value_base => "Any",
                 else => "int",
@@ -3276,7 +3276,7 @@ const Generator = struct {
                 else => std.fmt.allocPrint(self.alloc, "{d}", .{v}),
             },
             .long_float => |v| if (resolved == .base and resolved.base == .long_double)
-                std.fmt.allocPrint(self.alloc, "zidl_cdr.Binary128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))})
+                std.fmt.allocPrint(self.alloc, "zidl_cdr.Float128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))})
             else
                 std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(try interface.checkedFloatCast(f64, v))}),
             .float => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(v)}),
@@ -3314,7 +3314,7 @@ const Generator = struct {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "False",
                 .float, .double => "0.0",
-                .long_double => "zidl_cdr.Binary128()",
+                .long_double => "zidl_cdr.Float128()",
                 .char, .wchar => "\"\\x00\"",
                 .any, .object, .value_base => "None",
                 else => "0",
@@ -3370,7 +3370,7 @@ const Generator = struct {
             .base => |b| self.alloc.dupe(u8, switch (b) {
                 .boolean => "False",
                 .float, .double => "0.0",
-                .long_double => "zidl_cdr.Binary128()",
+                .long_double => "zidl_cdr.Float128()",
                 .char, .wchar => "\"\\x00\"",
                 .any, .object, .value_base => "None",
                 else => "0",
@@ -3428,7 +3428,7 @@ const Generator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ enum_ref, member });
             },
             .integer => |n| std.fmt.allocPrint(self.alloc, "{d}", .{n}),
-            .long_float => |wide| std.fmt.allocPrint(self.alloc, "zidl_cdr.Binary128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(wide))}),
+            .long_float => |wide| std.fmt.allocPrint(self.alloc, "zidl_cdr.Float128.from_bits(0x{X:0>32})", .{@as(u128, @bitCast(wide))}),
             .float => |f| std.fmt.allocPrint(self.alloc, "{f}", .{interface.floatLiteral(f)}),
             .fixed_pt => |s| std.fmt.allocPrint(self.alloc, "Decimal(\"{s}\")", .{s}),
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
