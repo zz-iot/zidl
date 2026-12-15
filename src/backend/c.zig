@@ -1075,9 +1075,8 @@ const Generator = struct {
             try self.write("\n");
         }
 
-        // Unbounded sequence typedefs need a _free declaration so C++ bindings
-        // can release middleware-allocated buffers after copying them out.
-        if (isUnboundedSeqTypedef(t) and !self.opts.c_no_free) {
+        // Declare the free function for typedefs that can transfer an owned buffer.
+        if (typedefHasStandaloneFree(t) and !self.opts.c_no_free) {
             const em = self.opts.export_macro;
             const sp: []const u8 = if (em.len > 0) " " else "";
             try self.print("{s}{s}void {s}_free({s} *v);\n\n", .{ em, sp, c_name, c_name });
@@ -1924,19 +1923,14 @@ fn itemsHaveZzddsTopicStructC(items: []const ir.ModuleItem) bool {
     return false;
 }
 
-/// Returns true if the struct contains any heap-allocating field (recursively
-/// through nested structs, typedefs, base structs, and array/sequence element
-/// types), indicating it needs a _free function: an unbounded string/wstring
-/// (char*/uint16_t*), or a sequence of any bound (sequences are always
-/// {_maximum, _length, T*_buffer, _release} in the C mapping — the bound only
-/// caps _maximum, it doesn't change _buffer from a heap pointer to an inline
-/// array, unlike bounded strings). Also checks base structs, since a derived
-/// struct's _free must free its base's heap-owned fields too.
-/// `typedef sequence<T> Name;` (no array dimensions): the header declares a
-/// `Name_free` for it and `_cdr.c` defines one.
-fn isUnboundedSeqTypedef(t: *const ir.Typedef) bool {
+/// Standalone containers that can hand ownership to C callers have a
+/// generated `Name_free` function.
+fn typedefHasStandaloneFree(t: *const ir.Typedef) bool {
     return t.dimensions.len == 0 and switch (t.type_ref) {
-        .sequence => |seq| seq.bound == null,
+        .sequence => |seq| seq.bound == null or switch (ir.resolveAlias(seq.element.*)) {
+            .base => |base| base == .long_double,
+            else => false,
+        },
         .map => true,
         else => false,
     };
@@ -2388,12 +2382,12 @@ const CdrGenerator = struct {
                 try self.emitUnionFns(u);
                 if (unionHasSequenceFields(u) and !self.opts.c_no_free) try self.emitUnionFree(u);
             },
-            .typedef => |t| if (isUnboundedSeqTypedef(t) and !self.opts.c_no_free) try self.emitSeqTypedefFree(t),
+            .typedef => |t| if (typedefHasStandaloneFree(t) and !self.opts.c_no_free) try self.emitSeqTypedefFree(t),
             else => {},
         }
     }
 
-    /// Emit `void <CName>_free(<CName> *v)` for an unbounded sequence typedef --
+    /// Emit `void <CName>_free(<CName> *v)` for a standalone container typedef --
     /// the definition matching the declaration `Generator.emitTypedef` writes
     /// into the header. Frees heap-owning elements, then the buffer, honouring
     /// `_release` like any other sequence field.
@@ -6089,7 +6083,7 @@ fn generateTypeHeader(
         switch (td) {
             // Unions declare CDR prototypes too (`emitUnionCdrProtos`).
             .struct_, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
-            else => {},
+            else => if (interface.typeUsesBinary128(td)) try gen.write("#include \"zidl_cdr.h\"\n"),
         }
     }
 
@@ -6248,12 +6242,12 @@ pub fn generateSplitFiles(
         try writeOutputFile(alloc, io, opts, h_filename, h_content.items);
 
         // CDR source: structs, exceptions and unions get serialize/deserialize
-        // (+ `_free`); an unbounded sequence typedef gets its `_free`, which its
-        // header declares, unless `--c-no-free`.
+        // (+ `_free`); standalone containers get their declared `_free` unless
+        // `--c-no-free`.
         if (!opts.no_typesupport) {
             const wants_cdr = switch (td) {
                 .struct_, .exception, .union_ => true,
-                .typedef => |t| isUnboundedSeqTypedef(t) and !opts.c_no_free,
+                .typedef => |t| typedefHasStandaloneFree(t) and !opts.c_no_free,
                 else => false,
             };
             if (wants_cdr) {
@@ -8753,6 +8747,20 @@ test "c_backend split: a self-referencing sequence still forward-declares its ow
     defer out.deinit(testing.allocator);
     try testing.expect(has(out.items, "typedef struct Node_s Node;"));
     try testing.expect(has(out.items, "struct Node_s {"));
+}
+
+test "c_backend split: bounded binary128 sequence and scalar headers declare their dependencies" {
+    const idl =
+        \\typedef long double Scalar;
+        \\typedef sequence<Scalar, 2> Values;
+    ;
+    var scalar = try testGenTypeHeader(idl, "t", 0);
+    defer scalar.deinit(testing.allocator);
+    try testing.expect(has(scalar.items, "#include \"zidl_cdr.h\""));
+    var seq = try testGenTypeHeader(idl, "t", 1);
+    defer seq.deinit(testing.allocator);
+    try testing.expect(has(seq.items, "#include \"Scalar.h\""));
+    try testing.expect(has(seq.items, "void Values_free(Values *v);"));
 }
 
 test "c_backend split: union header includes zidl_cdr.h for its CDR prototypes" {

@@ -17,6 +17,17 @@ extern WIDE(Calc) test_wide_calc(void);
 extern void test_wide_layout(size_t out[9]);
 extern WIDE(Scalar) test_wide_default(void);
 extern void test_collections_layout(size_t out[6]);
+extern void test_wide_fail_allocations(bool fail);
+extern bool test_wide_allocator_is_clean(void);
+
+#ifdef WIDE_ABI_CDR_ALLOCATOR
+static void *reject_allocation(void *ctx, size_t len, size_t alignment) {
+    (void)ctx;
+    (void)len;
+    (void)alignment;
+    return NULL;
+}
+#endif
 
 int main(void) {
     _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 size");
@@ -120,6 +131,64 @@ int main(void) {
     assert(WIDE(Calc_count_values)(&unbounded) == 0);
     assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
 
+    WIDE(Values) first_out, second_out;
+    WIDE(BoundedValues) bounded_out;
+    assert(WIDE(Calc_fill_sequences)(calc, &first_out, &second_out, &bounded_out) == 0x10203040);
+    WIDE(Scalar) negative = values[0];
+    negative.bytes[0] ^= 0x80;
+    assert(first_out._release && first_out._length == 1);
+    assert(second_out._release && second_out._length == 1);
+    assert(bounded_out._release && bounded_out._length == 1);
+    assert(memcmp(first_out._buffer, &values[0], sizeof negative) == 0);
+    assert(memcmp(second_out._buffer, &negative, sizeof negative) == 0);
+    assert(memcmp(bounded_out._buffer, &values[0], sizeof negative) == 0);
+    WIDE(Values_free)(&first_out);
+    WIDE(Values_free)(&second_out);
+    WIDE(BoundedValues_free)(&bounded_out);
+
+    WIDE(Values) shared_out;
+    assert(WIDE(Calc_fill_sequences)(calc, &shared_out, &shared_out, NULL) == 0x10203040);
+    assert(shared_out._release && shared_out._length == 1);
+    assert(memcmp(shared_out._buffer, &negative, sizeof negative) == 0);
+    assert(WIDE(Calc_copy_values)(calc, &shared_out, &shared_out) == 1);
+    assert(shared_out._release && shared_out._length == 1);
+    assert(memcmp(shared_out._buffer, &negative, sizeof negative) == 0);
+    WIDE(Values_free)(&shared_out);
+
+    WIDE(ValuesAlias) current = {._maximum = 2, ._length = 2, ._buffer = borrowed};
+    WIDE(BoundedValues) bounded_edit = {._maximum = 2, ._length = 2, ._buffer = borrowed};
+    WIDE(Values) previous;
+    assert(WIDE(Calc_edit_sequences)(calc, &previous, &current, &bounded_edit) == 2);
+    assert(previous._release && previous._length == 2);
+    assert(current._release && current._length == 2);
+    assert(bounded_edit._release && bounded_edit._length == 2);
+    assert(memcmp(previous._buffer, borrowed, sizeof borrowed) == 0);
+    assert(memcmp(current._buffer, &values[1], sizeof negative) == 0);
+    assert(memcmp(bounded_edit._buffer, current._buffer, sizeof borrowed) == 0);
+    assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
+    WIDE(Values_free)(&previous);
+    WIDE(BoundedValues_free)(&bounded_edit);
+
+    // A write-only parameter can alias a live inout descriptor. The later copy wins.
+    assert(WIDE(Calc_edit_sequences)(calc, &current, &current, NULL) == 2);
+    assert(current._release && current._length == 2);
+    assert(memcmp(current._buffer, borrowed, sizeof borrowed) == 0);
+
+    test_wide_fail_allocations(true);
+    assert(WIDE(Calc_edit_sequences)(calc, &previous, &current, NULL) == 0);
+    assert(previous._buffer == NULL && current._buffer == NULL);
+    assert(WIDE(Calc_fill_sequences)(calc, &first_out, NULL, NULL) == 0x10203040);
+    assert(first_out._buffer == NULL);
+    test_wide_fail_allocations(false);
+
+#ifdef WIDE_ABI_CDR_ALLOCATOR
+    const ZidlAllocator rejecting = {.alloc = reject_allocation};
+    zidl_cdr_set_allocator(&rejecting);
+    assert(WIDE(Calc_fill_sequences)(calc, &first_out, &second_out, &bounded_out) == 0x10203040);
+    assert(first_out._buffer == NULL && second_out._buffer == NULL && bounded_out._buffer == NULL);
+    zidl_cdr_set_allocator(NULL);
+#endif
+
     WIDE(Collections) collections = {
         .tag = 17,
         .fixed_values = {values[0], values[4]},
@@ -214,5 +283,6 @@ int main(void) {
     memcpy(owned._buffer, borrowed, sizeof borrowed);
     WIDE(Values_free)(&owned);
     assert(owned._buffer == NULL && owned._length == 0 && !owned._release);
+    assert(test_wide_allocator_is_clean());
     return 0;
 }

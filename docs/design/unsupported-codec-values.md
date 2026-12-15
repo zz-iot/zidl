@@ -6,7 +6,8 @@ fields in non-inherited structs with supported C ABI field mappings. This
 also applies to scalar `in`, `out`, and `inout` arguments and scalar returns.
 Fixed arrays and bounded or unbounded sequences of scalar binary128
 are supported as required and optional struct fields. Named bounded and
-unbounded binary128 sequences can also be used as `in` parameters.
+unbounded binary128 sequences can also be used as `in`, `out`, and `inout`
+parameters.
 Java middleware wrappers and the other Zig C ABI positions report
 `UnsupportedLongDoubleCdrValue`. C map values still have separate restrictions.
 Constants and aliases do not introduce codec roots. Sequence typedefs that
@@ -29,6 +30,20 @@ An optional sequence with its presence bit set remains present when empty.
 Release an owned optional sequence before clearing its presence bit or
 replacing its descriptor. The generated struct free function releases
 present sequences and clears the mirror.
+
+For sequence parameters, `out` storage may be uninitialized. `inout` takes
+an initialized descriptor, and the wrapper releases its prior owned buffer
+before writing the result. Borrowed buffers remain the caller's responsibility.
+Each argument has a separate native temporary. Copy-back runs in parameter
+order, so the final argument wins if multiple direct writable sequence
+arguments share a descriptor. A null output pointer discards that result.
+Output descriptors must use storage separate from fields of other arguments.
+
+The provider uses the entity allocator for owned native `out` and `inout`
+buffers. C copies use the allocator selected by the generated C ABI and can
+be released with the underlying sequence typedef's generated `_free`
+function, including bounded sequences. If conversion allocation fails, the
+corresponding copy is empty and the operation's return value is preserved.
 
 Each scalar binary128 `out` or `inout` argument has its own native Zig
 temporary. The wrapper reads only `inout` inputs and copies results back

@@ -48,6 +48,9 @@ const vtable: Calc.Vtable = .{
     .destroy = deinit,
     .bounded_at = boundedAt,
     .value_at = valueAt,
+    .copy_values = copyValues,
+    .fill_sequences = fillSequences,
+    .edit_sequences = editSequences,
     .echo = echo,
     .update = update,
     .echo_payload = echoPayload,
@@ -57,6 +60,10 @@ const vtable: Calc.Vtable = .{
     .get_c_abi_handle = getHandle,
     .get_allocator = getAllocator,
 };
+var native_allocator: std.heap.DebugAllocator(.{}) = .init;
+var empty_buffer: [0]u8 = .{};
+var failing_allocator = std.heap.FixedBufferAllocator.init(&empty_buffer);
+var fail_allocations = false;
 var receiver: u8 = 0;
 var box: bindings.EntityBox = .{ .ptr = &receiver, .vtable = &vtable };
 
@@ -70,6 +77,50 @@ fn valueAt(_: *anyopaque, input: ?*const Values, index: u32) f128 {
     const seq = input orelse return 0;
     if (index >= seq._length) return 0;
     return seq._buffer.?[index];
+}
+
+fn copyValues(ptr: *anyopaque, input: ?*const Values, output: ?*Values) u32 {
+    const src = input orelse return 0;
+    if (output) |dst| dst.* = src.clone(getAllocator(ptr)) catch .{};
+    return src._length;
+}
+
+fn fillSequences(ptr: *anyopaque, first: ?*Values, second: ?*Values, bounded: ?*BoundedValues) u32 {
+    const alloc = getAllocator(ptr);
+    const one: f128 = @bitCast(@as(u128, 0x3fff0000000000000000000000000001));
+    if (first) |seq| fillSequence(seq, one, alloc);
+    if (second) |seq| fillSequence(seq, -one, alloc);
+    if (bounded) |seq| seq.appendAssumeCapacity(one);
+    return 0x10203040;
+}
+
+fn fillSequence(seq: *Values, value: f128, alloc: std.mem.Allocator) void {
+    const buffer = alloc.alloc(f128, 1) catch return;
+    buffer[0] = value;
+    seq.* = .{ ._maximum = 1, ._length = 1, ._buffer = buffer.ptr, ._release = true };
+}
+
+fn editSequences(ptr: *anyopaque, previous: ?*Values, current: *ValuesAlias, bounded: ?*BoundedValues) u32 {
+    if (previous) |seq| seq.* = current.clone(getAllocator(ptr)) catch .{};
+    if (current._buffer) |buffer| {
+        if (current._length != 0) buffer[0] = flipSign(buffer[0]);
+    }
+    if (bounded) |seq| {
+        if (seq.sliceMut().len != 0) seq.sliceMut()[0] = flipSign(seq.slice()[0]);
+    }
+    return current._length;
+}
+
+fn flipSign(value: f128) f128 {
+    return @bitCast(@as(u128, @bitCast(value)) ^ (@as(u128, 1) << 127));
+}
+
+export fn test_wide_fail_allocations(fail: bool) callconv(.c) void {
+    fail_allocations = fail;
+}
+
+export fn test_wide_allocator_is_clean() callconv(.c) bool {
+    return native_allocator.deinit() == .ok;
 }
 
 fn echo(_: *anyopaque, value: f128) f128 {
@@ -97,17 +148,18 @@ fn echoWrapped(ptr: *anyopaque, value: *const Wrapped) Wrapped {
     return .{ .tag = value.tag, .body = echoPayload(ptr, &value.body) };
 }
 
-fn echoCollections(_: *anyopaque, value: *const Collections) Collections {
+fn echoCollections(ptr: *anyopaque, value: *const Collections) Collections {
+    const alloc = getAllocator(ptr);
     return .{
         .tag = value.tag,
         .fixed_values = value.fixed_values,
         .grid = value.grid,
         .bounded_values = value.bounded_values,
-        .unbounded_values = value.unbounded_values.clone(std.heap.c_allocator) catch unreachable,
+        .unbounded_values = value.unbounded_values.clone(alloc) catch unreachable,
         .maybe_fixed = value.maybe_fixed,
         .maybe_grid = value.maybe_grid,
         .maybe_bounded = value.maybe_bounded,
-        .maybe_unbounded = if (value.maybe_unbounded) |seq| seq.clone(std.heap.c_allocator) catch unreachable else null,
+        .maybe_unbounded = if (value.maybe_unbounded) |seq| seq.clone(alloc) catch unreachable else null,
     };
 }
 
@@ -129,7 +181,7 @@ fn getHandle(_: *anyopaque) *anyopaque {
 }
 
 fn getAllocator(_: *anyopaque) std.mem.Allocator {
-    return std.heap.c_allocator;
+    return if (fail_allocations) failing_allocator.allocator() else native_allocator.allocator();
 }
 
 export fn test_wide_calc() callconv(.c) *anyopaque {
