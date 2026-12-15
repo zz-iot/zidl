@@ -131,6 +131,31 @@ int main(void) {
     assert(WIDE(Calc_count_values)(&unbounded) == 0);
     assert(memcmp(borrowed, (WIDE(Scalar)[]){values[2], values[4]}, sizeof borrowed) == 0);
 
+    WIDE(BoundedValues) bounded_result = WIDE(Calc_get_bounded)(calc, true);
+    assert(bounded_result._length == 1 && bounded_result._release);
+    assert(memcmp(bounded_result._buffer, &values[4], sizeof values[4]) == 0);
+    WIDE(BoundedValues_free)(&bounded_result);
+    bounded_result = WIDE(Calc_get_bounded)(calc, false);
+    assert(bounded_result._length == 0 && bounded_result._buffer == NULL);
+
+    WIDE(BoundedValues) extra;
+    WIDE(ValuesAlias) owned_result = WIDE(Calc_get_values)(calc, 0, &extra);
+    WIDE(ValuesAlias) borrowed_result = WIDE(Calc_get_values)(calc, 1, NULL);
+    assert(owned_result._length == 1 && owned_result._release);
+    assert(borrowed_result._length == 1 && borrowed_result._release);
+    assert(extra._length == 1 && extra._release);
+    assert(memcmp(owned_result._buffer, &values[4], sizeof values[4]) == 0);
+    assert(memcmp(borrowed_result._buffer, &values[4], sizeof values[4]) == 0);
+    assert(memcmp(extra._buffer, &values[4], sizeof values[4]) == 0);
+    assert(owned_result._buffer != borrowed_result._buffer);
+    WIDE(Values_free)(&owned_result);
+    WIDE(Values_free)(&borrowed_result);
+    WIDE(BoundedValues_free)(&extra);
+    for (uint32_t kind = 2; kind <= 3; ++kind) {
+        WIDE(ValuesAlias) empty = WIDE(Calc_get_values)(calc, kind, NULL);
+        assert(empty._length == 0 && empty._buffer == NULL && !empty._release);
+    }
+
     WIDE(Values) first_out, second_out;
     WIDE(BoundedValues) bounded_out;
     assert(WIDE(Calc_fill_sequences)(calc, &first_out, &second_out, &bounded_out) == 0x10203040);
@@ -186,6 +211,10 @@ int main(void) {
     zidl_cdr_set_allocator(&rejecting);
     assert(WIDE(Calc_fill_sequences)(calc, &first_out, &second_out, &bounded_out) == 0x10203040);
     assert(first_out._buffer == NULL && second_out._buffer == NULL && bounded_out._buffer == NULL);
+    owned_result = WIDE(Calc_get_values)(calc, 0, &extra);
+    assert(owned_result._buffer == NULL && extra._buffer == NULL);
+    bounded_result = WIDE(Calc_get_bounded)(calc, true);
+    assert(bounded_result._buffer == NULL);
     zidl_cdr_set_allocator(NULL);
 #endif
 

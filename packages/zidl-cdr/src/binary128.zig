@@ -49,6 +49,15 @@ pub const Binary128Sequence = extern struct {
         return .{ ._maximum = self._length, ._length = self._length, ._buffer = buffer.ptr, ._release = true };
     }
 
+    /// Copy a native sequence into an independently owned C descriptor.
+    pub fn fromNative(native: anytype, comptime bounded: bool, alloc: std.mem.Allocator) !Binary128Sequence {
+        if (bounded) return fromFloats(native.slice(), alloc);
+        if (native._length > native._maximum or native._length == 0) return .{};
+        _ = std.math.mul(usize, native._length, @sizeOf(f128)) catch return .{};
+        const buffer = native._buffer orelse return .{};
+        return fromFloats(buffer[0..native._length], alloc);
+    }
+
     pub fn fromFloats(values: []const f128, alloc: std.mem.Allocator) !Binary128Sequence {
         if (values.len == 0) return .{};
         const len = std.math.cast(u32, values.len) orelse return error.Overflow;
@@ -110,6 +119,18 @@ test "binary128 sequence converts to bounded and owned native storage" {
     const bounded = seq.toNative(Bounded, true, testing.failing_allocator);
     try testing.expectEqual(@as(usize, 1), bounded.slice().len);
     try testing.expectEqual(bits, @as(u128, @bitCast(bounded.slice()[0])));
+    var exported = try Binary128Sequence.fromNative(&bounded, true, testing.allocator);
+    defer exported.deinit(testing.allocator);
+    try testing.expectEqual(bits, @as(u128, @bitCast(exported.slice()[0].toFloat())));
+    try testing.expectError(error.OutOfMemory, Binary128Sequence.fromNative(&owned, false, testing.failing_allocator));
+
+    var invalid = owned;
+    invalid._length = invalid._maximum + 1;
+    try testing.expectEqual(Binary128Sequence{}, try Binary128Sequence.fromNative(&invalid, false, testing.allocator));
+    invalid._length = 1;
+    invalid._buffer = null;
+    try testing.expectEqual(Binary128Sequence{}, try Binary128Sequence.fromNative(&invalid, false, testing.allocator));
+
     seq._buffer = null;
     try testing.expectEqual(Native{}, seq.toNative(Native, false, testing.allocator));
 }

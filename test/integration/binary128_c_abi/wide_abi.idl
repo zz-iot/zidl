@@ -39,6 +39,8 @@ module WideAbi {
         @destructor void destroy();
         @static unsigned long count_values(in ValuesAlias input);
         Scalar bounded_at(in BoundedValues input, in unsigned long index);
+        BoundedValues get_bounded(in boolean fill);
+        ValuesAlias get_values(in unsigned long kind, out BoundedValues extra);
         Scalar value_at(in Values input, in unsigned long index);
         unsigned long copy_values(in Values input, out Values output);
         unsigned long fill_sequences(out Values first, out Values second, out BoundedValues bounded);

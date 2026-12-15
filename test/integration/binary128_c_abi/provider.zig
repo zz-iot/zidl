@@ -48,6 +48,8 @@ const vtable: Calc.Vtable = .{
     .destroy = deinit,
     .bounded_at = boundedAt,
     .value_at = valueAt,
+    .get_bounded = getBounded,
+    .get_values = getValues,
     .copy_values = copyValues,
     .fill_sequences = fillSequences,
     .edit_sequences = editSequences,
@@ -77,6 +79,25 @@ fn valueAt(_: *anyopaque, input: ?*const Values, index: u32) f128 {
     const seq = input orelse return 0;
     if (index >= seq._length) return 0;
     return seq._buffer.?[index];
+}
+
+const return_bits: u128 = 0x7fff49db3955a7248f9901c0a0eeba17;
+var borrowed_return = [_]f128{@bitCast(return_bits)};
+
+fn getBounded(_: *anyopaque, fill: bool) BoundedValues {
+    var result: BoundedValues = .{};
+    if (fill) result.appendAssumeCapacity(@bitCast(return_bits));
+    return result;
+}
+
+fn getValues(ptr: *anyopaque, kind: u32, extra: ?*BoundedValues) ValuesAlias {
+    if (extra) |out| out.* = getBounded(ptr, true);
+    if (kind == 1) return .{ ._maximum = 1, ._length = 1, ._buffer = &borrowed_return };
+    if (kind == 2) return .{};
+    var result: Values = .{};
+    fillSequence(&result, @bitCast(return_bits), getAllocator(ptr));
+    if (kind == 3 and result._buffer != null) result._length = 2;
+    return result;
 }
 
 fn copyValues(ptr: *anyopaque, input: ?*const Values, output: ?*Values) u32 {
