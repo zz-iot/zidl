@@ -13571,7 +13571,7 @@ test "zig_backend: --zig-generate-c-api by-value struct return routes through th
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "fn Iface_get_val(self: ?*anyopaque) callconv(.c) NamedCAbi {"));
-    try testing.expect(has(s, "const _r = _self.vtable.get_val(_self.ptr);"));
+    try testing.expect(has(s, "var _r = _self.vtable.get_val(_self.ptr);"));
     try testing.expect(has(s, "var _mir_ret: NamedCAbi = .{};"));
     try testing.expect(has(s, "NamedToCAbi(&_r, &_mir_ret);"));
     try testing.expect(has(s, "return _mir_ret;"));
