@@ -40,6 +40,9 @@ module WideAbi {
         @static unsigned long count_values(in ValuesAlias input);
         Scalar bounded_at(in BoundedValues input, in unsigned long index);
         Scalar value_at(in Values input, in unsigned long index);
+        unsigned long copy_values(in Values input, out Values output);
+        unsigned long fill_sequences(out Values first, out Values second, out BoundedValues bounded);
+        unsigned long edit_sequences(out Values previous, inout ValuesAlias current, inout BoundedValues bounded);
         Scalar echo(in Scalar value);
         unsigned long update(inout Scalar value, out long double previous);
         Payload echo_payload(in Payload value);

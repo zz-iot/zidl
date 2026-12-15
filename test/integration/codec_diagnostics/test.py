@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
  for idl in [
   'module M { typedef sequence<long double> Wide; struct S { @optional Wide values[2]; }; };',
   'module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };',
-  'module M { typedef sequence<long double> WideValues; interface Calc { void submit(out WideValues samples); }; };',
+  'module M { typedef sequence<long double> WideValues; interface Calc { WideValues produce(); }; };',
   'module M { @callback interface Notice { void update(in long double x); }; };',
  ]:
   source.write_text(idl)

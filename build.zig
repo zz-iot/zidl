@@ -2315,18 +2315,20 @@ pub fn build(b: *std.Build) void {
     {
         const dir = "test/integration/binary128_c_abi/";
         const source = b.path(dir ++ "wide_abi.idl");
-        const variants = [_]struct { name: []const u8, gen_args: []const []const u8, flags: []const []const u8 }{
+        const variants = [_]struct { name: []const u8, gen_args: []const []const u8, flags: []const []const u8, cdr_allocator: bool = false }{
             .{ .name = "zidl-binary128-c-abi", .gen_args = &.{}, .flags = &.{ "-std=c11", "-Wall", "-Werror" } },
             .{
                 .name = "zidl-binary128-c-abi-prefixed",
+                .cdr_allocator = true,
                 .gen_args = &.{ "--type-prefix", "Test_" },
-                .flags = &.{ "-std=c11", "-Wall", "-Werror", "-DWIDE_ABI_PREFIXED" },
+                .flags = &.{ "-std=c11", "-Wall", "-Werror", "-DWIDE_ABI_PREFIXED", "-DWIDE_ABI_CDR_ALLOCATOR" },
             },
         };
         for (variants) |variant| {
             const zig_gen = gens.run();
             zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--no-typesupport", "--no-typeobject-support" });
             zig_gen.addArgs(variant.gen_args);
+            if (variant.cdr_allocator) zig_gen.addArg("--zig-generate-c-api-cdr-allocator");
             zig_gen.addArg("-o");
             const zig_dir = zig_gen.addOutputDirectoryArg(b.fmt("{s}-zig", .{variant.name}));
             zig_gen.addFileArg(source);
@@ -2363,6 +2365,7 @@ pub fn build(b: *std.Build) void {
             consumer.addIncludePath(c_dir);
             consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
             consumer.linkLibrary(provider);
+            if (variant.cdr_allocator) linkCdr(consumer, cdr_library);
             const test_exe = b.addExecutable(.{ .name = variant.name, .root_module = consumer });
             binary128_step.dependOn(&b.addRunArtifact(test_exe).step);
         }
