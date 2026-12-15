@@ -624,7 +624,8 @@ const Generator = struct {
                 // (fixed-length arrays and bounded strings/wstrings).
                 const is_array_backed = m.dimensions.len > 0 or typeRefIsArrayBacked(m.type_ref);
                 const resolved = cdr_skip.resolveAlias(m.type_ref);
-                if (!is_array_backed and resolved == .base and resolved.base == .long_double) {
+                const is_struct_value = resolved == .sequence or (resolved == .base and resolved.base == .long_double);
+                if (!is_array_backed and is_struct_value) {
                     try self.print(
                         "#define {s}_set_{s}(p, v) ((p)->{s} = (v), (void)((p)->_present |= (1ULL << {d}u)))\n",
                         .{ c_name, m.name, m.name, bit_idx },

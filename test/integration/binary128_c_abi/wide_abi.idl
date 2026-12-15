@@ -18,6 +18,7 @@ module WideAbi {
     };
 
     typedef Scalar Pair[2];
+    typedef Pair ScalarGrid[2];
     typedef sequence<Scalar> Values;
     struct Collections {
         octet tag;
@@ -25,6 +26,10 @@ module WideAbi {
         Pair grid[2];
         sequence<Scalar, 2> bounded_values;
         Values unbounded_values;
+        @optional Scalar maybe_fixed[2];
+        @optional ScalarGrid maybe_grid;
+        @optional sequence<Scalar, 2> maybe_bounded;
+        @optional Values maybe_unbounded;
     };
 
     interface Calc {

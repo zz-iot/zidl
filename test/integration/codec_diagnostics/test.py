@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    result=subprocess.run(args+['--no-typesupport'],capture_output=True,text=True)
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
  for idl in [
-  'module M { typedef long double Wide; struct S { @optional Wide values[2]; }; };',
+  'module M { typedef sequence<long double> Wide; struct S { @optional Wide values[2]; }; };',
   'module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };',
   'module M { typedef sequence<long double> WideValues; interface Calc { void submit(in WideValues samples); }; };',
   'module M { @callback interface Notice { void update(in long double x); }; };',
