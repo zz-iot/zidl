@@ -8,10 +8,10 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    out=root/(lang+str(split));out.mkdir();args=[str(exe),'--generate-zzdds-wrappers','-b',lang,'-o',str(out),str(source)]
    if split:args.insert(1,'--split-files')
    result=subprocess.run(args,capture_output=True,text=True)
-   assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,(args,result.stderr)
-   assert not list(out.iterdir()),(args,list(out.iterdir()))
-   result=subprocess.run(args+['--no-typesupport'],capture_output=True,text=True)
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
+   out_decl=Path(tempfile.mkdtemp(dir=root))
+   result=subprocess.run([str(exe),'--generate-zzdds-wrappers','--no-typesupport','-b',lang,'-o',str(out_decl),str(source)]+(['--split-files'] if split else []),capture_output=True,text=True)
+   assert result.returncode==0 and list(out_decl.iterdir()),(args,result.stderr)
   for split in [False,True]:
    for decl in [False,True]:
     out=Path(tempfile.mkdtemp(dir=root))

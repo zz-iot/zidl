@@ -65,6 +65,12 @@ public class WideTest {
         check(input.position() == mutableBytes.length);
         check(decoded.get_keyValue().equals(nan));
         check(decoded.get_optionalValue().equals(zero));
+        check(Arrays.equals(mutable.computeKeyHash(), nan.toBytes()));
+        ByteBuffer keyBuf = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        mutable.serializeKey(keyBuf, 0, 2);
+        keyBuf.flip();
+        Wide.Data.Mutable keyDecoded = Wide.Data.Mutable.deserializeKey(keyBuf, 0, 2);
+        check(keyDecoded.get_keyValue().equals(nan));
         check(new Wide.Data.WideError(nan).get_detail().equals(nan));
     }
 }

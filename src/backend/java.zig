@@ -144,12 +144,6 @@ fn validateJavaMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: int
     if (opts.generate_interfaces) {
         try validateJavaJniLongDouble(alloc, spec);
     }
-    if (!opts.no_typesupport and opts.generate_zzdds_wrappers) {
-        try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
-            .reject_dynamic = false,
-            .reject_long_double = true,
-        });
-    }
 }
 
 /// Reject `long double` in declarations that the Java JNI bridge marshals:
@@ -12849,4 +12843,61 @@ test "java: generate_interfaces rejects long double even with no_typesupport" {
     var jni_out = std.ArrayList(u8).empty;
     defer jni_out.deinit(alloc);
     try generateJniSource(alloc, &ir_spec, .{ .input_stem = "allowed", .generate_interfaces = true }, &jni_out);
+}
+
+test "java: generate_zzdds_wrappers supports long double topic structs in single and split modes" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module Wide {
+        \\    struct Sample {
+        \\        @key long double id;
+        \\        @optional long double reading;
+        \\        long double matrix[2];
+        \\        sequence<long double, 4> series;
+        \\    };
+        \\};
+    ;
+    try testGenOpts(alloc, idl, "wide", .{ .input_stem = "wide", .generate_zzdds_wrappers = true }, "public void copyKeyFieldsFrom(Sample _src) {\n                set_id(_src.get_id());\n            }");
+    try testGenOpts(alloc, idl, "wide", .{ .input_stem = "wide", .generate_zzdds_wrappers = true }, "public static final boolean KEY_HASH_FORCE_MD5 = false;");
+    try testGenOpts(alloc, idl, "wide", .{ .input_stem = "wide", .generate_zzdds_wrappers = true }, "io.zidl.cdr.Cdr.writeF128(_buf, this.get_id());");
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_dir = try tmp.dir.realPathFileAlloc(std.Io.Threaded.global_single_threaded.io(), ".", alloc);
+    defer alloc.free(out_dir);
+    const io = std.Io.Threaded.global_single_threaded.io();
+
+    try generateSplitFiles(alloc, io, &ir_spec, .{
+        .input_stem = "wide",
+        .split_files = true,
+        .generate_zzdds_wrappers = true,
+        .output_dir = out_dir,
+    });
+
+    const sample_java = try tmp.dir.readFileAlloc(io, "Sample.java", alloc, .unlimited);
+    defer alloc.free(sample_java);
+    try testing.expect(std.mem.indexOf(u8, sample_java, "io.zidl.cdr.Float128") != null);
+    try testing.expect(std.mem.indexOf(u8, sample_java, "copyKeyFieldsFrom(Sample _src)") != null);
+
+    const ts_java = try tmp.dir.readFileAlloc(io, "Wide_SampleTypeSupport.java", alloc, .unlimited);
+    defer alloc.free(ts_java);
+    try testing.expect(std.mem.indexOf(u8, ts_java, "class Wide_SampleTypeSupport") != null);
+
+    const writer_java = try tmp.dir.readFileAlloc(io, "Wide_SampleDataWriter.java", alloc, .unlimited);
+    defer alloc.free(writer_java);
+    try testing.expect(std.mem.indexOf(u8, writer_java, "class Wide_SampleDataWriter") != null);
+
+    const reader_java = try tmp.dir.readFileAlloc(io, "Wide_SampleDataReader.java", alloc, .unlimited);
+    defer alloc.free(reader_java);
+    try testing.expect(std.mem.indexOf(u8, reader_java, "class Wide_SampleDataReader") != null);
 }
