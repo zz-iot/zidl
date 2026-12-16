@@ -40,4 +40,7 @@ module Maps {
     typedef Tag TagAlias;
     typedef TagAlias AliasRow[2];
     struct AliasRows { map<long, AliasRow> values; };
+    struct WideValues { map<long, long double, 2> values; };
+    struct WidePayload { string label; long double reading; };
+    struct WidePayloads { map<string, WidePayload, 2> values; };
 };

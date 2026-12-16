@@ -48,6 +48,12 @@ int main(void){
     Maps_FlagRows flagRows={{1,1,flagEntries,false}};
     zidl_map_int32_t_Maps_AliasRow_map_entry aliasEntries[]={{7,{Maps_Tag_FIRST,Maps_Tag_SECOND}}};
     Maps_AliasRows aliasRows={{1,1,aliasEntries,false}};
+    static const ZidlFloat128 wideA={{0x3f,0xff,0,0,0,0,0,0,0,0,0,0,0,0,0,1}};
+    static const ZidlFloat128 wideB={{0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}};
+    zidl_map_int32_t_long_double_map_entry wideValEntries[]={{1,wideA},{2,wideB}};
+    Maps_WideValues wideValues={{2,2,wideValEntries,false}};
+    zidl_map_string_Maps_WidePayload_map_entry widePayloadEntries[]={{(char*)"a",{(char*)"one",wideA}},{(char*)"b",{(char*)"two",wideB}}};
+    Maps_WidePayloads widePayloads={{2,2,widePayloadEntries,false}};
     for(int version=ZIDL_XCDR1;version<=ZIDL_XCDR2;version++)for(int order=ZIDL_CDR_LE;order<=ZIDL_CDR_BE;order++){
         uint8_t bytes[128];ZidlCdrWriter w;zidl_cdr_writer_init_fixed(&w,bytes,sizeof bytes,version);zidl_cdr_writer_set_byte_order(&w,order);
         assert(zidl_cdr_write_encap(&w)==0 && Maps_Dictionary_serialize(&w,&dictionary)==0 && w.len==(version==ZIDL_XCDR2?40u:36u));
@@ -82,6 +88,8 @@ int main(void){
         CHECK(Maps_Rows,rows,0,assert(out.values._length==1 && out.values._buffer[0].value[1]==22));
         CHECK(Maps_Choices,choices,0,assert(out.values._length==1 && !strcmp(out.values._buffer[0].value._u.text,"choice")));
         CHECK(Maps_Lists,lists,0,assert(out.values._length==1 && out.values._buffer[0].value._length==2));
+        CHECK(Maps_WideValues,wideValues,0,assert(out.values._length==2 && !memcmp(&out.values._buffer[0].value,&wideA,16) && !memcmp(&out.values._buffer[1].value,&wideB,16)));
+        CHECK(Maps_WidePayloads,widePayloads,0,assert(out.values._length==2 && !strcmp(out.values._buffer[0].value.label,"one") && !memcmp(&out.values._buffer[1].value.reading,&wideB,16)));
         dictionary.values._length=0;zidl_cdr_writer_init_fixed(&w,bytes,sizeof bytes,version);zidl_cdr_writer_set_byte_order(&w,order);
         assert(zidl_cdr_write_encap(&w)==0 && Maps_Dictionary_serialize(&w,&dictionary)==0 && w.len==(version==ZIDL_XCDR2?16u:12u));
         Maps_Dictionary empty={0};assert(zidl_cdr_reader_init(&r,bytes,w.len)==0 && Maps_Dictionary_deserialize(&r,&empty)==0);

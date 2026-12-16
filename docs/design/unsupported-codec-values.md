@@ -9,8 +9,8 @@ are supported as required and optional struct fields. Named bounded and
 unbounded binary128 sequences can also be used as `in`, `out`, and `inout`
 parameters or returned by value from ordinary interface operations.
 Java JNI interfaces (`--generate-interfaces`) and the other Zig C ABI positions
-report `UnsupportedLongDoubleCdrValue`. C map values still have separate
-restrictions.
+report `UnsupportedLongDoubleCdrValue`. Floating-point C map keys and C map
+binding adapters still have separate restrictions.
 Constants and aliases do not introduce codec roots. Sequence typedefs that
 export a Zig C ABI free function are checked at generation time.
 
