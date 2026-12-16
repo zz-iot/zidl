@@ -2049,6 +2049,26 @@ pub fn build(b: *std.Build) void {
                 projection_step.dependOn(&run.step);
             }
         }
+        if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+            const gen_py = gens.run();
+            gen_py.addArgs(&.{ "-b", "python", "-o" });
+            const py_dir = gen_py.addOutputDirectoryArg("key-projection-python");
+            gen_py.addFileArg(b.path(dir ++ "shapes.idl"));
+            const run_py = b.addSystemCommand(&.{ python, "-B" });
+            run_py.addFileArg(b.path(dir ++ "test_projection.py"));
+            run_py.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_py.addDirectoryArg(py_dir);
+            run_py.addFileArg(b.path(dir ++ "vectors.txt"));
+            for ([_][]const u8{
+                "packages/zidl-cdr-python/src/zidl_cdr/__init__.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/float128.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/types.py",
+            }) |path| run_py.addFileInput(b.path(path));
+            projection_step.dependOn(&run_py.step);
+        }
     }
 
     // Optional member framing and scoped alignment.

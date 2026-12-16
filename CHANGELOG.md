@@ -38,6 +38,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **Python `char` / `wchar` union discriminator fix.** Generated Python unions with `char`
   or `wchar` discriminators now emit 1-character `str` literals and unclaimed `str`
   defaults instead of `int`, so arm selection, setters, and CDR round-trips work properly.
+- **Python nested-struct `@key` projection fix.** Generated Python structs now emit
+  recursive `serialize_key_value` / `deserialize_key_value` codecs so key-only payloads
+  exclude non-key members inside nested structs, matching Java, Rust, C, C++, and Zig.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against

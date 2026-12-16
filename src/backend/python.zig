@@ -384,6 +384,7 @@ const Generator = struct {
     depth: usize = 0,
     coll_depth: usize = 0,
     canonical_key: bool = false,
+    wire_key: bool = false,
     current_module_qname: []const u8 = "",
     emitted_stmt: bool = false,
 
@@ -1949,79 +1950,57 @@ const Generator = struct {
         }
         self.depth -= 1;
 
-        // serialize_key (wire key-only payload with struct extensibility framing)
+        // serialize_key_value (recursive wire key-only projection: key fields if any, else all fields)
         try self.write("\n");
-        try self.writeI("def serialize_key(self, _w: zidl_cdr.CdrWriter) -> None:\n");
+        try self.writeI("def serialize_key_value(self, _w: zidl_cdr.CdrWriter) -> None:\n");
         self.depth += 1;
-        if (!has_key) {
-            switch (ext) {
-                .final => try self.writeI("pass\n"),
-                .appendable => {
-                    try self.writeI("with _w.dheader_if_xcdr2():\n");
-                    self.depth += 1;
-                    try self.writeI("pass\n");
-                    self.depth -= 1;
-                },
-                .mutable => {
-                    try self.writeI("_w.require_xcdr2_mutable()\n");
-                    try self.writeI("with _w.dheader():\n");
-                    self.depth += 1;
-                    try self.writeI("pass\n");
-                    self.depth -= 1;
-                },
-            }
-        } else {
+        {
+            const prev_wk = self.wire_key;
+            self.wire_key = true;
+            defer self.wire_key = prev_wk;
             switch (ext) {
                 .final => {
-                    for (key_fields_wire) |f| try self.emitWriteStructField(f.member.*, f.id);
+                    if (key_fields_wire.len == 0) {
+                        try self.writeI("pass\n");
+                    } else {
+                        for (key_fields_wire) |f| try self.emitWriteStructField(f.member.*, f.id);
+                    }
                 },
                 .appendable => {
                     try self.writeI("with _w.dheader_if_xcdr2():\n");
                     self.depth += 1;
-                    for (key_fields_wire) |f| try self.emitWriteStructField(f.member.*, f.id);
+                    if (key_fields_wire.len == 0) {
+                        try self.writeI("pass\n");
+                    } else {
+                        for (key_fields_wire) |f| try self.emitWriteStructField(f.member.*, f.id);
+                    }
                     self.depth -= 1;
                 },
                 .mutable => {
                     try self.writeI("_w.require_xcdr2_mutable()\n");
                     try self.writeI("with _w.dheader():\n");
                     self.depth += 1;
-                    for (key_fields_wire) |f| try self.emitWriteMutableStructField(f.member.*, f.id);
+                    if (key_fields_wire.len == 0) {
+                        try self.writeI("pass\n");
+                    } else {
+                        for (key_fields_wire) |f| try self.emitWriteMutableStructField(f.member.*, f.id);
+                    }
                     self.depth -= 1;
                 },
             }
         }
         self.depth -= 1;
 
-        // deserialize_key (wire key-only payload)
+        // deserialize_key_value (recursive wire key-only projection)
         try self.write("\n");
         try self.writeI("@classmethod\n");
-        try self.printI("def deserialize_key(cls, _r: zidl_cdr.CdrReader) -> {s}:\n", .{py_name});
+        try self.printI("def deserialize_key_value(cls, _r: zidl_cdr.CdrReader) -> {s}:\n", .{py_name});
         self.depth += 1;
         try self.writeI("_out = cls()\n");
-        if (!has_key) {
-            switch (ext) {
-                .final => {},
-                .appendable => {
-                    try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
-                    self.depth += 1;
-                    try self.writeI("if _r.remaining != 0:\n");
-                    self.depth += 1;
-                    try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"keyless key-only frame must be empty\")\n");
-                    self.depth -= 1;
-                    self.depth -= 1;
-                },
-                .mutable => {
-                    try self.writeI("_r.require_xcdr2_mutable()\n");
-                    try self.writeI("with _r.dheader_scope():\n");
-                    self.depth += 1;
-                    try self.writeI("if _r.remaining != 0:\n");
-                    self.depth += 1;
-                    try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"keyless key-only frame must be empty\")\n");
-                    self.depth -= 1;
-                    self.depth -= 1;
-                },
-            }
-        } else {
+        {
+            const prev_wk = self.wire_key;
+            self.wire_key = true;
+            defer self.wire_key = prev_wk;
             switch (ext) {
                 .final => {
                     for (key_fields_wire) |f| try self.emitReadStructField(f.member.*, f.id);
@@ -2029,7 +2008,11 @@ const Generator = struct {
                 .appendable => {
                     try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
                     self.depth += 1;
-                    for (key_fields_wire) |f| try self.emitReadStructField(f.member.*, f.id);
+                    if (key_fields_wire.len == 0) {
+                        try self.writeI("pass\n");
+                    } else {
+                        for (key_fields_wire) |f| try self.emitReadStructField(f.member.*, f.id);
+                    }
                     self.depth -= 1;
                 },
                 .mutable => {
@@ -2073,6 +2056,67 @@ const Generator = struct {
             }
         }
         try self.writeI("return _out\n");
+        self.depth -= 1;
+
+        // serialize_key (wire key-only payload with struct extensibility framing)
+        try self.write("\n");
+        try self.writeI("def serialize_key(self, _w: zidl_cdr.CdrWriter) -> None:\n");
+        self.depth += 1;
+        if (!has_key) {
+            switch (ext) {
+                .final => try self.writeI("pass\n"),
+                .appendable => {
+                    try self.writeI("with _w.dheader_if_xcdr2():\n");
+                    self.depth += 1;
+                    try self.writeI("pass\n");
+                    self.depth -= 1;
+                },
+                .mutable => {
+                    try self.writeI("_w.require_xcdr2_mutable()\n");
+                    try self.writeI("with _w.dheader():\n");
+                    self.depth += 1;
+                    try self.writeI("pass\n");
+                    self.depth -= 1;
+                },
+            }
+        } else {
+            try self.writeI("self.serialize_key_value(_w)\n");
+        }
+        self.depth -= 1;
+
+        // deserialize_key (wire key-only payload)
+        try self.write("\n");
+        try self.writeI("@classmethod\n");
+        try self.printI("def deserialize_key(cls, _r: zidl_cdr.CdrReader) -> {s}:\n", .{py_name});
+        self.depth += 1;
+        if (!has_key) {
+            try self.writeI("_out = cls()\n");
+            switch (ext) {
+                .final => {},
+                .appendable => {
+                    try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
+                    self.depth += 1;
+                    try self.writeI("if _r.remaining != 0:\n");
+                    self.depth += 1;
+                    try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"keyless key-only frame must be empty\")\n");
+                    self.depth -= 1;
+                    self.depth -= 1;
+                },
+                .mutable => {
+                    try self.writeI("_r.require_xcdr2_mutable()\n");
+                    try self.writeI("with _r.dheader_scope():\n");
+                    self.depth += 1;
+                    try self.writeI("if _r.remaining != 0:\n");
+                    self.depth += 1;
+                    try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"keyless key-only frame must be empty\")\n");
+                    self.depth -= 1;
+                    self.depth -= 1;
+                },
+            }
+            try self.writeI("return _out\n");
+        } else {
+            try self.writeI("return cls.deserialize_key_value(_r)\n");
+        }
         self.depth -= 1;
 
         // copy_key_fields_from (used by DataWriter/DataReader.get_key_value)
@@ -3069,7 +3113,16 @@ const Generator = struct {
                 if (needs_dh) self.depth -= 1;
             },
             .named => |td| switch (td) {
-                .struct_, .union_ => {
+                .struct_ => {
+                    if (self.canonical_key) {
+                        try self.printI("{s}.serialize_key_holder(_w)\n", .{access});
+                    } else if (self.wire_key) {
+                        try self.printI("{s}.serialize_key_value(_w)\n", .{access});
+                    } else {
+                        try self.printI("{s}.serialize(_w)\n", .{access});
+                    }
+                },
+                .union_ => {
                     if (self.canonical_key) {
                         try self.printI("{s}.serialize_key_holder(_w)\n", .{access});
                     } else {
@@ -3198,7 +3251,13 @@ const Generator = struct {
                 if (needs_dh) self.depth -= 1;
             },
             .named => |td| switch (td) {
-                .struct_, .union_, .bitset => {
+                .struct_ => {
+                    const q = try qualifiedToPy(self.alloc, ir.typeDeclQualifiedName(td), self.opts.type_prefix, true);
+                    defer self.alloc.free(q);
+                    const fn_name = if (self.wire_key) "deserialize_key_value" else "deserialize";
+                    try self.printI("{s} = {s}.{s}(_r)\n", .{ target, q, fn_name });
+                },
+                .union_, .bitset => {
                     const q = try qualifiedToPy(self.alloc, ir.typeDeclQualifiedName(td), self.opts.type_prefix, true);
                     defer self.alloc.free(q);
                     try self.printI("{s} = {s}.deserialize(_r)\n", .{ target, q });
@@ -4076,6 +4135,30 @@ test "python: char and wchar union discriminators emit str literals and unclaime
     try testing.expect(std.mem.indexOf(u8, s, "self._d == chr(97)") != null);
     try testing.expect(std.mem.indexOf(u8, s, "self._d not in (chr(97), chr(0))") != null);
     try testing.expect(std.mem.indexOf(u8, s, "self._d = chr(1)") != null);
+}
+
+test "python: nested @key structs use recursive serialize_key_value / deserialize_key_value" {
+    const idl =
+        \\module NestedKeys {
+        \\    struct Empty {};
+        \\    @appendable struct AppEmpty {};
+        \\    @mutable struct MutEmpty {};
+        \\    struct InnerKey {
+        \\        @key long id;
+        \\        string ignored;
+        \\    };
+        \\    struct Outer {
+        \\        @key InnerKey inner;
+        \\        long payload;
+        \\    };
+        \\};
+    ;
+    const out = try genPy(testing.allocator, idl, .{ .input_stem = "nested_keys" });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "def serialize_key_value(self, _w: zidl_cdr.CdrWriter) -> None:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "def deserialize_key_value(cls, _r: zidl_cdr.CdrReader)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "self.inner.serialize_key_value(_w)") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.inner = NestedKeys.InnerKey.deserialize_key_value(_r)") != null);
 }
 
 test {
