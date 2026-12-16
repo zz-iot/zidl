@@ -6,6 +6,11 @@ When `--generate-interfaces` is enabled it also emits an `_impl.cpp` source
 file with C ABI-backed concrete `FooImpl` classes. Uses the IDL4-native C++
 mapping (formal/25-03-03, C++11 minimum).
 
+Some output needs C++17: `@optional` members (`std::optional`), `--generate-views`
+(`std::string_view`), and `--cpp-generate-impl`, `--cpp-pmr-containers` and
+`--generate-zzdds-wrappers`, which includes the `--cpp-generate-impl` header (`std::pmr`).
+`zig build test-cpp11` compiles and runs other generated types and their codecs as C++11.
+
 ---
 
 ## Generated Files

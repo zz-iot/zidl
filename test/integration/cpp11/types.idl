@@ -1,0 +1,43 @@
+// Types the C++ backend maps without C++17 (no @optional, no views).
+module CXX11 {
+  const long double THIRD = 1.0 / 3.0;
+
+  enum Color { RED, GREEN };
+  @bit_bound(8) bitmask Flags { READ, WRITE };
+  bitset Bits { bitfield<3> low; bitfield<5> high; };
+
+  union Choice switch (Color) {
+    case RED: string text;
+    default: long double wide;
+  };
+
+  typedef long double Quad;
+  @appendable union Extended switch (long) {
+    case 1: Quad real;
+    default: long number;
+  };
+  // XCDR2 only, so not a member of Record.
+  @mutable union Patch switch (long) {
+    case 1: long double value;
+    default: long number;
+  };
+
+  @appendable struct Base {
+    @key long id;
+  };
+
+  @appendable struct Record : Base {
+    @default(1.5) long double wide;
+    long double grid[2];
+    sequence<long double> wides;
+    string text;
+    wstring wtext;
+    sequence<Base> items;
+    map<long, string> names;
+    Choice picked;
+    Extended more;
+    Color shade;
+    Flags mask;
+    Bits packed;
+  };
+};

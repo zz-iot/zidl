@@ -3906,6 +3906,7 @@ const CdrGenerator = struct {
     /// `emitUnionCaseSerializeAccess`.
     fn typeRefNeedsAddressableAccess(tr: ir.TypeRef) bool {
         return switch (resolveTypeRef(tr)) {
+            .base => |base| base == .long_double,
             .named => |td| switch (td) {
                 .struct_, .union_, .exception => true,
                 else => false,
@@ -3920,8 +3921,9 @@ const CdrGenerator = struct {
     /// there) returns by value for every non-array case -- fine for a type
     /// serialized by calling a method on it or passing it directly (base,
     /// string, sequence, enum, …), but a struct/union/exception-typed case
-    /// is serialized via `Foo_serialize(_w, &access)`, and taking the
-    /// address of that by-value return (a temporary) is ill-formed C++.
+    /// is serialized via `Foo_serialize(_w, &access)` (and a `long double`
+    /// one via `zidl_cdr_write_f128(_w, &access)`), and taking the address
+    /// of that by-value return (a temporary) is ill-formed C++.
     /// For those, declare a local `const` copy first and return its name (a
     /// real lvalue) instead of the raw getter-call expression.
     pub fn emitUnionCaseSerializeAccess(self: *CdrGenerator, cas: ir.UnionCase) anyerror![]u8 {
@@ -9704,6 +9706,18 @@ test "cpp_backend cdr: serializing a struct/union-typed union case copies into a
     try testing.expect(has(s, "const ::Inner _tmp_nested = _v->nested();"));
     try testing.expect(has(s, "Inner_serialize(_w, &_tmp_nested);"));
     try testing.expect(!has(s, "Inner_serialize(_w, &_v->nested());"));
+}
+
+test "cpp_backend cdr: serializing a long double union case copies into a local first" {
+    var out = try testGenCdr(
+        \\typedef long double Quad;
+        \\union Wide switch (long) { case 0: long double w; default: Quad q; };
+    , "wide");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "zidl_cdr_write_f128(_w, &_tmp_w);"));
+    try testing.expect(has(s, "zidl_cdr_write_f128(_w, &_tmp_q);"));
+    try testing.expect(!has(s, "&_v->"));
 }
 
 test "cpp_backend: typedef scalar" {
