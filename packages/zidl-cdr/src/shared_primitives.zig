@@ -178,9 +178,9 @@ export fn zidl_cdr_write_f64(w: *Writer, value: f64) c_int {
     return writeUnsigned(w, u64, @bitCast(value));
 }
 
-pub const Binary128 = @import("binary128_abi.zig").Binary128;
+pub const Float128 = @import("float128_abi.zig").Float128;
 
-export fn zidl_cdr_write_f128(w: *Writer, value: ?*const Binary128) c_int {
+export fn zidl_cdr_write_f128(w: *Writer, value: ?*const Float128) c_int {
     const input_value = value orelse return -3;
     return writeUnsigned(w, u128, std.mem.readInt(u128, &input_value.bytes, .big));
 }
@@ -310,7 +310,7 @@ export fn zidl_cdr_read_f64(r: *Reader, out: *f64) c_int {
     return 0;
 }
 
-export fn zidl_cdr_read_f128(r: *Reader, out: ?*Binary128) c_int {
+export fn zidl_cdr_read_f128(r: *Reader, out: ?*Float128) c_int {
     const value = out orelse return -3;
     const bits = readUnsigned(r, u128) catch |err| return readStatus(err);
     std.mem.writeInt(u128, &value.bytes, bits, .big);
@@ -697,8 +697,8 @@ export fn zidl_cdr_write_primitives(w: *Writer, values: ?*const anyopaque, count
     return writeArray(w, values, count, width, primitives.host_order);
 }
 
-export fn zidl_cdr_write_f128_array(w: *Writer, values: ?[*]const Binary128, count: usize) c_int {
-    return writeArray(w, @ptrCast(values), count, @sizeOf(Binary128), .big);
+export fn zidl_cdr_write_f128_array(w: *Writer, values: ?[*]const Float128, count: usize) c_int {
+    return writeArray(w, @ptrCast(values), count, @sizeOf(Float128), .big);
 }
 
 fn writeArray(w: *Writer, values: ?*const anyopaque, count: usize, width: usize, source_order: primitives.ByteOrder) c_int {
@@ -729,11 +729,11 @@ export fn zidl_cdr_read_primitives(r: *Reader, values: ?*anyopaque, count: usize
     return 0;
 }
 
-export fn zidl_cdr_read_f128_array(r: *Reader, values: ?[*]Binary128, count: usize) c_int {
+export fn zidl_cdr_read_f128_array(r: *Reader, values: ?[*]Float128, count: usize) c_int {
     if (count == 0) return 0;
     const dest: [*]u8 = @ptrCast(values orelse return -3);
     const data = input(r) catch return -2;
-    const width = @sizeOf(Binary128);
+    const width = @sizeOf(Float128);
     const source = primitives.takeArray(data, &r.pos, 4, if (r.xcdr_version == 2) 4 else 8, width, count) catch return -2;
     primitives.copyArrayOrdered(dest[0..source.len], source, width, if (r.byte_order == 0) .little else .big, .big);
     return 0;

@@ -1700,7 +1700,7 @@ const Generator = struct {
             .long_float => |v| blk: {
                 const resolved = cdr_skip.resolveAlias(type_ref);
                 if (resolved == .base and resolved.base == .long_double)
-                    break :blk std.fmt.allocPrint(self.alloc, "ZidlCdrBinary128{{{{{f}}}}}", .{interface.binary128Octets(v)});
+                    break :blk std.fmt.allocPrint(self.alloc, "ZidlFloat128{{{{{f}}}}}", .{interface.binary128Octets(v)});
                 break :blk interface.cLongFloatDefault(self.alloc, v, resolved);
             },
             .float => |v| blk: {
@@ -1898,7 +1898,7 @@ fn baseToCppType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "ZidlCdrBinary128",
+        .long_double => "ZidlFloat128",
         .short => "int16_t",
         .long => "int32_t",
         .long_long => "int64_t",
@@ -8612,7 +8612,7 @@ fn baseToCType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
         .double => "double",
-        .long_double => "ZidlCdrBinary128",
+        .long_double => "ZidlFloat128",
         .short => "int16_t",
         .long => "int32_t",
         .long_long => "int64_t",

@@ -24,11 +24,11 @@ static void *deny_allocation(void *ctx, size_t size, size_t alignment) {
 #endif
 
 int main(int argc, char **argv) {
-    static const ZidlCdrBinary128 negative_zero = {{0x80}};
-    static const ZidlCdrBinary128 nan = {{
+    static const ZidlFloat128 negative_zero = {{0x80}};
+    static const ZidlFloat128 nan = {{
         0x7f, 0xff, 0x80, 0, 1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78
     }};
-    ZidlCdrBinary128 subnormal = {{0}};
+    ZidlFloat128 subnormal = {{0}};
     subnormal.bytes[15] = 1;
 #ifndef __cplusplus
     static const Data_Quad constant = ZIDL_INIT_Data_OnePlusUlp;

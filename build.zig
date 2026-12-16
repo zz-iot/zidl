@@ -87,6 +87,7 @@ fn addJavaCdrRuntime(b: *std.Build) JavaCdrRuntime {
     builder.addArgs(&.{ "build", "--javac", javac, "--version", version, "--output" });
     const jar = builder.addOutputFileArg(name);
     builder.addFileInput(b.path("packages/zidl-cdr-java/src/main/java/io/zidl/cdr/Cdr.java"));
+    builder.addFileInput(b.path("packages/zidl-cdr-java/src/main/java/io/zidl/cdr/Float128.java"));
     builder.addFileInput(b.path("LICENSE"));
     const install = b.addInstallFile(jar, b.fmt("share/java/{s}", .{name}));
     b.step("java-runtime", "Build and install the standalone Java CDR JAR").dependOn(&install.step);
@@ -112,6 +113,7 @@ fn addPythonCdrRuntime(b: *std.Build) void {
         "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
         "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
         "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
+        "packages/zidl-cdr-python/src/zidl_cdr/float128.py",
         "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
         "packages/zidl-cdr-python/src/zidl_cdr/py.typed",
         "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
@@ -589,6 +591,7 @@ pub fn build(b: *std.Build) void {
             "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
             "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
             "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
+            "packages/zidl-cdr-python/src/zidl_cdr/float128.py",
             "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
             "packages/zidl-cdr-python/src/zidl_cdr/py.typed",
             "packages/zidl-cdr-python/src/zidl_cdr/reader.py",

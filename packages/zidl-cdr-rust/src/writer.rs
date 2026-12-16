@@ -298,10 +298,10 @@ mod private {
     impl Sealed for i64 {}
     impl Sealed for f32 {}
     impl Sealed for f64 {}
-    impl Sealed for crate::Binary128 {}
+    impl Sealed for crate::Float128 {}
 }
 
-impl CdrPrimitive for crate::Binary128 {
+impl CdrPrimitive for crate::Float128 {
     const WIRE_SIZE: usize = 16;
 
     #[inline]
@@ -708,7 +708,7 @@ impl<O: CdrOutput> CdrWriter<O> {
     }
 
     /// Write an IEEE binary128 value without changing its bits.
-    pub fn write_f128(&mut self, value: crate::Binary128) -> Result<()> {
+    pub fn write_f128(&mut self, value: crate::Float128) -> Result<()> {
         let mut bytes = value.0;
         if self.order == ByteOrder::Little {
             bytes.reverse();

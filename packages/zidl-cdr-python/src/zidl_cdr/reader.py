@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import struct
 
-from .binary128 import Binary128
+from .float128 import Float128
 from .constants import (
     ByteOrder,
     Encapsulation,
@@ -226,7 +226,7 @@ class CdrReader:
     def read_f64(self) -> float:
         return self._read_scalar("d", 8)  # type: ignore[return-value]
 
-    def read_f128(self) -> Binary128:
+    def read_f128(self) -> Float128:
         pad = (-(self._pos - self._origin)) % self._align_cap
         start = self._pos + pad
         end = start + 16
@@ -234,9 +234,9 @@ class CdrReader:
             raise CdrTruncatedError("truncated binary128 value")
         raw = bytes(self._view[start:end])
         self._pos = end
-        return Binary128(raw[::-1] if self._prefix == "<" else raw)
+        return Float128(raw[::-1] if self._prefix == "<" else raw)
 
-    def read_f128_array(self, count: int) -> list[Binary128]:
+    def read_f128_array(self, count: int) -> list[Float128]:
         """Read a binary128 array body after checking its complete aligned span."""
         if count < 0:
             raise CdrInvalidDataError("negative array count")
@@ -249,9 +249,9 @@ class CdrReader:
 
         raw = bytes(self._view[start:end])
         if self._prefix == "<":
-            values = [Binary128(raw[i : i + 16][::-1]) for i in range(0, len(raw), 16)]
+            values = [Float128(raw[i : i + 16][::-1]) for i in range(0, len(raw), 16)]
         else:
-            values = [Binary128(raw[i : i + 16]) for i in range(0, len(raw), 16)]
+            values = [Float128(raw[i : i + 16]) for i in range(0, len(raw), 16)]
         self._pos = end
         return values
 

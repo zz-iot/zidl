@@ -30,8 +30,8 @@ static void *reject_allocation(void *ctx, size_t len, size_t alignment) {
 #endif
 
 int main(void) {
-    _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 size");
-    _Static_assert(_Alignof(ZidlCdrBinary128) == 1, "binary128 alignment");
+    _Static_assert(sizeof(ZidlFloat128) == 16, "binary128 size");
+    _Static_assert(_Alignof(ZidlFloat128) == 1, "binary128 alignment");
 
     size_t layout[9];
     test_wide_layout(layout);

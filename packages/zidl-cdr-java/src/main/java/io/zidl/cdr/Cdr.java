@@ -8,52 +8,27 @@ import java.nio.ByteBuffer;
 public final class Cdr {
     public static final int API_LEVEL = 3;
 
-    /** Immutable IEEE 754 binary128 bits, with the most significant word first. */
-    public static final class Binary128 implements java.io.Serializable {
-        private static final long serialVersionUID = 1L;
-        public static final Binary128 ZERO = new Binary128(0, 0);
-        public final long high;
-        public final long low;
-
-        public Binary128(long high, long low) {
-            this.high = high;
-            this.low = low;
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (!(other instanceof Binary128)) return false;
-            Binary128 value = (Binary128) other;
-            return high == value.high && low == value.low;
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * Long.hashCode(high) + Long.hashCode(low);
-        }
-    }
-
     /** Initialize an array of binary128 fields to positive zero. */
-    public static <T> T[] zeroBinary128Array(T[] array) {
-        if (array instanceof Binary128[]) {
-            java.util.Arrays.fill((Binary128[]) array, Binary128.ZERO);
+    public static <T> T[] zeroF128Array(T[] array) {
+        if (array instanceof Float128[]) {
+            java.util.Arrays.fill((Float128[]) array, Float128.ZERO);
         } else {
-            for (Object child : array) zeroBinary128Array((Object[]) child);
+            for (Object child : array) zeroF128Array((Object[]) child);
         }
         return array;
     }
 
     /** Read a binary128 value from the current aligned position. */
-    public static Binary128 readF128(ByteBuffer buf) {
+    public static Float128 readF128(ByteBuffer buf) {
         if (buf.remaining() < 16) throw new java.nio.BufferUnderflowException();
         long first = buf.getLong();
         long second = buf.getLong();
-        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) return new Binary128(second, first);
-        return new Binary128(first, second);
+        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) return new Float128(second, first);
+        return new Float128(first, second);
     }
 
     /** Write a binary128 value at the current aligned position. */
-    public static void writeF128(ByteBuffer buf, Binary128 value) {
+    public static void writeF128(ByteBuffer buf, Float128 value) {
         if (buf.remaining() < 16) throw new java.nio.BufferOverflowException();
         if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) buf.putLong(value.low).putLong(value.high);
         else buf.putLong(value.high).putLong(value.low);

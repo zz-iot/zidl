@@ -533,7 +533,7 @@ const Generator = struct {
             .unsigned_long_long, .uint64 => "u64",
             .float => "f32",
             .double => "f64",
-            .long_double => "::zidl_cdr::Binary128",
+            .long_double => "::zidl_cdr::Float128",
             .any, .object, .value_base => "()",
         };
     }
@@ -595,7 +595,7 @@ const Generator = struct {
                 .boolean => "false",
                 .float => "0.0_f32",
                 .double => "0.0_f64",
-                .long_double => "::zidl_cdr::Binary128::ZERO",
+                .long_double => "::zidl_cdr::Float128::ZERO",
                 .any, .object, .value_base => "()",
                 else => "0",
             }),
@@ -648,7 +648,7 @@ const Generator = struct {
                     },
                     .long_float => |v| {
                         if (resolved == .base and resolved.base == .long_double) {
-                            return std.fmt.allocPrint(self.alloc, "::zidl_cdr::Binary128::from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))});
+                            return std.fmt.allocPrint(self.alloc, "::zidl_cdr::Float128::from_bits(0x{X:0>32})", .{@as(u128, @bitCast(v))});
                         }
                         if (resolved == .base and resolved.base == .float) {
                             const single = try interface.checkedFloatCast(f32, v);
@@ -723,7 +723,7 @@ const Generator = struct {
                             try self.printI("pub const {s}: {s} = {d}{s} as {s};\n", .{ cname, ty, v, suffix, ty });
                         }
                     },
-                    .long_float => |v| try self.printI("pub const {s}: {s} = ::zidl_cdr::Binary128::from_bits(0x{X:0>32});\n", .{ cname, ty, @as(u128, @bitCast(v)) }),
+                    .long_float => |v| try self.printI("pub const {s}: {s} = ::zidl_cdr::Float128::from_bits(0x{X:0>32});\n", .{ cname, ty, @as(u128, @bitCast(v)) }),
                     .float => |v| try self.printI("pub const {s}: {s} = {f};\n", .{ cname, ty, interface.floatLiteral(v) }),
                     .boolean => |v| try self.printI("pub const {s}: bool = {s};\n", .{ cname, if (v) "true" else "false" }),
                     .character => |v| try self.printI("pub const {s}: {s} = {d};\n", .{ cname, ty, v }),

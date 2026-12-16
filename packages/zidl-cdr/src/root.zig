@@ -1,8 +1,8 @@
 //! Canonical native CDR codec and portable value types.
 const std = @import("std");
 pub const cdr = @import("cdr.zig");
-pub const Binary128 = @import("binary128.zig").Binary128;
-pub const Binary128Sequence = @import("binary128.zig").Binary128Sequence;
+pub const Float128 = @import("float128.zig").Float128;
+pub const Float128Sequence = @import("float128.zig").Float128Sequence;
 pub const XcdrVersion = cdr.XcdrVersion;
 pub const ByteOrder = cdr.ByteOrder;
 pub const cdr_primitives = @import("cdr_primitives.zig");

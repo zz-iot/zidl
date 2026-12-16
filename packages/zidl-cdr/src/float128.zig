@@ -2,40 +2,40 @@
 const std = @import("std");
 
 /// Sixteen most-significant-byte-first octets with byte alignment.
-pub const Binary128 = extern struct {
+pub const Float128 = extern struct {
     bytes: [16]u8 = @splat(0),
 
-    pub fn toFloat(self: *const Binary128) f128 {
+    pub fn toFloat(self: *const Float128) f128 {
         return @bitCast(std.mem.readInt(u128, &self.bytes, .big));
     }
 
-    pub fn fromFloat(value: f128) Binary128 {
-        var result: Binary128 = undefined;
+    pub fn fromFloat(value: f128) Float128 {
+        var result: Float128 = undefined;
         std.mem.writeInt(u128, &result.bytes, @bitCast(value), .big);
         return result;
     }
 };
 
 /// C sequence descriptor for portable binary128 elements.
-pub const Binary128Sequence = extern struct {
+pub const Float128Sequence = extern struct {
     _maximum: u32 = 0,
     _length: u32 = 0,
-    _buffer: ?[*]Binary128 = null,
+    _buffer: ?[*]Float128 = null,
     _release: bool = false,
 
     // Match the C runtime's allocation alignment for owned sequence buffers.
     const allocation_alignment: std.mem.Alignment = .@"8";
 
-    pub fn slice(self: Binary128Sequence) []const Binary128 {
+    pub fn slice(self: Float128Sequence) []const Float128 {
         if (self._length > self._maximum or self._length == 0) return &.{};
-        _ = std.math.mul(usize, self._length, @sizeOf(Binary128)) catch return &.{};
+        _ = std.math.mul(usize, self._length, @sizeOf(Float128)) catch return &.{};
         const buffer = self._buffer orelse return &.{};
         return buffer[0..self._length];
     }
 
     /// Copy into a generated native sequence. Invalid descriptors and failed
     /// allocations give an empty sequence. The caller owns the native copy.
-    pub fn toNative(self: Binary128Sequence, comptime Sequence: type, comptime bounded: bool, alloc: std.mem.Allocator) Sequence {
+    pub fn toNative(self: Float128Sequence, comptime Sequence: type, comptime bounded: bool, alloc: std.mem.Allocator) Sequence {
         const values = self.slice();
         if (bounded) {
             var out: Sequence = .{};
@@ -50,7 +50,7 @@ pub const Binary128Sequence = extern struct {
     }
 
     /// Copy a native sequence into an independently owned C descriptor.
-    pub fn fromNative(native: anytype, comptime bounded: bool, alloc: std.mem.Allocator) !Binary128Sequence {
+    pub fn fromNative(native: anytype, comptime bounded: bool, alloc: std.mem.Allocator) !Float128Sequence {
         if (bounded) return fromFloats(native.slice(), alloc);
         if (native._length > native._maximum or native._length == 0) return .{};
         _ = std.math.mul(usize, native._length, @sizeOf(f128)) catch return .{};
@@ -58,18 +58,18 @@ pub const Binary128Sequence = extern struct {
         return fromFloats(buffer[0..native._length], alloc);
     }
 
-    pub fn fromFloats(values: []const f128, alloc: std.mem.Allocator) !Binary128Sequence {
+    pub fn fromFloats(values: []const f128, alloc: std.mem.Allocator) !Float128Sequence {
         if (values.len == 0) return .{};
         const len = std.math.cast(u32, values.len) orelse return error.Overflow;
-        const buffer = try alloc.alignedAlloc(Binary128, allocation_alignment, len);
+        const buffer = try alloc.alignedAlloc(Float128, allocation_alignment, len);
         for (buffer, values) |*out, value| out.* = .fromFloat(value);
         return .{ ._maximum = len, ._length = len, ._buffer = buffer.ptr, ._release = true };
     }
 
-    pub fn deinit(self: *Binary128Sequence, alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *Float128Sequence, alloc: std.mem.Allocator) void {
         if (self._release) {
             if (self._buffer) |buffer| {
-                const owned: [*]align(allocation_alignment.toByteUnits()) Binary128 = @alignCast(buffer);
+                const owned: [*]align(allocation_alignment.toByteUnits()) Float128 = @alignCast(buffer);
                 alloc.free(owned[0..self._maximum]);
             }
         }
@@ -82,17 +82,17 @@ test "binary128 sequence owns an aligned copy and clears its descriptor on relea
     const alloc = testing.allocator;
     const bits = [_]u128{ 0x80000000000000000000000000000000, 0x7fff0000000000000000000000000001 };
     const values: [bits.len]f128 = @bitCast(bits);
-    var seq = try Binary128Sequence.fromFloats(&values, alloc);
+    var seq = try Float128Sequence.fromFloats(&values, alloc);
     defer seq.deinit(alloc);
     try testing.expectEqual(@as(usize, bits.len), seq.slice().len);
-    try testing.expectEqual(@as(usize, 0), @intFromPtr(seq._buffer.?) % Binary128Sequence.allocation_alignment.toByteUnits());
+    try testing.expectEqual(@as(usize, 0), @intFromPtr(seq._buffer.?) % Float128Sequence.allocation_alignment.toByteUnits());
     for (seq.slice(), bits) |value, expected| {
         try testing.expectEqual(expected, @as(u128, @bitCast(value.toFloat())));
     }
     seq._length += 1;
     try testing.expectEqual(@as(usize, 0), seq.slice().len);
     seq.deinit(alloc);
-    try testing.expectEqual(Binary128Sequence{}, seq);
+    try testing.expectEqual(Float128Sequence{}, seq);
 }
 
 test "binary128 sequence converts to bounded and owned native storage" {
@@ -105,8 +105,8 @@ test "binary128 sequence converts to bounded and owned native storage" {
         _release: bool = false,
     };
     const bits: u128 = 0x7fff0000000000000000000000000001;
-    var elements = [_]Binary128{ .fromFloat(@bitCast(bits)), .{} };
-    var seq: Binary128Sequence = .{ ._maximum = 2, ._length = 2, ._buffer = &elements };
+    var elements = [_]Float128{ .fromFloat(@bitCast(bits)), .{} };
+    var seq: Float128Sequence = .{ ._maximum = 2, ._length = 2, ._buffer = &elements };
     try testing.expectEqual(@as(usize, 0), seq.toNative(Bounded, true, testing.allocator).slice().len);
     const owned = seq.toNative(Native, false, testing.allocator);
     try testing.expect(owned._release);
@@ -119,17 +119,17 @@ test "binary128 sequence converts to bounded and owned native storage" {
     const bounded = seq.toNative(Bounded, true, testing.failing_allocator);
     try testing.expectEqual(@as(usize, 1), bounded.slice().len);
     try testing.expectEqual(bits, @as(u128, @bitCast(bounded.slice()[0])));
-    var exported = try Binary128Sequence.fromNative(&bounded, true, testing.allocator);
+    var exported = try Float128Sequence.fromNative(&bounded, true, testing.allocator);
     defer exported.deinit(testing.allocator);
     try testing.expectEqual(bits, @as(u128, @bitCast(exported.slice()[0].toFloat())));
-    try testing.expectError(error.OutOfMemory, Binary128Sequence.fromNative(&owned, false, testing.failing_allocator));
+    try testing.expectError(error.OutOfMemory, Float128Sequence.fromNative(&owned, false, testing.failing_allocator));
 
     var invalid = owned;
     invalid._length = invalid._maximum + 1;
-    try testing.expectEqual(Binary128Sequence{}, try Binary128Sequence.fromNative(&invalid, false, testing.allocator));
+    try testing.expectEqual(Float128Sequence{}, try Float128Sequence.fromNative(&invalid, false, testing.allocator));
     invalid._length = 1;
     invalid._buffer = null;
-    try testing.expectEqual(Binary128Sequence{}, try Binary128Sequence.fromNative(&invalid, false, testing.allocator));
+    try testing.expectEqual(Float128Sequence{}, try Float128Sequence.fromNative(&invalid, false, testing.allocator));
 
     seq._buffer = null;
     try testing.expectEqual(Native{}, seq.toNative(Native, false, testing.allocator));

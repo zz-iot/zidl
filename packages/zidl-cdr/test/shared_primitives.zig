@@ -430,7 +430,7 @@ test "key hash streams primitive and bool arrays in chunks" {
     try testing.expectEqual(fixed.len, h.writer.len);
 }
 
-extern fn zidl_cdr_write_f128(*Writer, *const adapter.Binary128) c_int;
+extern fn zidl_cdr_write_f128(*Writer, *const adapter.Float128) c_int;
 extern fn shared_binary128_contract() c_int;
 
 test "C ABI preserves IEEE binary128 bit patterns in both XCDR versions and orders" {

@@ -466,7 +466,7 @@ int bulk_primitive_arrays(void) {
 }
 
 int shared_binary128_contract(void) {
-    static const ZidlCdrBinary128 values[] = {
+    static const ZidlFloat128 values[] = {
         {{ 0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }},
         {{ 0x80 }}, /* negative zero */
         {{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}, /* subnormal */
@@ -477,13 +477,13 @@ int shared_binary128_contract(void) {
     const size_t count = sizeof values / sizeof values[0];
     struct UnalignedValues {
         uint8_t offset;
-        ZidlCdrBinary128 items[sizeof values / sizeof values[0]];
+        ZidlFloat128 items[sizeof values / sizeof values[0]];
     };
     _Static_assert(offsetof(struct UnalignedValues, items) == 1, "binary128 array must start at byte one");
     _Alignas(16) struct UnalignedValues source;
     memcpy(source.items, values, sizeof values);
-    _Static_assert(sizeof(ZidlCdrBinary128) == 16, "binary128 storage must be 16 bytes");
-    _Static_assert(_Alignof(ZidlCdrBinary128) == 1, "binary128 storage must be byte-aligned");
+    _Static_assert(sizeof(ZidlFloat128) == 16, "binary128 storage must be 16 bytes");
+    _Static_assert(_Alignof(ZidlFloat128) == 1, "binary128 storage must be byte-aligned");
     for (int version = 1; version <= 2; ++version) {
         const size_t offset = version == 1 ? 12 : 8;
         for (int order = 0; order <= 1; ++order) {
@@ -509,7 +509,7 @@ int shared_binary128_contract(void) {
             uint8_t marker;
             if (zidl_cdr_reader_init(&r, buffer, w.len) || zidl_cdr_read_u8(&r, &marker) || marker != 0xab) return 7;
             if (zidl_cdr_read_f128(&r, NULL) != ZIDL_CDR_INVALID || r.pos != 5) return 8;
-            ZidlCdrBinary128 out;
+            ZidlFloat128 out;
             for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
                 if (zidl_cdr_read_f128(&r, &out) || memcmp(&out, &values[i], sizeof out)) return 9;
             }
@@ -572,7 +572,7 @@ int shared_binary128_contract(void) {
         }
     }
     /* A 256-byte staging chunk holds 16 values; the final value spills. */
-    ZidlCdrBinary128 hash_values[17];
+    ZidlFloat128 hash_values[17];
     for (size_t i = 0; i < sizeof hash_values / sizeof hash_values[0]; ++i) {
         hash_values[i] = values[i % count];
         hash_values[i].bytes[14] = (uint8_t)i;
@@ -600,7 +600,7 @@ int shared_binary128_contract(void) {
 }
 
 int shared_binary128_arithmetic(void) {
-    ZidlCdrBinary128 one, two, a, out, expected, delta, neg, zero, special;
+    ZidlFloat128 one, two, a, out, expected, delta, neg, zero, special;
     int result;
     int32_t exponent;
     float single;
@@ -655,7 +655,7 @@ int shared_binary128_arithmetic(void) {
 }
 
 int shared_binary128_decimal(void) {
-    static const ZidlCdrBinary128 values[] = {
+    static const ZidlFloat128 values[] = {
         {{0}}, {{0x80}}, {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}, {{0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
         {{0, 1}}, {{0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
         {{0x7f, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -663,7 +663,7 @@ int shared_binary128_decimal(void) {
         {{0x7f, 0xff}}, {{0xff, 0xff}},
     };
     char buffer[ZIDL_CDR_F128_DECIMAL_CAPACITY];
-    ZidlCdrBinary128 out;
+    ZidlFloat128 out;
     for (size_t i = 0; i < sizeof values / sizeof values[0]; ++i) {
         if (zidl_cdr_f128_to_decimal(&values[i], buffer, sizeof buffer) ||
             zidl_cdr_f128_from_decimal(buffer, strlen(buffer), &out) ||
@@ -674,7 +674,7 @@ int shared_binary128_decimal(void) {
     if (zidl_cdr_f128_from_decimal(ulp, strlen(ulp), &out) ||
         memcmp(&out, &values[5], sizeof out)) return 2;
     const char *halfway = "1.00000000000000000000000000000000009629649721936179265279889712924636592690508241076940876199693977832794189453125";
-    const ZidlCdrBinary128 one = {{0x3f, 0xff}};
+    const ZidlFloat128 one = {{0x3f, 0xff}};
     if (zidl_cdr_f128_from_decimal(halfway, strlen(halfway), &out) ||
         memcmp(&out, &one, sizeof out)) return 3;
     if (zidl_cdr_f128_from_decimal("-1e9999", 7, &out) ||
@@ -683,7 +683,7 @@ int shared_binary128_decimal(void) {
         memcmp(&out, &values[1], sizeof out)) return 5;
     if (zidl_cdr_f128_from_decimal("+InfINity", 9, &out) ||
         memcmp(&out, &values[7], sizeof out)) return 6;
-    const ZidlCdrBinary128 payload_nan = {{0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+    const ZidlFloat128 payload_nan = {{0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
     if (zidl_cdr_f128_to_decimal(&payload_nan, buffer, sizeof buffer) || strcmp(buffer, "nan") ||
         zidl_cdr_f128_from_decimal("-NaN", 4, &out) ||
         out.bytes[0] != 0x7f || out.bytes[1] != 0xff || !(out.bytes[2] & 0x80)) return 7;
@@ -719,18 +719,18 @@ int shared_binary128_decimal(void) {
 }
 
 int shared_binary128_boundaries(void) {
-    static const ZidlCdrBinary128 one = {{ 0x3f, 0xff }};
-    static const ZidlCdrBinary128 two = {{ 0x40 }};
-    static const ZidlCdrBinary128 zero = {{ 0 }};
-    static const ZidlCdrBinary128 negative_zero = {{ 0x80 }};
-    static const ZidlCdrBinary128 min_normal = {{ 0, 1 }};
-    static const ZidlCdrBinary128 min_subnormal = {{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
-    static const ZidlCdrBinary128 negative_min_subnormal = {{ 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
-    static const ZidlCdrBinary128 max_finite = {{
+    static const ZidlFloat128 one = {{ 0x3f, 0xff }};
+    static const ZidlFloat128 two = {{ 0x40 }};
+    static const ZidlFloat128 zero = {{ 0 }};
+    static const ZidlFloat128 negative_zero = {{ 0x80 }};
+    static const ZidlFloat128 min_normal = {{ 0, 1 }};
+    static const ZidlFloat128 min_subnormal = {{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
+    static const ZidlFloat128 negative_min_subnormal = {{ 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }};
+    static const ZidlFloat128 max_finite = {{
         0x7f, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
     }};
-    static const ZidlCdrBinary128 infinity = {{ 0x7f, 0xff }};
-    ZidlCdrBinary128 value, out;
+    static const ZidlFloat128 infinity = {{ 0x7f, 0xff }};
+    ZidlFloat128 value, out;
     double wide;
     float single;
     uint64_t wide_bits;

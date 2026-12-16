@@ -1816,7 +1816,7 @@ const Generator = struct {
 
     fn emitBinary128SequenceFree(self: *Generator, c_name: []const u8) !void {
         try self.ind();
-        try self.print("pub export fn {s}_free(v: *zidl_cdr.Binary128Sequence) callconv(.c) void {{ v.deinit(zidlCAbiFreeAllocator()); }}\n\n", .{c_name});
+        try self.print("pub export fn {s}_free(v: *zidl_cdr.Float128Sequence) callconv(.c) void {{ v.deinit(zidlCAbiFreeAllocator()); }}\n\n", .{c_name});
     }
 
     /// Buffer element type for a C sequence struct's `_buffer` field.
@@ -2359,7 +2359,7 @@ const Generator = struct {
     //   2. An `@optional` member is `?T` here vs. the bare value gated by a
     //      `_present` bit in the C header.
     //   3. A scalar `long double` is native `f128` here and a byte-aligned
-    //      `ZidlCdrBinary128` struct in the C header.
+    //      `ZidlFloat128` struct in the C header.
     //
     // Any one, alone, means a C/C++/Java caller building a value against
     // the public header and a `pub export fn` reading it as this type read
@@ -2461,7 +2461,7 @@ const Generator = struct {
     /// unbounded string, portable binary128 for `long double`, or a nested
     /// mirror for a struct that needs one. Other fields reuse their native type.
     fn cApiMirrorFieldType(self: *Generator, tr: ir.TypeRef) ![]u8 {
-        if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, "zidl_cdr.Binary128");
+        if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, "zidl_cdr.Float128");
         switch (resolveAlias(tr)) {
             .string => |bound| if (bound == null) return self.alloc.dupe(u8, "?[*:0]const u8"),
             else => {},
@@ -2492,7 +2492,7 @@ const Generator = struct {
     fn emitCApiMirrorField(self: *Generator, m: ir.StructMember) !void {
         if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
             defer self.alloc.free(dims);
-            const field_type = try self.makeArrayType("zidl_cdr.Binary128", dims);
+            const field_type = try self.makeArrayType("zidl_cdr.Float128", dims);
             defer self.alloc.free(field_type);
             try self.ind();
             try self.print("    {s}: {s} = ", .{ m.name, field_type });
@@ -2504,7 +2504,7 @@ const Generator = struct {
         }
         if (binary128Sequence(m.type_ref) != null) {
             try self.ind();
-            try self.print("    {s}: zidl_cdr.Binary128Sequence = .{{}},\n", .{m.name});
+            try self.print("    {s}: zidl_cdr.Float128Sequence = .{{}},\n", .{m.name});
             return;
         }
         if (m.dimensions.len > 0) {
@@ -2538,7 +2538,7 @@ const Generator = struct {
         if (m.annotations.is_optional) {
             if (isBinary128Scalar(m.type_ref)) {
                 try self.ind();
-                try self.print("    {s}: zidl_cdr.Binary128 = .{{}},\n", .{m.name});
+                try self.print("    {s}: zidl_cdr.Float128 = .{{}},\n", .{m.name});
                 return;
             }
             switch (resolveAlias(m.type_ref)) {
@@ -2726,7 +2726,7 @@ const Generator = struct {
             };
             const unwrap: []const u8 = if (optional) ".?" else "";
             try self.ind();
-            try self.print("    out.{s} = zidl_cdr.Binary128Sequence.fromNative(&v.{s}{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ m.name, m.name, unwrap, seq.bound != null });
+            try self.print("    out.{s} = zidl_cdr.Float128Sequence.fromNative(&v.{s}{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ m.name, m.name, unwrap, seq.bound != null });
             if (optional) {
                 try self.ind();
                 try self.print("    out._present |= (@as(u64, 1) << {d});\n", .{cApiMirrorOptBitIdx(s, idx)});
@@ -3712,7 +3712,7 @@ const Generator = struct {
                 try self.ind();
                 try self.write("        _c.deinit(zidlCAbiFreeAllocator());\n");
                 try self.ind();
-                try self.print("        _c.* = zidl_cdr.Binary128Sequence.fromNative(&_wide_seq_{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ p.name, seq.bound != null });
+                try self.print("        _c.* = zidl_cdr.Float128Sequence.fromNative(&_wide_seq_{s}, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{ p.name, seq.bound != null });
                 try self.ind();
                 try self.write("    }\n");
                 continue;
@@ -3790,7 +3790,7 @@ const Generator = struct {
                 try self.write("    defer _r.deinit(_self.vtable.get_allocator(_self.ptr));\n");
             }
             try self.ind();
-            try self.print("    return zidl_cdr.Binary128Sequence.fromNative(&_r, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{seq.bound != null});
+            try self.print("    return zidl_cdr.Float128Sequence.fromNative(&_r, {}, zidlCAbiFreeAllocator()) catch .{{}};\n", .{seq.bound != null});
         } else if (ret_mirror_name) |mn| {
             try self.ind();
             try self.print("    var _mir_ret: {s} = .{{}};\n", .{mn});
@@ -3990,14 +3990,14 @@ const Generator = struct {
     fn cApiExportTypeRef(self: *Generator, tr: ir.TypeRef, mode: ir.ParamMode) ![]u8 {
         if (isBinary128Scalar(tr)) {
             return self.alloc.dupe(u8, switch (mode) {
-                .in_ => "zidl_cdr.Binary128",
-                .out, .inout => "*zidl_cdr.Binary128",
+                .in_ => "zidl_cdr.Float128",
+                .out, .inout => "*zidl_cdr.Float128",
             });
         }
         if (namedBinary128Sequence(tr) != null) {
             return self.alloc.dupe(u8, switch (mode) {
-                .in_ => "*const zidl_cdr.Binary128Sequence",
-                .out, .inout => "?*zidl_cdr.Binary128Sequence",
+                .in_ => "*const zidl_cdr.Float128Sequence",
+                .out, .inout => "?*zidl_cdr.Float128Sequence",
             });
         }
         if (typeRefIsEntityInterface(tr)) return self.alloc.dupe(u8, "*anyopaque");
@@ -4026,8 +4026,8 @@ const Generator = struct {
     }
 
     fn cApiExportRetType(self: *Generator, ret: ir.TypeRef) ![]u8 {
-        if (isBinary128Scalar(ret)) return self.alloc.dupe(u8, "zidl_cdr.Binary128");
-        if (namedBinary128Sequence(ret) != null) return self.alloc.dupe(u8, "zidl_cdr.Binary128Sequence");
+        if (isBinary128Scalar(ret)) return self.alloc.dupe(u8, "zidl_cdr.Float128");
+        if (namedBinary128Sequence(ret) != null) return self.alloc.dupe(u8, "zidl_cdr.Float128Sequence");
         // NULL stands for a nil entity.
         if (typeRefIsEntityInterface(ret)) return self.alloc.dupe(u8, "?*anyopaque");
         // A by-value return of a plain struct needing a C-ABI mirror (see
