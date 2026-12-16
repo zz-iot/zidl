@@ -33,7 +33,8 @@ java -cp classes:zidl-cdr-java.jar MyApp
 
 Use `;` instead of `:` on Windows. `--no-typesupport` output remains runtime-free.
 Previously generated inline codecs remain usable without the JAR. Newly generated
-code calls `Cdr.requireApi(2)` when its shared helper class initializes. Compatible
+code calls `Cdr.requireApi(2)` when its shared helper class initializes, and classes
+for `long double` types call `Cdr.requireApi(3)`. Compatible
 runtime releases continue supporting API 1; a lower API raises `LinkageError`.
 A missing JAR produces the JVM's missing-class diagnostic. Match the JAR to the zidl release
 that generated the sources, or use an explicitly compatible newer runtime. `API_LEVEL` is the highest
@@ -74,3 +75,11 @@ Reads reject nonzero padding, nondecimal digits, and sign nibbles other than
 `0xC` and `0xD`. Encapsulation lookup recognizes LE IDs only;
 callers retain complete-header validation. These extraction policies are detailed
 in `docs/design/java-cdr-extraction-2.md` in the zidl source.
+
+API 3 adds `io.zidl.cdr.Float128` for lossless IEEE 754 `binary128` (`long double`)
+values along with `zeroF128Array`, scalar helpers (`readF128`, `writeF128`,
+`skipF128`), and bulk helpers (`readF128Array`, `writeF128Array`, `readF128List`,
+`writeF128List`, `skipF128Array`). All `Float128` codec helpers expect the buffer
+to be at an already aligned position, respect the buffer's byte order, validate
+counts/nulls/capacity up front, and leave the buffer position and contents
+unchanged on error.

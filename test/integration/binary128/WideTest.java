@@ -86,6 +86,9 @@ public class WideTest {
             Wide.Data.Sample roundTrip = Wide.Data.Sample.deserializeFrom(buf, 0, version);
             check(!buf.hasRemaining());
             check(roundTrip.get_sequenceValues().isEmpty());
+            buf.rewind();
+            Wide.Data.Sample.skip(buf, 0, version);
+            check(!buf.hasRemaining());
             check(Arrays.equals(roundTrip.get_array(), emptySeq.get_array()));
         }
     }
