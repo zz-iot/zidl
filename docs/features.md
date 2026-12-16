@@ -133,7 +133,7 @@ support). See
 | `wstring<N>` (bounded) | `uint16_t[N+1]` |
 | `sequence<T>` | `typedef struct { T *data; uint32_t size; uint32_t maximum; } FooSeq;` |
 | `T[N]` | `T name[N]` |
-| `map<K,V>` | **Not supported** — error at codegen time |
+| `map<K,V>` | Typed `{ K key; V value; }` entry array + CDR codecs (standalone types; interface/wrapper adapters rejected) |
 | `@optional T` | Supported — `uint64_t _present` bitmask; `_has_`/`_set_` macros |
 | `enum` | `typedef enum { ... } Foo; ` (CDR: `uint32_t`) |
 | `bitmask` | `typedef uint8/16/32/64_t Foo;` (storage sized by `@bit_bound`) |
@@ -146,7 +146,7 @@ support). See
 
 | Feature | Status |
 |---|---|
-| `map<K,V>` | Not supported (`error.MapTypeNotSupportedInCBackend`) |
+| `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback and `--generate-zzdds-wrappers` adapters remain explicitly rejected |
 | `@optional`: more than 64 members per struct | Returns `error.TooManyOptionalMembers` at codegen time |
 | `@optional`: `_set_` macro omitted for array-backed members | Use direct field assignment + manual `_present` bit update |
 | `@default` on non-optional members | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |

@@ -803,12 +803,6 @@ const Generator = struct {
 
     /// Initialize only the selected payload, including reference array elements.
     fn emitUnionPayloadRead(self: *Generator, cas: ir.UnionCase, access: []const u8) !void {
-        if (cas.dimensions.len > 0 or cdr_skip.arrayTypedefOf(cas.type_ref) != null) {
-            const array = try self.makeJavaNewArray(cas.type_ref, cas.dimensions);
-            defer self.alloc.free(array);
-            try self.ind();
-            try self.print("{s} = {s};\n", .{ access, array });
-        }
         if (cas.dimensions.len > 0) try self.emitDeserializeArray(cas.type_ref, access, cas.dimensions, "", 0) else try self.emitDeserializeForTypeRef(cas.type_ref, access, "");
     }
 
@@ -3492,6 +3486,21 @@ const Generator = struct {
         depth: usize,
     ) anyerror!void {
         const collection_window = if (depth == 0) try self.openCollectionReadWindow(!cdr_skip.isPrimitiveElement(cdr_skip.arrayInnermost(elem_tr)), extra) else null;
+        if (depth == 0 and !(dims.len == 1 and dims[0] > 0 and cdr_skip.copyBulkBase(elem_tr) == .long_double)) {
+            const array = try self.makeJavaNewArray(elem_tr, dims);
+            defer self.alloc.free(array);
+            const full_ty = try self.typeRefToJava(elem_tr, dims);
+            defer self.alloc.free(full_ty);
+            const check_null = std.mem.startsWith(u8, base_access, "_out.") or std.mem.eql(u8, base_access, "_memberValue");
+            try self.ind();
+            try self.write(extra);
+            if (check_null) try self.print("if ({s} == null) ", .{base_access});
+            if (std.mem.indexOfScalar(u8, full_ty, '<') != null) {
+                try self.print("{{ @SuppressWarnings(\"unchecked\") {s} _arr = {s}; {s} = _arr; }}\n", .{ full_ty, array, base_access });
+            } else {
+                try self.print("{s} = {s};\n", .{ base_access, array });
+            }
+        }
         try self.emitDeserializeArrayDims(elem_tr, base_access, dims, extra, depth);
         try self.closeCollectionReadWindow(collection_window, extra);
     }
@@ -12981,4 +12990,40 @@ test "java: emits bulk Float128 array, list, and skip codecs" {
     try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128List(_buf, this.series);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.readF128List(_buf, _n__out_series);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.skipF128Array(_buf, _n);") != null);
+}
+
+test "java: allocates arrays during deserialization for optional members and map values" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module ArrDeser {
+        \\    typedef long IntTriple[3];
+        \\    typedef string StrPair[2];
+        \\    typedef sequence<long> IntSeq;
+        \\    typedef IntSeq SeqPair[2];
+        \\    struct Holder {
+        \\        @optional long opt_arr[3];
+        \\        @optional SeqPair opt_seq_arr;
+        \\        map<string, IntTriple> int_map;
+        \\        map<long, StrPair> str_map;
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "arr_deser" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_arr == null) _out.opt_arr = new int[3];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_seq_arr == null) { @SuppressWarnings(\"unchecked\") java.util.List<Integer>[] _arr = new java.util.List[2]; _out.opt_seq_arr = _arr; }") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_mv__out_int_map = new int[3];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_mv__out_str_map = new String[2];") != null);
 }

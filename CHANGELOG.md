@@ -32,6 +32,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   - **Behavior change:** two outputs now reject `long double` where they accepted it: Java
     `--generate-interfaces` in operations and attributes (it used `double`), and the Zig C
     ABI in attributes, callbacks, unions and types declared in an interface.
+- **Java array deserialization fixes.** Generated Java codecs now allocate missing target
+  arrays during deserialization, fixing `NullPointerException` when decoding `@optional`
+  array members and compilation errors on `map<K, V>` types with array values.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
