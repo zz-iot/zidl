@@ -61,6 +61,31 @@ public final class CdrTest {
         ByteBuffer surrogate = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN);
         Cdr.writeString(surrogate,0,"\ud800");
         check(Arrays.equals(surrogate.array(),new byte[]{2,0,0,0,63,0}));
+        byte[] f128Bytes = new byte[]{
+            0x3f,(byte)0xff,0x01,0x23,0x45,0x67,(byte)0x89,(byte)0xab,
+            (byte)0xcd,(byte)0xef,0x10,0x20,0x30,0x40,0x50,0x60
+        };
+        Float128 f128 = Float128.fromBytes(f128Bytes);
+        check(f128.high == 0x3fff0123456789abL && f128.low == 0xcdef102030405060L);
+        check(Arrays.equals(f128.toBytes(), f128Bytes));
+        check(f128.toString().equals("Float128(0x3FFF0123456789ABCDEF102030405060)"));
+        check(Float128.ZERO.toString().equals("Float128(0x00000000000000000000000000000000)"));
+        check(f128.equals(new Float128(f128.high, f128.low)) && f128.hashCode() == new Float128(f128.high, f128.low).hashCode());
+        check(!f128.equals(Float128.ZERO) && !f128.equals("not-a-float128"));
+        // Verify toBytes returns a defensive copy.
+        byte[] copy = f128.toBytes();
+        copy[0] = 0;
+        check(f128.toBytes()[0] == 0x3f);
+        try { Float128.fromBytes(null); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Float128.fromBytes(new byte[15]); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Float128.fromBytes(new byte[17]); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        ByteBuffer f128Buf = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+        try { Cdr.writeF128(f128Buf, null); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        check(f128Buf.position() == 0);
         System.out.println("Java CDR runtime API 3 passed");
     }
 }

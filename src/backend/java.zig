@@ -86,7 +86,7 @@ pub const JavaBackend = struct {
     ) anyerror!void {
         const self: *JavaBackend = @ptrCast(@alignCast(ctx));
 
-        if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
+        try validateJavaMapping(self.alloc, spec, opts);
         const io = std.Io.Threaded.global_single_threaded.io();
 
         if (opts.split_files) {
@@ -139,6 +139,21 @@ pub const JavaBackend = struct {
     }
 };
 
+fn validateJavaMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
+    if (opts.generate_interfaces) {
+        try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
+            .reject_dynamic = false,
+            .reject_long_double = true,
+            .check_interface_types = true,
+        });
+    } else if (!opts.no_typesupport and opts.generate_zzdds_wrappers) {
+        try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
+            .reject_dynamic = false,
+            .reject_long_double = true,
+        });
+    }
+}
+
 // ── Public entry point (testable) ─────────────────────────────────────────────
 
 pub fn generateFile(
@@ -147,7 +162,7 @@ pub fn generateFile(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
+    try validateJavaMapping(alloc, spec, opts);
 
     var cross_file = try CrossFileResolver.build(alloc, spec, opts);
     defer cross_file.deinit(alloc);
@@ -5040,6 +5055,11 @@ pub fn generateJniSource(
     out: *std.ArrayList(u8),
 ) !void {
     try opts.validateHandleRetirement();
+    try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
+        .reject_dynamic = false,
+        .reject_long_double = true,
+        .check_interface_types = true,
+    });
     var gen = JniBridgeGenerator{ .alloc = alloc, .opts = opts, .out = out };
     defer interface.deinitFamilies(alloc, &gen.families);
     defer gen.local_entity_names.deinit(alloc);
@@ -9410,7 +9430,7 @@ pub fn generateSplitFiles(
     spec: *const ir.Spec,
     opts: interface.Options,
 ) !void {
-    if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_dynamic = false, .reject_long_double = opts.generate_zzdds_wrappers });
+    try validateJavaMapping(alloc, spec, opts);
 
     const class_name = try stemToClassName(alloc, opts.input_stem);
     defer alloc.free(class_name);
@@ -12693,4 +12713,47 @@ test "java: a wide literal escapes what Java reads before string literals" {
             alloc.free(try javaWideLiteral(alloc, &.{ 'a', 0x1F600, 'b', 'c', 'd', 'e', 'f', 'g' }));
         }
     }.run, .{});
+}
+
+test "java: generate_interfaces rejects long double even with no_typesupport" {
+    const alloc = testing.allocator;
+    const sources = [_][]const u8{
+        "interface Calc { long double echo(in long double x); };",
+        "interface Calc { attribute long double factor; };",
+        "struct Payload { long double value; }; interface Calc { void submit(in Payload p); };",
+    };
+    for (sources) |source| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var parser = @import("../parser.zig").Parser.init(source, arena.allocator());
+        const ast_spec = try parser.parseSpecification();
+        var analyzer = try @import("../semantic/root.zig").Analyzer.init(alloc);
+        defer analyzer.deinit();
+        try analyzer.analyze(&ast_spec);
+        var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+        defer ir_spec.deinit();
+
+        for ([_]bool{ false, true }) |no_typesupport| {
+            var out = std.ArrayList(u8).empty;
+            defer out.deinit(alloc);
+            try testing.expectError(
+                error.UnsupportedLongDoubleCdrValue,
+                generateFile(alloc, &ir_spec, .{
+                    .input_stem = "wide",
+                    .generate_interfaces = true,
+                    .no_typesupport = no_typesupport,
+                }, &out),
+            );
+        }
+
+        var jni_out = std.ArrayList(u8).empty;
+        defer jni_out.deinit(alloc);
+        try testing.expectError(
+            error.UnsupportedLongDoubleCdrValue,
+            generateJniSource(alloc, &ir_spec, .{
+                .input_stem = "wide",
+                .generate_interfaces = true,
+            }, &jni_out),
+        );
+    }
 }

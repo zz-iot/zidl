@@ -12,6 +12,15 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    assert not list(out.iterdir()),(args,list(out.iterdir()))
    result=subprocess.run(args+['--no-typesupport'],capture_output=True,text=True)
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
+  for split in [False,True]:
+   for decl in [False,True]:
+    out=Path(tempfile.mkdtemp(dir=root))
+    args=[str(exe),'--generate-interfaces','-b',lang,'-o',str(out),str(source)]
+    if split:args.insert(1,'--split-files')
+    if decl:args.insert(1,'--no-typesupport')
+    result=subprocess.run(args,capture_output=True,text=True)
+    assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,(args,result.stderr)
+    assert not list(out.iterdir()),(args,list(out.iterdir()))
  for idl in [
   'module M { typedef sequence<long double> Wide; struct S { @optional Wide values[2]; }; };',
   'module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };',
@@ -35,4 +44,4 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     result=subprocess.run(args,capture_output=True,text=True)
     assert result.returncode and 'UnsupportedZigMapKey' in result.stderr,(args,result.stderr)
     assert not list(out.iterdir())
-print('24 CLI diagnostics/declaration cases passed, including split output with no partial files')
+print('28 CLI diagnostics/declaration cases passed, including split output with no partial files')

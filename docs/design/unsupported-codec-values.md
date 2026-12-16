@@ -8,8 +8,9 @@ Fixed arrays and bounded or unbounded sequences of scalar binary128
 are supported as required and optional struct fields. Named bounded and
 unbounded binary128 sequences can also be used as `in`, `out`, and `inout`
 parameters or returned by value from ordinary interface operations.
-Java middleware wrappers and the other Zig C ABI positions report
-`UnsupportedLongDoubleCdrValue`. C map values still have separate restrictions.
+Java middleware wrappers, Java JNI interfaces (`--generate-interfaces`), and the
+other Zig C ABI positions report `UnsupportedLongDoubleCdrValue`. C map values
+still have separate restrictions.
 Constants and aliases do not introduce codec roots. Sequence typedefs that
 export a Zig C ABI free function are checked at generation time.
 
