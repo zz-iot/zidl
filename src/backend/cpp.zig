@@ -17,7 +17,7 @@
 //!
 //!   IDL short / long / long long       → int16_t / int32_t / int64_t
 //!   IDL unsigned short / long / …      → uint16_t / uint32_t / uint64_t
-//!   IDL float / double / long double   → float / double / long double
+//!   IDL float / double / long double   → float / double / ZidlFloat128
 //!   IDL char / wchar                   → char / wchar_t
 //!   IDL boolean / octet                → bool / uint8_t
 //!   IDL int8 … uint64                  → int8_t … uint64_t
@@ -1544,29 +1544,11 @@ const Generator = struct {
 
         switch (c.value) {
             .enumerator => |name| try self.print("constexpr {s} {s}{{{s}::{s}}};\n", .{ cpp_type, c.name, cpp_type, name }),
-            .integer => |v| {
-                const resolved = resolveTypeRef(c.type_ref);
-                if (v > std.math.maxInt(i64) and resolved == .base and
-                    (resolved.base == .float or resolved.base == .double or resolved.base == .long_double))
-                {
-                    const suffix: []const u8 = switch (resolved.base) {
-                        .float => "f",
-                        .long_double => "L",
-                        else => "",
-                    };
-                    try self.print("constexpr {s} {s}{{{d}.0{s}}};\n", .{ cpp_type, c.name, v, suffix });
-                } else {
-                    try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) });
-                }
-            },
+            .integer => |v| try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) }),
             .long_float => |v| try self.print("constexpr {s} {s}{{{{{f}}}}};\n", .{ cpp_type, c.name, interface.binary128Octets(v) }),
             .float => |v| {
                 const resolved = resolveTypeRef(c.type_ref);
-                const suffix: []const u8 = if (resolved == .base) switch (resolved.base) {
-                    .float => "f",
-                    .long_double => "L",
-                    else => "",
-                } else "";
+                const suffix: []const u8 = if (resolved == .base and resolved.base == .float) "f" else "";
                 try self.print("constexpr {s} {s}{{{f}{s}}};\n", .{ cpp_type, c.name, interface.floatLiteral(v), suffix });
             },
             .boolean => |v| try self.print(

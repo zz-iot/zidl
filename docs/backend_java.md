@@ -38,7 +38,7 @@ with `javac -d <classes> ...` so javac creates the package directories. See the
 | `unsigned long long` / `uint64` | `long` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `double` |
+| `long double` | `io.zidl.cdr.Float128` (immutable 128-bit IEEE 754 binary128) |
 | `fixed<D,S>` | `double` (approximate, using the same packed-BCD helpers in both modes) |
 | `string` / `wstring` | `String` |
 | `sequence<T>` | `java.util.List<T>` (an `ArrayList`); a sequence of an array typedef is `List<int[]>` etc. |

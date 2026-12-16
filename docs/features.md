@@ -125,7 +125,7 @@ support). See
 | `unsigned long long` / `uint64` | `uint64_t` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `long double` |
+| `long double` | `ZidlFloat128` |
 | `fixed<D,S>` | `double` |
 | `string` (unbounded) | `char *` |
 | `string<N>` (bounded) | `char[N+1]` |
@@ -179,7 +179,7 @@ support). See
 | `unsigned long long` / `uint64` | `uint64_t` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `long double` |
+| `long double` | `ZidlFloat128` |
 | `fixed<D,S>` | `double` |
 | `string` (unbounded) | `std::string` |
 | `string<N>` (bounded) | `std::string` (bound enforced at CDR serialize time) |
@@ -229,7 +229,7 @@ support). See
 | `unsigned long long` / `uint64` | `long` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `double` |
+| `long double` | `io.zidl.cdr.Float128` |
 | `fixed<D,S>` | emits literal value |
 | `string` / `wstring` | `String` |
 | `sequence<T>` | `java.util.ArrayList<T>` |

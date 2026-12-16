@@ -36,7 +36,7 @@ for its `_free`, unless `--c-no-free` is set.
 | `unsigned long long` / `uint64` | `uint64_t` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `long double` |
+| `long double` | `ZidlFloat128` (16-byte canonical IEEE 754 binary128) |
 | `fixed<D,S>` | `double` |
 | `string` (unbounded) | `char *` |
 | `string<N>` (bounded) | `char[N+1]` |

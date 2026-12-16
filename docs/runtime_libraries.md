@@ -399,10 +399,13 @@ int    zidl_cdr_skip(ZidlCdrReader *r, size_t n);
 ```
 
 `ZidlFloat128` holds 16 caller-owned IEEE 754 bytes, most significant byte
-first. Scalar CDR read/write preserves all bits and applies stream byte order
-and XCDR alignment. The [C header](../packages/zidl-cdr/include/zidl_cdr.h)
+first. Scalar (`zidl_cdr_{read,write}_f128`) and bulk array
+(`zidl_cdr_{read,write}_f128_array`) CDR operations preserve all bits and apply
+stream byte order and XCDR alignment. The [C header](../packages/zidl-cdr/include/zidl_cdr.h)
 also declares `zidl_cdr_f128_*` for arithmetic, classification, comparison,
-and conversion to and from binary32 and binary64.
+decimal parsing/formatting (`zidl_cdr_f128_{from,to}_decimal`), and conversion
+to and from binary32 and binary64. In C++, `ZidlFloat128` also provides
+`constexpr` bitwise `operator==` and `operator!=`.
 
 
 ### Key Hash Helpers
