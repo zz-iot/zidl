@@ -111,6 +111,13 @@ STL allocations, including nested sequences, struct elements, truncated strings,
 and XCDR2 collection boundaries. The suite also checks partial-decode cleanup,
 wide-string spans, and patch error propagation. It is included in `zig build test`.
 
+### C++11
+
+`zig build test-cpp11` compiles generated C++ and `zidl_cdr.h` with `-std=c++11
+-pedantic-errors` and runs it: a fixture with `long double` members, in single and split
+output, and the canonical key vectors. The other C++ tests use C++17 or later. It is included in
+`zig build test`.
+
 ### C++ codec allocation failures
 
 `zig build test-cpp-codec-allocation` injects `std::bad_alloc` and

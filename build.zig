@@ -1575,6 +1575,42 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // The C++ backend targets C++11, except where docs/backend_cpp.md says C++17.
+    {
+        const step = b.step("test-cpp11", "Check generated C++ and the runtime header as C++11");
+        test_step.dependOn(step);
+        const flags: []const []const u8 = &.{ "-std=c++11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror" };
+        const split_flags: []const []const u8 = &.{ "-std=c++11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-DSPLIT" };
+        const keys_dir = "test/integration/canonical_keys/";
+        const Case = struct { name: []const u8, idl: []const u8, main: []const u8, sources: []const []const u8, split: bool = false, keys: bool = false };
+        for ([_]Case{
+            .{ .name = "cpp11", .idl = "test/integration/cpp11/types.idl", .main = "test/integration/cpp11/test.cpp", .sources = &.{"types_cdr.cpp"} },
+            .{ .name = "cpp11-split", .idl = "test/integration/cpp11/types.idl", .main = "test/integration/cpp11/test.cpp", .sources = &.{ "CXX11_Base_cdr.cpp", "CXX11_Choice_cdr.cpp", "CXX11_Extended_cdr.cpp", "CXX11_Patch_cdr.cpp", "CXX11_Record_cdr.cpp" }, .split = true },
+            .{ .name = "cpp11-canonical-keys", .idl = keys_dir ++ "keys.idl", .main = keys_dir ++ "test.cpp", .sources = &.{"keys_cdr.cpp"}, .keys = true },
+        }) |case| {
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "cpp" });
+            if (case.split) gen.addArg("--split-files");
+            gen.addArg("-o");
+            const dir = gen.addOutputDirectoryArg(case.name);
+            gen.addFileArg(b.path(case.idl));
+            if (case.keys) for ([_][]const u8{ "array_keys.idl", "variable_keys.idl" }) |name| gen.addFileInput(b.path(b.fmt("{s}{s}", .{ keys_dir, name })));
+            const m = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true, .link_libcpp = true });
+            const case_flags = if (case.split) split_flags else flags;
+            m.addCSourceFile(.{ .file = b.path(case.main), .flags = case_flags });
+            for (case.sources) |name| m.addCSourceFile(.{ .file = dir.path(b, name), .flags = case_flags });
+            m.addIncludePath(dir);
+            m.addIncludePath(b.path("packages/zidl-cdr/include"));
+            linkCdr(m, cdr_library);
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = b.fmt("zidl-{s}", .{case.name}), .root_module = m }));
+            if (case.keys) {
+                run.addFileArg(b.path(keys_dir ++ "vectors.txt"));
+                for ([_][]const u8{ "wire_ids.txt", "wide_wire.txt", "key_wire.txt", "array_vectors.txt", "variable_vectors.txt" }) |name| run.addFileInput(b.path(b.fmt("{s}{s}", .{ keys_dir, name })));
+            }
+            step.dependOn(&run.step);
+        }
+    }
+
     {
         const step = b.step("test-java-union-lifecycle", "Check Java union construction and arm selection");
         test_step.dependOn(step);

@@ -5,18 +5,9 @@ Notable changes to zidl, newest first. For current capability and known limitati
 [`docs/roadmap.md`](docs/roadmap.md); for design rationale see
 [`docs/decisions.md`](docs/decisions.md).
 
-Versions are the `vX.Y.Z-zig.0.16.0` release tags.
+Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig version.
 
-## Unreleased — Zig 0.17.0 migration
-
-- Build zidl and its native packages with Zig 0.17.0; generated Zig output now
-  defaults to 0.17.0. Keep legacy output selectors and the bounded 0.15.1 runtime
-  check temporarily while the Pico migration is validated.
-- Update generated sentinel allocations, mutable parameter tracking, reflection,
-  and build APIs for the new compiler.
-- Translate the CDR test header through a pinned official translate-c package.
-
-## Unreleased
+## v0.5.5-zig.0.17.1 — 2026-12
 
 - **Lossless IEEE 754 `binary128` support for IDL `long double`.**
   - Floating-point constants are validated and rounded to their declared precision, and
@@ -32,6 +23,15 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   - Zig C ABI generation bridges scalar, optional, fixed-array, and named sequence
     `long double` fields/parameters/returns; unsupported Zig C ABI positions and Java JNI
     interfaces (`--generate-interfaces`) fail closed with `UnsupportedLongDoubleCdrValue`.
+  - **Behavior change:** generated code now uses these types, and so the zidl-cdr runtime,
+    everywhere it mapped `long double` before: constants, typedefs, interface operations and
+    attributes, types declared in an interface, and `--no-typesupport` output. It used
+    `long double` in C and C++, `double` in Java, `float` in Python and `f64` in Rust. Zig
+    already used `f128`, but its C ABI exports (`--zig-generate-c-api`) now use
+    `zidl_cdr.Float128`.
+  - **Behavior change:** two outputs now reject `long double` where they accepted it: Java
+    `--generate-interfaces` in operations and attributes (it used `double`), and the Zig C
+    ABI in attributes, callbacks, unions and types declared in an interface.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
@@ -72,22 +72,46 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   M_FLAG for `@key` members of `@mutable` types, in samples and serialized keys, as
   XTypes requires (1.3 §7.2.2.4.4.4.8: key members always have their must-understand
   attribute set). Previously only `@must_understand` set it, so a key member went out
-  as, for example, `0x40000001` instead of `0xc0000001`. OpenDDS writes keys the same
-  way; Cyclone DDS does not, citing RTI Connext readers that reject must-understand
-  on key members they do not expect, which no interop test here covers yet.
+  as, for example, `0x40000001` instead of `0xc0000001`. DDS implementations differ
+  here, and some readers are reported to reject must-understand on key members they do
+  not expect, which no interop test here covers yet.
   - zidl readers decode a known member whatever its flag. A reader whose type lacks a
     member that is a key in the writer's type now drops the sample, as XTypes requires,
     where it used to skip the member.
   - Key hashes do not change: they use the FINAL key holder. TypeObjects and their
     hashes do not change either: `IS_MUST_UNDERSTAND` stays explicit-only. XTypes 1.3
-    defines it and `IS_KEY` as separate member flags (Annex B), and Cyclone and
-    OpenDDS keep it explicit-only, so type hashes keep matching theirs.
+    defines it and `IS_KEY` as separate member flags (Annex B), and other
+    implementations keep it explicit-only, so type hashes keep matching theirs.
   - Members of a keyless struct used as a key keep their own flags: only members marked
     `@key` are must-understand.
+
+- **Stricter string and character literals.** String constants longer than their type's
+  bound, a string bound of 0 on a constant or typedef, string literals with an embedded
+  NUL, and string or character literals with an unknown escape (`"\q"`), a `\x` without
+  digits or an octal escape above `\377` are now errors. **Behavior change:** each `\x` or
+  octal escape in a wide literal is one character, so `L"\xC3\xA9"` is two characters; it
+  used to be read as UTF-8, giving one (`é`).
+
+- Generated C++ for types with `wchar` members, including `@default(L'x')`, now compiles. A
+  `wchar_t` above `0xFFFF` in a member or union discriminant fails to serialize with
+  `ZIDL_CDR_INVALID`.
 
 - `@key(FALSE)`, `@must_understand(FALSE)` and `@optional(FALSE)` now mean false; any
   value but a boolean is an error. `@key @optional` is rejected: key members shall never
   be optional.
+
+## v0.3.13-zig.0.16.0 – v0.5.4-zig.0.17.1 — 2026-09-10 … 2026-12-08
+
+### Zig 0.17.0 migration (v0.3.21)
+
+- Build zidl and its native packages with Zig 0.17.0; generated Zig output now
+  defaults to 0.17.0. Keep legacy output selectors and the bounded 0.15.1 runtime
+  check temporarily while the Pico migration is validated.
+- Update generated sentinel allocations, mutable parameter tracking, reflection,
+  and build APIs for the new compiler.
+- Translate the CDR test header through a pinned official translate-c package.
+
+### Other changes
 
 - **Zig `_toml_applied` removed.** Under `--zig-generate-toml-config`, `deinit` and
   `applyToml`'s release of a string's old value follow the rule every generated struct
