@@ -60,6 +60,24 @@ module PyFeat {
         @id(20) case 2: string s;
     };
 
+    @final union CharUnion switch (char) {
+        case 'a': long a_val;
+        case 'b':
+        case '\xff': string b_val;
+        default: double other;
+    };
+
+    @final union WcharUnion switch (wchar) {
+        case L'x': long x_val;
+        case L'\u03a9': string omega_val;
+        default: double other;
+    };
+
+    @mutable union MutWcharUnion switch (wchar) {
+        @id(10) case L'a': long a_val;
+        @id(20) case L'\u03a9': string omega_val;
+    };
+
     @final struct ShortKey {
         @key unsigned long id;
         @key string<4> tag;

@@ -35,6 +35,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **Java array deserialization fixes.** Generated Java codecs now allocate missing target
   arrays during deserialization, fixing `NullPointerException` when decoding `@optional`
   array members and compilation errors on `map<K, V>` types with array values.
+- **Python `char` / `wchar` union discriminator fix.** Generated Python unions with `char`
+  or `wchar` discriminators now emit 1-character `str` literals and unclaimed `str`
+  defaults instead of `int`, so arm selection, setters, and CDR round-trips work properly.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against

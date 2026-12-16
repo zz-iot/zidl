@@ -2629,7 +2629,18 @@ const Generator = struct {
     fn unionLabelLiteral(self: *Generator, u: *const ir.Union, label: ir.UnionLabel) ![]u8 {
         const disc = cdr_skip.resolveAlias(u.discriminant);
         return switch (label) {
-            .integer => |v| std.fmt.allocPrint(self.alloc, "{d}", .{v}),
+            .integer => |v| blk: {
+                if (disc == .base) {
+                    if (disc.base == .char) {
+                        const ch = [_]u8{@intCast(v)};
+                        break :blk formatPyStringLiteral(self.alloc, &ch);
+                    }
+                    if (disc.base == .wchar) {
+                        break :blk std.fmt.allocPrint(self.alloc, "chr({d})", .{v});
+                    }
+                }
+                break :blk std.fmt.allocPrint(self.alloc, "{d}", .{v});
+            },
             .boolean => |b| self.alloc.dupe(u8, if (b) "True" else "False"),
             .enumerator => |ename| blk: {
                 const esc = try escapeIdent(self.alloc, ename);
@@ -2770,15 +2781,15 @@ const Generator = struct {
                     if (!unionIsDiscClaimed(u, 1)) return self.alloc.dupe(u8, "True");
                     return self.alloc.dupe(u8, "False");
                 },
-                .char => {
+                .char, .wchar => {
+                    const max: i64 = if (b == .char) 255 else 0xFFFF;
                     var c: i64 = 0;
-                    while (c <= 127) : (c += 1) {
-                        if (!unionIsDiscClaimed(u, c)) {
-                            const buf = [_]u8{@intCast(c)};
-                            return formatPyStringLiteral(self.alloc, &buf);
-                        }
+                    while (c < max and unionIsDiscClaimed(u, c)) : (c += 1) {}
+                    if (b == .char) {
+                        const buf = [_]u8{@intCast(c)};
+                        return formatPyStringLiteral(self.alloc, &buf);
                     }
-                    return self.alloc.dupe(u8, "\"\\x00\"");
+                    return std.fmt.allocPrint(self.alloc, "chr({d})", .{c});
                 },
                 else => {
                     var cand: i64 = 0;
@@ -4025,6 +4036,46 @@ test "python: imported units with --python-import-package" {
         .python_import_packages = &mappings,
     }, &out);
     try testing.expect(std.mem.indexOf(u8, out.items, "from mydep.dep import Dep") != null);
+}
+
+test "python: char and wchar union discriminators emit str literals and unclaimed str defaults" {
+    const idl =
+        \\module CharUnions {
+        \\    typedef char MyChar;
+        \\    typedef wchar MyWchar;
+        \\    union CUnion switch (MyChar) {
+        \\        case 'a': long num;
+        \\        case '\0': string nul_arm;
+        \\        default: double other;
+        \\    };
+        \\    union WUnion switch (MyWchar) {
+        \\        case L'a': long num;
+        \\        case L'\0': string nul_arm;
+        \\        default: double other;
+        \\    };
+        \\};
+    ;
+    const alloc = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var p = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "char_unions" }, &out);
+    const s = out.items;
+    try testing.expect(std.mem.indexOf(u8, s, "self._d == \"a\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "self._d not in (\"a\", \"\\x00\")") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "self._d = \"\\x01\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "self._d == chr(97)") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "self._d not in (chr(97), chr(0))") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "self._d = chr(1)") != null);
 }
 
 test {

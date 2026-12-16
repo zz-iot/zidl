@@ -200,6 +200,54 @@ def main() -> int:
     except zidl_cdr.CdrInvalidDataError:
         pass
 
+    # char and wchar discriminator unions (explicit, multi-label, high-byte/BMP, default, mutable)
+    for ver in (1, 2):
+        cu_default = PyFeat.CharUnion()
+        assert cu_default.discriminator == "a" and cu_default.a_val == 0
+        assert PyFeat.CharUnion.from_cdr(cu_default.to_cdr(version=ver)) == cu_default
+
+        cu_a = PyFeat.CharUnion("a", 123)
+        cu_a_dec = PyFeat.CharUnion.from_cdr(cu_a.to_cdr(version=ver))
+        assert cu_a_dec == cu_a and cu_a_dec.a_val == 123
+
+        cu_hi = PyFeat.CharUnion("\xff", "high")
+        cu_hi_dec = PyFeat.CharUnion.from_cdr(cu_hi.to_cdr(version=ver))
+        assert cu_hi_dec == cu_hi and cu_hi_dec.b_val == "high"
+        try:
+            _ = cu_hi_dec.a_val
+            raise AssertionError("inactive char union arm should raise AttributeError")
+        except AttributeError:
+            pass
+
+        cu_other = PyFeat.CharUnion()
+        cu_other.other = 2.5
+        assert cu_other.discriminator == "\x00" and cu_other.other == 2.5
+        cu_other_dec = PyFeat.CharUnion.from_cdr(cu_other.to_cdr(version=ver))
+        assert cu_other_dec == cu_other and cu_other_dec.other == 2.5
+
+        wu_default = PyFeat.WcharUnion()
+        assert wu_default.discriminator == "x" and wu_default.x_val == 0
+        assert PyFeat.WcharUnion.from_cdr(wu_default.to_cdr(version=ver)) == wu_default
+
+        wu_omega = PyFeat.WcharUnion("\u03a9", "greek")
+        wu_omega_dec = PyFeat.WcharUnion.from_cdr(wu_omega.to_cdr(version=ver))
+        assert wu_omega_dec == wu_omega and wu_omega_dec.omega_val == "greek"
+        try:
+            _ = wu_omega_dec.x_val
+            raise AssertionError("inactive wchar union arm should raise AttributeError")
+        except AttributeError:
+            pass
+
+        wu_other = PyFeat.WcharUnion()
+        wu_other.other = 3.5
+        assert wu_other.discriminator == "\x00" and wu_other.other == 3.5
+        wu_other_dec = PyFeat.WcharUnion.from_cdr(wu_other.to_cdr(version=ver))
+        assert wu_other_dec == wu_other and wu_other_dec.other == 3.5
+
+    mwu = PyFeat.MutWcharUnion("\u03a9", "mut-omega")
+    mwu_dec = PyFeat.MutWcharUnion.from_cdr(mwu.to_cdr(version=2))
+    assert mwu_dec == mwu and mwu_dec.omega_val == "mut-omega"
+
     # Map duplicate key rejection
     w = zidl_cdr.CdrWriter(version=2, order=zidl_cdr.ByteOrder.LITTLE)
     w.write_encap_header(PyFeat.Derived.EXTENSIBILITY)
