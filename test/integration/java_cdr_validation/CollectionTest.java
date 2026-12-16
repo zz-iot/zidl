@@ -56,6 +56,92 @@ public class CollectionTest {
         Object nestedValue = FrameTest.call("NestedValues", "deserializeFrom", nested, 0, 2);
         FrameTest.check(get(nestedValue, "tail").equals(11));
         FrameTest.check(((List<?>)get(nestedValue, "values")).get(0).equals(Arrays.asList(7,8)));
+
+        // Optional array members (final, mutable, inherited) — present and absent across XCDR1 & XCDR2.
+        for (int version : new int[]{1, 2}) {
+            Class<?> optCls = Class.forName(FrameTest.prefix + "OptionalArrays");
+            Object opt = optCls.getDeclaredConstructor().newInstance();
+            optCls.getMethod("set_arr", int[].class).invoke(opt, (Object) new int[]{10, 20, 30});
+            optCls.getMethod("set_grid", int[][].class).invoke(opt, (Object) new int[][]{{1, 2}, {3, 4}});
+            optCls.getMethod("set_words", String[].class).invoke(opt, (Object) new String[]{"hi", "there"});
+            optCls.getMethod("set_tail", int.class).invoke(opt, 99);
+            ByteBuffer ob = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN);
+            optCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(opt, ob, 0, version);
+            ob.flip();
+            Object dec = FrameTest.call("OptionalArrays", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining());
+            FrameTest.check(Arrays.equals((int[]) get(dec, "arr"), new int[]{10, 20, 30}));
+            FrameTest.check(Arrays.deepEquals((int[][]) get(dec, "grid"), new int[][]{{1, 2}, {3, 4}}));
+            FrameTest.check(Arrays.equals((String[]) get(dec, "words"), new String[]{"hi", "there"}));
+            FrameTest.check(get(dec, "tail").equals(99));
+
+            // Absent optional arrays decode to null.
+            Object optNull = optCls.getDeclaredConstructor().newInstance();
+            optCls.getMethod("set_tail", int.class).invoke(optNull, 77);
+            ob.clear();
+            optCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(optNull, ob, 0, version);
+            ob.flip();
+            Object decNull = FrameTest.call("OptionalArrays", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining());
+            FrameTest.check(get(decNull, "arr") == null && get(decNull, "grid") == null && get(decNull, "words") == null);
+            FrameTest.check(get(decNull, "tail").equals(77));
+
+            // Mutable struct with optional array member (XCDR2 only).
+            if (version == 2) {
+                Class<?> mutCls = Class.forName(FrameTest.prefix + "MutableOptionalArrays");
+                Object mut = mutCls.getDeclaredConstructor().newInstance();
+                mutCls.getMethod("set_arr", int[].class).invoke(mut, (Object) new int[]{4, 5});
+                mutCls.getMethod("set_tail", int.class).invoke(mut, 42);
+                ob.clear();
+                mutCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(mut, ob, 0, version);
+                ob.flip();
+                Object decMut = FrameTest.call("MutableOptionalArrays", "deserializeFrom", ob, 0, version);
+                FrameTest.check(!ob.hasRemaining());
+                FrameTest.check(Arrays.equals((int[]) get(decMut, "arr"), new int[]{4, 5}));
+                FrameTest.check(get(decMut, "tail").equals(42));
+            }
+
+            // Inherited base-struct optional array member.
+            Class<?> derCls = Class.forName(FrameTest.prefix + "DerivedOptionalArray");
+            Object der = derCls.getDeclaredConstructor().newInstance();
+            derCls.getMethod("set_base_arr", int[].class).invoke(der, (Object) new int[]{7, 8});
+            derCls.getMethod("set_tail", int.class).invoke(der, 13);
+            ob.clear();
+            derCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(der, ob, 0, version);
+            ob.flip();
+            Object decDer = FrameTest.call("DerivedOptionalArray", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining());
+            FrameTest.check(Arrays.equals((int[]) get(decDer, "base_arr"), new int[]{7, 8}));
+            FrameTest.check(get(decDer, "tail").equals(13));
+
+            // Maps with array values (primitive 1D, string 1D, primitive 2D).
+            Class<?> mapCls = Class.forName(FrameTest.prefix + "ArrayMaps");
+            Object am = mapCls.getDeclaredConstructor().newInstance();
+            Map<String, int[]> ints = new LinkedHashMap<>();
+            ints.put("a", new int[]{1, 2, 3});
+            Map<Integer, String[]> strs = new LinkedHashMap<>();
+            strs.put(7, new String[]{"foo", "bar"});
+            Map<String, int[][]> grids = new LinkedHashMap<>();
+            grids.put("g", new int[][]{{5, 6}, {7, 8}});
+            mapCls.getMethod("set_ints", Map.class).invoke(am, ints);
+            mapCls.getMethod("set_strs", Map.class).invoke(am, strs);
+            mapCls.getMethod("set_grids", Map.class).invoke(am, grids);
+            ob.clear();
+            mapCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(am, ob, 0, version);
+            ob.flip();
+            Object decAm = FrameTest.call("ArrayMaps", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining());
+            @SuppressWarnings("unchecked")
+            Map<String, int[]> decInts = (Map<String, int[]>) get(decAm, "ints");
+            @SuppressWarnings("unchecked")
+            Map<Integer, String[]> decStrs = (Map<Integer, String[]>) get(decAm, "strs");
+            @SuppressWarnings("unchecked")
+            Map<String, int[][]> decGrids = (Map<String, int[][]>) get(decAm, "grids");
+            FrameTest.check(Arrays.equals(decInts.get("a"), new int[]{1, 2, 3}));
+            FrameTest.check(Arrays.equals(decStrs.get(7), new String[]{"foo", "bar"}));
+            FrameTest.check(Arrays.deepEquals(decGrids.get("g"), new int[][]{{5, 6}, {7, 8}}));
+        }
+
         System.out.println("Java CDR collection bounds passed");
     }
 }

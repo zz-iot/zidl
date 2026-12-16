@@ -296,7 +296,7 @@ integration tests run as part of `zig build test`.
 
 | Feature | Status |
 |---|---|
-| C backend: `map<K,V>` | Not supported (`error.MapTypeNotSupportedInCBackend`); no DDS vendor generates C maps; banned in XRCE |
+| C backend: `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback and `--generate-zzdds-wrappers` adapters remain explicitly rejected |
 | C backend: `@optional` > 64 members | Returns `error.TooManyOptionalMembers` at codegen time |
 | C backend: `_set_` macro for array-backed `@optional` | Not emitted — use direct field assignment + manual `_present` bit update |
 | C backend: `@default` on non-optional member | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |

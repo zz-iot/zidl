@@ -30,4 +30,28 @@ module JavaValidation {
 };
 module JavaValidation {
     @final struct OptionalValues { @optional long value; long tail; };
+    typedef long IntTriple[3];
+    typedef string StrPair[2];
+    typedef long IntGrid[2][2];
+    @final struct OptionalArrays {
+        @optional long arr[3];
+        @optional IntGrid grid;
+        @optional StrPair words;
+        long tail;
+    };
+    @mutable struct MutableOptionalArrays {
+        @optional long arr[2];
+        long tail;
+    };
+    @final struct BaseOptionalArray {
+        @optional long base_arr[2];
+    };
+    @final struct DerivedOptionalArray : BaseOptionalArray {
+        long tail;
+    };
+    @final struct ArrayMaps {
+        map<string, IntTriple> ints;
+        map<long, StrPair> strs;
+        map<string, IntGrid> grids;
+    };
 };
