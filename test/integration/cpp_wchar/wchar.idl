@@ -1,0 +1,14 @@
+module WideChar {
+    struct Sample {
+        @default(L'Z') wchar letter;
+        @optional wchar maybe;
+        wchar pair[2];
+        sequence<wchar> letters;
+        map<wchar, wchar> table;
+    };
+
+    union Choice switch (wchar) {
+        case L'a': long num;
+        default: wchar other;
+    };
+};

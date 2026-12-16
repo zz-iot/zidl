@@ -2106,6 +2106,24 @@ pub fn build(b: *std.Build) void {
     }
 
     {
+        const wchar_step = b.step("test-cpp-wchar", "Compile and exercise C++ wchar structs and unions");
+        test_step.dependOn(wchar_step);
+        const gen = gens.run();
+        gen.addArgs(&.{ "-b", "cpp", "-o" });
+        const generated = gen.addOutputDirectoryArg("cpp-wchar");
+        gen.addFileArg(b.path("test/integration/cpp_wchar/wchar.idl"));
+        const consumer = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true, .link_libcpp = true });
+        const flags = &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
+        consumer.addCSourceFile(.{ .file = b.path("test/integration/cpp_wchar/test.cpp"), .flags = flags });
+        consumer.addCSourceFile(.{ .file = generated.path(b, "wchar_cdr.cpp"), .flags = flags });
+        consumer.addIncludePath(generated);
+        consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        linkCdr(consumer, cdr_library);
+        const app = b.addExecutable(.{ .name = "cpp-wchar", .root_module = consumer });
+        wchar_step.dependOn(&b.addRunArtifact(app).step);
+    }
+
+    {
         const admission_step = b.step("test-native-union-admission", "Check native mutable union member admission and ownership");
         test_step.dependOn(admission_step);
         const gen = gens.run();

@@ -1701,6 +1701,7 @@ const Generator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "\"{s}\"", .{esc});
             },
             .scoped_name => |n| self.formatScopedNameDefaultCpp(n, type_ref),
+            .wide_character => |wc| std.fmt.allocPrint(self.alloc, "wchar_t(0x{X:0>4})", .{wc}),
             // Its UTF-16 code units, as a std::wstring holds them.
             .wide_string => |cps| blk: {
                 const units = try wideUnitsCpp(self.alloc, cps);
@@ -4236,6 +4237,9 @@ const CdrGenerator = struct {
                 if (std.mem.startsWith(u8, fn_name, "//")) {
                     try self.printI("/* unsupported discriminant type write */\n", .{});
                 } else {
+                    if (b == .wchar) {
+                        try self.printI("if ((uint32_t)({s}) > UINT16_MAX) return ZIDL_CDR_INVALID;\n", .{getter_expr});
+                    }
                     const c_type = baseToCType(b);
                     try self.printI("_rc = {s}(_w, static_cast<{s}>({s}));\n", .{ fn_name, c_type, getter_expr });
                     try self.writeI("if (_rc) return _rc;\n");
@@ -4648,6 +4652,10 @@ const CdrGenerator = struct {
                 const fn_name = baseCWriteFn(b);
                 if (std.mem.startsWith(u8, fn_name, "//")) {
                     try self.printI("/* unsupported type for field {s} */\n", .{field_name});
+                } else if (b == .wchar) {
+                    try self.printI("if ((uint32_t)({s}) > UINT16_MAX) return ZIDL_CDR_INVALID;\n", .{access});
+                    try self.printI("_rc = zidl_cdr_write_u16(_w, (uint16_t)({s}));\n", .{access});
+                    try self.writeI("if (_rc) return _rc;\n");
                 } else {
                     try self.printI("_rc = {s}(_w, {s}{s});\n", .{ fn_name, if (b == .long_double) "&" else "", access });
                     try self.writeI("if (_rc) return _rc;\n");
@@ -4984,6 +4992,8 @@ const CdrGenerator = struct {
                 const fn_name = baseCReadFn(b);
                 if (std.mem.startsWith(u8, fn_name, "//")) {
                     try self.printI("/* unsupported type for field {s} */\n", .{field_name});
+                } else if (b == .wchar) {
+                    try self.printI("{{ uint16_t _wv; _rc = zidl_cdr_read_u16(_r, &_wv); if (_rc) return _rc; {s} = (wchar_t)_wv; }}\n", .{lval});
                 } else {
                     try self.printI("_rc = {s}(_r, &{s});\n", .{ fn_name, lval });
                     try self.writeI("if (_rc) return _rc;\n");
@@ -13020,4 +13030,31 @@ test "cpp_backend: wide string constants and defaults hold UTF-16 units" {
     try testing.expect(has(s, "std::wstring lit{std::wstring{wchar_t(0x0061), wchar_t(0x0062)}};"));
     try testing.expect(has(s, "std::wstring empty{std::wstring{}};"));
     try testing.expect(has(s, "std::optional<std::wstring> opt{std::wstring{wchar_t(0x006F)}};"));
+}
+
+test "cpp_backend: wchar struct members, defaults, and union discriminants" {
+    const idl =
+        \\module M {
+        \\    struct Sample {
+        \\        @default(L'Z') wchar letter;
+        \\        @optional wchar maybe;
+        \\        wchar pair[2];
+        \\        sequence<wchar> letters;
+        \\    };
+        \\    union Choice switch (wchar) {
+        \\        case L'a': long num;
+        \\        default: wchar other;
+        \\    };
+        \\};
+    ;
+    var hdr = try testGen(idl, "m");
+    defer hdr.deinit(testing.allocator);
+    try testing.expect(has(hdr.items, "wchar_t letter{wchar_t(0x005A)};"));
+
+    var cdr = try testGenCdr(idl, "m");
+    defer cdr.deinit(testing.allocator);
+    try testing.expect(has(cdr.items, "if ((uint32_t)(_v->letter) > UINT16_MAX) return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(cdr.items, "zidl_cdr_write_u16(_w, (uint16_t)(_v->letter))"));
+    try testing.expect(has(cdr.items, "{ uint16_t _wv; _rc = zidl_cdr_read_u16(_r, &_wv); if (_rc) return _rc; _v->letter = (wchar_t)_wv; }"));
+    try testing.expect(has(cdr.items, "if ((uint32_t)(_v->_d()) > UINT16_MAX) return ZIDL_CDR_INVALID;"));
 }
