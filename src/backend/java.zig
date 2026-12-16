@@ -2842,6 +2842,12 @@ const Generator = struct {
             defer self.coll_depth -= 1;
             return self.emitSkipForTypeRef(elem_tr, extra);
         }
+        if (dims.len == 1 and dims[0] > 0 and cdr_skip.copyBulkBase(elem_tr) == .long_double) {
+            try self.ind();
+            try self.writeAlignCall(.long_double, extra);
+            try self.print("io.zidl.cdr.Cdr.skipF128Array(_buf, {d});\n", .{dims[0]});
+            return;
+        }
         const idx = try cdr_skip.arrayVar(self.alloc, "_sk", self.coll_depth, depth);
         defer self.alloc.free(idx);
         try self.ind();
@@ -2888,15 +2894,22 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}{{\n", .{extra});
                 try self.emitCollectionCount(n, seq.bound, extra);
-                try self.ind();
-                try self.print("{s}  for (int {s} = 0; {s} < {s}; {s}++) {{\n", .{ extra, i, i, n, i });
-                const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
-                defer self.alloc.free(inner);
-                self.coll_depth += 1;
-                try self.emitSkipForTypeRef(seq.element.*, inner);
-                self.coll_depth -= 1;
-                try self.ind();
-                try self.print("{s}  }}\n", .{extra});
+                if (cdr_skip.copyBulkBase(seq.element.*) == .long_double) {
+                    try self.ind();
+                    try self.print("{s}  if ({s} > 0) {{ ", .{ extra, n });
+                    try self.writeAlignCall(.long_double, "");
+                    try self.print("io.zidl.cdr.Cdr.skipF128Array(_buf, {s}); }}\n", .{n});
+                } else {
+                    try self.ind();
+                    try self.print("{s}  for (int {s} = 0; {s} < {s}; {s}++) {{\n", .{ extra, i, i, n, i });
+                    const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+                    defer self.alloc.free(inner);
+                    self.coll_depth += 1;
+                    try self.emitSkipForTypeRef(seq.element.*, inner);
+                    self.coll_depth -= 1;
+                    try self.ind();
+                    try self.print("{s}  }}\n", .{extra});
+                }
                 try self.ind();
                 try self.print("{s}}}\n", .{extra});
                 try self.closeCollectionReadWindow(window, extra);
@@ -3068,20 +3081,27 @@ const Generator = struct {
                     "{s}{s}(_buf, _cdrBase, 4); _buf.putInt({s}.size());\n",
                     .{ extra, if (self.canonical_key) "_cdrAlignKey" else "_cdrAlign", access },
                 );
-                const elem_java = try self.typeRefToJavaElem(seq.element.*);
-                defer self.alloc.free(elem_java);
-                try self.ind();
-                try self.print(
-                    "{s}for ({s} {s} : {s}) {{\n",
-                    .{ extra, elem_java, e, access },
-                );
-                const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
-                defer self.alloc.free(inner);
-                self.coll_depth += 1;
-                try self.emitSerializeForTypeRef(seq.element.*, e, inner);
-                self.coll_depth -= 1;
-                try self.ind();
-                try self.print("{s}}}\n", .{extra});
+                if (cdr_skip.copyBulkBase(seq.element.*) == .long_double) {
+                    try self.ind();
+                    try self.print("{s}if (!{s}.isEmpty()) {{ ", .{ extra, access });
+                    try self.writeAlignCall(.long_double, "");
+                    try self.print("io.zidl.cdr.Cdr.writeF128List(_buf, {s}); }}\n", .{access});
+                } else {
+                    const elem_java = try self.typeRefToJavaElem(seq.element.*);
+                    defer self.alloc.free(elem_java);
+                    try self.ind();
+                    try self.print(
+                        "{s}for ({s} {s} : {s}) {{\n",
+                        .{ extra, elem_java, e, access },
+                    );
+                    const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+                    defer self.alloc.free(inner);
+                    self.coll_depth += 1;
+                    try self.emitSerializeForTypeRef(seq.element.*, e, inner);
+                    self.coll_depth -= 1;
+                    try self.ind();
+                    try self.print("{s}}}\n", .{extra});
+                }
                 try self.closeCollectionDheader(cdh, extra);
             },
             .named => |td| switch (td) {
@@ -3202,26 +3222,33 @@ const Generator = struct {
                 const collection_window = try self.openCollectionReadWindow(!cdr_skip.isPrimitiveElement(seq.element.*), extra);
                 try self.emitCollectionCount(n_var, seq.bound, extra);
 
-                // Determine the element type for the new ArrayList
-                const list_elem = try self.typeRefToJavaElem(seq.element.*);
-                defer self.alloc.free(list_elem);
-                try self.ind();
-                try self.print(
-                    "{s}{s} = new java.util.ArrayList<>();\n",
-                    .{ extra, out_expr },
-                );
-                try self.ind();
-                try self.print(
-                    "{s}for (int {s} = 0; {s} < {s}; {s}++) {{\n",
-                    .{ extra, i_var, i_var, n_var, i_var },
-                );
-                const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
-                defer self.alloc.free(inner);
-                self.coll_depth += 1;
-                try self.emitSequenceElemDeserialize(seq.element.*, out_expr, inner);
-                self.coll_depth -= 1;
-                try self.ind();
-                try self.print("{s}}}\n", .{extra});
+                if (cdr_skip.copyBulkBase(seq.element.*) == .long_double) {
+                    try self.ind();
+                    try self.print("{s}if ({s} > 0) {{ ", .{ extra, n_var });
+                    try self.writeAlignCall(.long_double, "");
+                    try self.print("{s} = io.zidl.cdr.Cdr.readF128List(_buf, {s}); }} else {{ {s} = new java.util.ArrayList<>(); }}\n", .{ out_expr, n_var, out_expr });
+                } else {
+                    // Determine the element type for the new ArrayList
+                    const list_elem = try self.typeRefToJavaElem(seq.element.*);
+                    defer self.alloc.free(list_elem);
+                    try self.ind();
+                    try self.print(
+                        "{s}{s} = new java.util.ArrayList<>();\n",
+                        .{ extra, out_expr },
+                    );
+                    try self.ind();
+                    try self.print(
+                        "{s}for (int {s} = 0; {s} < {s}; {s}++) {{\n",
+                        .{ extra, i_var, i_var, n_var, i_var },
+                    );
+                    const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+                    defer self.alloc.free(inner);
+                    self.coll_depth += 1;
+                    try self.emitSequenceElemDeserialize(seq.element.*, out_expr, inner);
+                    self.coll_depth -= 1;
+                    try self.ind();
+                    try self.print("{s}}}\n", .{extra});
+                }
                 try self.closeCollectionReadWindow(collection_window, extra);
             },
             .named => |td| switch (td) {
@@ -3433,6 +3460,12 @@ const Generator = struct {
             try self.emitSerializeForTypeRef(elem_tr, access, extra);
             return;
         }
+        if (dims.len == 1 and dims[0] > 0 and cdr_skip.copyBulkBase(elem_tr) == .long_double) {
+            try self.ind();
+            try self.writeAlignCall(.long_double, extra);
+            try self.print("io.zidl.cdr.Cdr.writeF128Array(_buf, {s}, {d});\n", .{ access, dims[0] });
+            return;
+        }
         const idx = try cdr_skip.arrayVar(self.alloc, "_d", self.coll_depth, depth);
         defer self.alloc.free(idx);
         try self.ind();
@@ -3476,6 +3509,12 @@ const Generator = struct {
             self.coll_depth += 1;
             defer self.coll_depth -= 1;
             try self.emitDeserializeForTypeRef(elem_tr, base_access, extra);
+            return;
+        }
+        if (dims.len == 1 and dims[0] > 0 and cdr_skip.copyBulkBase(elem_tr) == .long_double) {
+            try self.ind();
+            try self.writeAlignCall(.long_double, extra);
+            try self.print("{s} = io.zidl.cdr.Cdr.readF128Array(_buf, {d});\n", .{ base_access, dims[0] });
             return;
         }
         const idx = try cdr_skip.arrayVar(self.alloc, "_d", self.coll_depth, depth);
@@ -12900,4 +12939,46 @@ test "java: generate_zzdds_wrappers supports long double topic structs in single
     const reader_java = try tmp.dir.readFileAlloc(io, "Wide_SampleDataReader.java", alloc, .unlimited);
     defer alloc.free(reader_java);
     try testing.expect(std.mem.indexOf(u8, reader_java, "class Wide_SampleDataReader") != null);
+}
+
+test "java: emits bulk Float128 array, list, and skip codecs" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module Bulk {
+        \\    typedef long double Real;
+        \\    typedef long double Row[3];
+        \\    @mutable
+        \\    struct Packet {
+        \\        @key long double id;
+        \\        long double vec[4];
+        \\        Real alias_vec[2];
+        \\        Row grid[2];
+        \\        sequence<long double, 8> series;
+        \\        sequence<Real> unbounded;
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "bulk" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128Array(_buf, this.vec, 4);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.vec = io.zidl.cdr.Cdr.readF128Array(_buf, 4);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.skipF128Array(_buf, 4);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128Array(_buf, this.alias_vec, 2);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128Array(_buf, this.grid[_d0], 3);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.grid[_d0] = io.zidl.cdr.Cdr.readF128Array(_buf, 3);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128List(_buf, this.series);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.readF128List(_buf, _n__out_series);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.skipF128Array(_buf, _n);") != null);
 }

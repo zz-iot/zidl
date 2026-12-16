@@ -19,7 +19,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
     conversion helpers, plus `constexpr` bitwise `operator==`/`operator!=` in C++), and
     `Float128` in Java (`io.zidl.cdr.Float128`), Python (`zidl_cdr.Float128`), Rust
     (`zidl_cdr::Float128`), and Zig C ABI mirrors.
-  - Bulk binary128 array CDR operations are emitted for Zig, C, C++, Python, and Rust.
+  - Bulk binary128 array CDR operations are emitted across all six backends.
   - Zig C ABI generation bridges scalar, optional, fixed-array, and named sequence
     `long double` fields/parameters/returns; unsupported Zig C ABI positions and Java JNI
     interfaces (`--generate-interfaces`) fail closed with `UnsupportedLongDoubleCdrValue`.
