@@ -29,6 +29,7 @@ public final class Cdr {
 
     /** Write a binary128 value at the current aligned position. */
     public static void writeF128(ByteBuffer buf, Float128 value) {
+        if (value == null) throw new IllegalArgumentException("null binary128 value");
         if (buf.remaining() < 16) throw new java.nio.BufferOverflowException();
         if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) buf.putLong(value.low).putLong(value.high);
         else buf.putLong(value.high).putLong(value.low);
