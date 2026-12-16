@@ -22,15 +22,16 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
   - Floating-point constants are validated and rounded to their declared precision, and
     `long double` constants and defaults are parsed and evaluated at `f128` precision to
     preserve full `binary128` bits.
-  - Standalone bindings and CDR codecs across all six backends preserve all 128 bits: native
-    `f128` in Zig, `ZidlFloat128` in C/C++ (with `zidl_cdr_f128_*` arithmetic, comparison,
-    classification, and decimal/`f32`/`f64` conversion helpers, plus `constexpr` bitwise
-    `operator==`/`operator!=` in C++), and `Float128` in Java (`io.zidl.cdr.Float128`),
-    Python (`zidl_cdr.Float128`), Rust (`zidl_cdr::Float128`), and Zig C ABI mirrors.
+  - Standalone bindings, CDR codecs, and `--generate-zzdds-wrappers` topic wrappers across
+    all six backends preserve all 128 bits: native `f128` in Zig, `ZidlFloat128` in C/C++
+    (with `zidl_cdr_f128_*` arithmetic, comparison, classification, and decimal/`f32`/`f64`
+    conversion helpers, plus `constexpr` bitwise `operator==`/`operator!=` in C++), and
+    `Float128` in Java (`io.zidl.cdr.Float128`), Python (`zidl_cdr.Float128`), Rust
+    (`zidl_cdr::Float128`), and Zig C ABI mirrors.
   - Bulk binary128 array CDR operations are emitted for Zig, C, C++, Python, and Rust.
   - Zig C ABI generation bridges scalar, optional, fixed-array, and named sequence
-    `long double` fields/parameters/returns; unsupported Zig C ABI positions and Java
-    middleware/JNI interfaces fail closed with `UnsupportedLongDoubleCdrValue`.
+    `long double` fields/parameters/returns; unsupported Zig C ABI positions and Java JNI
+    interfaces (`--generate-interfaces`) fail closed with `UnsupportedLongDoubleCdrValue`.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
