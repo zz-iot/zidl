@@ -205,7 +205,7 @@ public class Sample implements java.io.Serializable {
         for (int _i__out_nums = 0; _i__out_nums < _n__out_nums; _i__out_nums++) {
             _cdrAlign(_buf, _cdrBase, 4); _out.nums.add(_buf.getInt());
         }
-        _out.arr = new int[3];
+        if (_out.arr == null) _out.arr = new int[3];
         for (int _d0 = 0; _d0 < 3; _d0++) {
             _cdrAlign(_buf, _cdrBase, 4); _out.arr[_d0] = _buf.getInt();
         }
@@ -425,7 +425,7 @@ public class Sample implements java.io.Serializable {
             }
         }
         if ((_want & (1L << 14)) != 0) {
-            _out.arr = new int[3];
+            if (_out.arr == null) _out.arr = new int[3];
             for (int _d0 = 0; _d0 < 3; _d0++) {
                 _cdrAlign(_buf, _cdrBase, 4); _out.arr[_d0] = _buf.getInt();
             }

@@ -3491,11 +3491,14 @@ const Generator = struct {
             defer self.alloc.free(array);
             const full_ty = try self.typeRefToJava(elem_tr, dims);
             defer self.alloc.free(full_ty);
+            const check_null = std.mem.startsWith(u8, base_access, "_out.") or std.mem.eql(u8, base_access, "_memberValue");
             try self.ind();
+            try self.write(extra);
+            if (check_null) try self.print("if ({s} == null) ", .{base_access});
             if (std.mem.indexOfScalar(u8, full_ty, '<') != null) {
-                try self.print("{s}{{ @SuppressWarnings(\"unchecked\") {s} _arr = {s}; {s} = _arr; }}\n", .{ extra, full_ty, array, base_access });
+                try self.print("{{ @SuppressWarnings(\"unchecked\") {s} _arr = {s}; {s} = _arr; }}\n", .{ full_ty, array, base_access });
             } else {
-                try self.print("{s}{s} = {s};\n", .{ extra, base_access, array });
+                try self.print("{s} = {s};\n", .{ base_access, array });
             }
         }
         try self.emitDeserializeArrayDims(elem_tr, base_access, dims, extra, depth);
@@ -13019,8 +13022,8 @@ test "java: allocates arrays during deserialization for optional members and map
     defer buf.deinit(alloc);
     try generateFile(alloc, &ir_spec, .{ .input_stem = "arr_deser" }, &buf);
     const out = buf.items;
-    try testing.expect(std.mem.indexOf(u8, out, "_out.opt_arr = new int[3];") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "@SuppressWarnings(\"unchecked\") java.util.List<Integer>[] _arr = new java.util.List[2]; _out.opt_seq_arr = _arr;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_arr == null) _out.opt_arr = new int[3];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_seq_arr == null) { @SuppressWarnings(\"unchecked\") java.util.List<Integer>[] _arr = new java.util.List[2]; _out.opt_seq_arr = _arr; }") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_mv__out_int_map = new int[3];") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_mv__out_str_map = new String[2];") != null);
 }
