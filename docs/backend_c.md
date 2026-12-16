@@ -403,8 +403,8 @@ idempotent. A decode error leaves any allocated buffer freeable by the caller.
 Supported keys include signed/unsigned integers, narrow/wide strings (bounded or
 unbounded), scalar aliases and enum/bitmask extensions. Ordinary mapped values
 include strings, arrays through typedefs, sequences, structs/unions and nested
-maps. Opaque/dynamic values, long double and unsupported key families still fail
-explicitly. Recursive named value types are checked without recursing forever.
+maps. Opaque/dynamic values and unsupported key families (including floating-point
+keys) still fail explicitly. Recursive named value types are checked without recursing forever.
 Map-bearing interface and middleware wrapper generation is a separate adapter
 slice and rejects with `UnsupportedCMapBindings` for now.
 

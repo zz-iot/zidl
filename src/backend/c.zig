@@ -1766,7 +1766,7 @@ fn mapValueSupportedPath(tr: ir.TypeRef, depth: usize, path: *[64]?usize) bool {
 
 fn primitiveMapValue(tr: ir.TypeRef) bool {
     return switch (cdr_skip.resolveAlias(tr)) {
-        .base => |b| b != .long_double and b != .any and b != .object and b != .value_base,
+        .base => |b| b != .any and b != .object and b != .value_base,
         else => false,
     };
 }
@@ -6711,6 +6711,32 @@ test "c_backend: map type returns error" {
     const opts = interface.Options{ .input_stem = "map_test" };
     const result = generateHeader(alloc, &ir_spec, opts, &out);
     try testing.expectError(error.UnsupportedCMapType, result);
+}
+
+test "c_backend: map accepts long double values and rejects long double keys" {
+    const alloc = testing.allocator;
+    var hdr = try testGenFullOpts("struct S { map<long, long double> values; };", "wide_map", .{ .no_typesupport = true });
+    defer hdr.deinit(alloc);
+    try testing.expect(has(hdr.items, "#include \"zidl_cdr.h\""));
+    try testing.expect(has(hdr.items, "ZidlFloat128 value;"));
+
+    var cdr = try testGenCdr("struct S { map<long, long double> values; };", "wide_map");
+    defer cdr.deinit(alloc);
+    try testing.expect(has(cdr.items, "zidl_cdr_write_f128(_w, &"));
+    try testing.expect(has(cdr.items, "zidl_cdr_read_f128(_r, &"));
+
+    var ast_arena = std.heap.ArenaAllocator.init(alloc);
+    defer ast_arena.deinit();
+    var p = parser_mod.Parser.init("struct S { map<long double, long> m; };", ast_arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try testing.expectError(error.UnsupportedCMapType, generateHeader(alloc, &ir_spec, .{ .input_stem = "wide_key" }, &out));
 }
 
 test "c_backend: native" {
