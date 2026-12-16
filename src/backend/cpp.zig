@@ -1544,17 +1544,7 @@ const Generator = struct {
 
         switch (c.value) {
             .enumerator => |name| try self.print("constexpr {s} {s}{{{s}::{s}}};\n", .{ cpp_type, c.name, cpp_type, name }),
-            .integer => |v| {
-                const resolved = resolveTypeRef(c.type_ref);
-                if (v > std.math.maxInt(i64) and resolved == .base and
-                    (resolved.base == .float or resolved.base == .double))
-                {
-                    const suffix: []const u8 = if (resolved.base == .float) "f" else "";
-                    try self.print("constexpr {s} {s}{{{d}.0{s}}};\n", .{ cpp_type, c.name, v, suffix });
-                } else {
-                    try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) });
-                }
-            },
+            .integer => |v| try self.print("constexpr {s} {s}{{{f}}};\n", .{ cpp_type, c.name, interface.cIntegerLiteral(v) }),
             .long_float => |v| try self.print("constexpr {s} {s}{{{{{f}}}}};\n", .{ cpp_type, c.name, interface.binary128Octets(v) }),
             .float => |v| {
                 const resolved = resolveTypeRef(c.type_ref);
