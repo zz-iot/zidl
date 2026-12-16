@@ -869,5 +869,21 @@ int zidl_cdr_pl_read_param(ZidlCdrReader *r, ZidlPlParam *out);
 
 #ifdef __cplusplus
 }
+
+/**
+ * Bitwise equality on the 16-byte canonical binary128 representation
+ * (matching Rust, Python, and Java). Use zidl_cdr_f128_compare() for
+ * IEEE 754 numeric ordering (e.g. -0.0 == +0.0, NaN != NaN).
+ */
+inline constexpr bool operator==(const ZidlFloat128 &a, const ZidlFloat128 &b) noexcept {
+    for (size_t i = 0; i < 16; ++i) {
+        if (a.bytes[i] != b.bytes[i]) return false;
+    }
+    return true;
+}
+
+inline constexpr bool operator!=(const ZidlFloat128 &a, const ZidlFloat128 &b) noexcept {
+    return !(a == b);
+}
 #endif
 #endif /* ZIDL_CDR_H */

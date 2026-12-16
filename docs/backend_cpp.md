@@ -38,7 +38,7 @@ the companion source file.
 | `unsigned long long` / `uint64` | `uint64_t` |
 | `float` | `float` |
 | `double` | `double` |
-| `long double` | `long double` |
+| `long double` | `ZidlFloat128` (16-byte canonical IEEE 754 binary128) |
 | `fixed<D,S>` | `double` |
 | `string` (unbounded) | `std::string` |
 | `string<N>` (bounded) | `std::string` (bound enforced at CDR serialize time) |

@@ -84,8 +84,16 @@ int main(int argc, char **argv) {
             assert(memcmp(&decoded.array[0], &negative_zero, 16) == 0);
             assert(memcmp(&decoded.array[1], &nan, 16) == 0);
 #ifdef __cplusplus
+            static constexpr ZidlFloat128 pos_zero = {{0}};
+            static constexpr ZidlFloat128 neg_zero_c = {{0x80}};
+            static_assert(Data::OnePlusUlp == Data::OnePlusUlp, "constexpr equality");
+            static_assert(pos_zero != neg_zero_c, "bitwise inequality for signed zero");
+            assert(decoded.value == sample.value);
+            assert(decoded.array[0] == negative_zero);
+            assert(decoded.array[1] == nan);
+            assert(decoded.array[0] != decoded.array[1]);
             assert(decoded.sequenceValues.size() == 1);
-            assert(memcmp(&decoded.sequenceValues[0], &subnormal, 16) == 0);
+            assert(decoded.sequenceValues[0] == subnormal);
 #else
             assert(decoded.sequenceValues._length == 1);
             assert(memcmp(decoded.sequenceValues._buffer, &subnormal, 16) == 0);

@@ -11,7 +11,7 @@
 //!
 //!   IDL short / long / long long       → int16_t / int32_t / int64_t
 //!   IDL unsigned short / long / …      → uint16_t / uint32_t / uint64_t
-//!   IDL float / double / long double   → float / double / long double
+//!   IDL float / double / long double   → float / double / ZidlFloat128
 //!   IDL char / wchar                   → char / uint16_t
 //!   IDL boolean / octet                → bool / uint8_t
 //!   IDL int8 … uint64                  → int8_t … uint64_t (IDL4 extended)
