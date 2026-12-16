@@ -141,17 +141,82 @@ pub const JavaBackend = struct {
 
 fn validateJavaMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
     if (opts.generate_interfaces) {
-        try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
-            .reject_dynamic = false,
-            .reject_long_double = true,
-            .check_interface_types = true,
-        });
-    } else if (!opts.no_typesupport and opts.generate_zzdds_wrappers) {
+        try validateJavaJniLongDouble(alloc, spec);
+    }
+    if (!opts.no_typesupport and opts.generate_zzdds_wrappers) {
         try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
             .reject_dynamic = false,
             .reject_long_double = true,
         });
     }
+}
+
+/// Reject `long double` in declarations that the Java JNI bridge marshals:
+/// module-level structs (which get `_from_java`/`_fill_java` converters) and
+/// interface operations, constructors, statics, and attributes. Standalone
+/// unions, exceptions, and unused interface-nested declarations are untouched.
+fn validateJavaJniLongDouble(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
+    const Checker = struct {
+        alloc: std.mem.Allocator,
+        seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
+
+        fn checkItems(self: *@This(), items: []const ir.ModuleItem) anyerror!void {
+            for (items) |item| switch (item) {
+                .module => |m| try self.checkItems(m.items),
+                .type_decl => |td| switch (td) {
+                    .struct_, .interface => try self.checkDecl(td),
+                    else => {},
+                },
+                else => {},
+            };
+        }
+
+        fn checkDecl(self: *@This(), td: ir.TypeDecl) anyerror!void {
+            const addr = switch (td) {
+                inline else => |p| @intFromPtr(p),
+            };
+            const entry = try self.seen.getOrPut(self.alloc, addr);
+            if (entry.found_existing) return;
+            switch (td) {
+                .struct_ => |s| {
+                    if (s.base) |base| try self.checkDecl(base);
+                    for (s.members) |m| try self.checkRef(m.type_ref);
+                },
+                .union_ => |u| {
+                    try self.checkRef(u.discriminant);
+                    for (u.cases) |c| try self.checkRef(c.type_ref);
+                },
+                .typedef => |t| try self.checkRef(t.type_ref),
+                .interface => |iface| {
+                    for (iface.bases) |base| try self.checkDecl(base);
+                    for (iface.attributes) |attr| try self.checkRef(attr.type_ref);
+                    for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
+                        for (ops) |op| {
+                            if (op.return_type) |ret| try self.checkRef(ret);
+                            for (op.params) |param| try self.checkRef(param.type_ref);
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+
+        fn checkRef(self: *@This(), tr: ir.TypeRef) anyerror!void {
+            switch (tr) {
+                .base => |b| if (b == .long_double) return error.UnsupportedLongDoubleCdrValue,
+                .named => |td| try self.checkDecl(td),
+                .sequence => |s| try self.checkRef(s.element.*),
+                .map => |m| {
+                    try self.checkRef(m.key.*);
+                    try self.checkRef(m.value.*);
+                },
+                else => {},
+            }
+        }
+    };
+    var checker = Checker{ .alloc = alloc };
+    defer checker.seen.deinit(alloc);
+    try checker.checkItems(spec.items);
 }
 
 // ── Public entry point (testable) ─────────────────────────────────────────────
@@ -5055,11 +5120,7 @@ pub fn generateJniSource(
     out: *std.ArrayList(u8),
 ) !void {
     try opts.validateHandleRetirement();
-    try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
-        .reject_dynamic = false,
-        .reject_long_double = true,
-        .check_interface_types = true,
-    });
+    try validateJavaJniLongDouble(alloc, spec);
     var gen = JniBridgeGenerator{ .alloc = alloc, .opts = opts, .out = out };
     defer interface.deinitFamilies(alloc, &gen.families);
     defer gen.local_entity_names.deinit(alloc);
@@ -12721,6 +12782,10 @@ test "java: generate_interfaces rejects long double even with no_typesupport" {
         "interface Calc { long double echo(in long double x); };",
         "interface Calc { attribute long double factor; };",
         "struct Payload { long double value; }; interface Calc { void submit(in Payload p); };",
+        "typedef long double Wide; struct Base { Wide v; }; struct Child : Base { long n; };",
+        "union WideUnion switch (long) { case 1: long double v; default: long n; }; interface Calc { void use_u(in WideUnion u); };",
+        "interface Base { void f(in sequence<long double> s); }; interface Child : Base {};",
+        "struct MapHolder { map<long, long double> entries; };",
     };
     for (sources) |source| {
         var arena = std.heap.ArenaAllocator.init(alloc);
@@ -12756,4 +12821,31 @@ test "java: generate_interfaces rejects long double even with no_typesupport" {
             }, &jni_out),
         );
     }
+
+    // Declarations that the JNI bridge does not marshal must still generate.
+    const allowed =
+        \\union WideUnion switch (long) { case 1: long double v; default: long n; };
+        \\exception WideErr { long double detail; };
+        \\interface Calc {
+        \\    typedef long double LocalWide;
+        \\    struct NestedUnused { long double x; };
+        \\    long add(in long a, in long b);
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = @import("../parser.zig").Parser.init(allowed, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try @import("../semantic/root.zig").Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var java_out = std.ArrayList(u8).empty;
+    defer java_out.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "allowed", .generate_interfaces = true }, &java_out);
+    var jni_out = std.ArrayList(u8).empty;
+    defer jni_out.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, .{ .input_stem = "allowed", .generate_interfaces = true }, &jni_out);
 }
