@@ -54,4 +54,22 @@ module JavaValidation {
         map<long, StrPair> strs;
         map<string, IntGrid> grids;
     };
+    @bit_bound(8) enum SmallDisc { SD_A, SD_B };
+    @bit_bound(16) enum MedDisc { MD_A, MD_B };
+    @final union CharDiscUnion switch (char) {
+        case 'a': octet byte_val;
+        default: short short_val;
+    };
+    @appendable union WcharDiscUnion switch (wchar) {
+        case L'a': octet byte_val;
+        case L'\u03a9': long long_val;
+    };
+    @final union SmallEnumUnion switch (SmallDisc) {
+        case SD_A: octet byte_val;
+        case SD_B: short short_val;
+    };
+    @appendable union MedEnumUnion switch (MedDisc) {
+        case MD_A: octet byte_val;
+        case MD_B: long long_val;
+    };
 };

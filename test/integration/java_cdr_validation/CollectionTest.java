@@ -140,6 +140,48 @@ public class CollectionTest {
             FrameTest.check(Arrays.equals(decInts.get("a"), new int[]{1, 2, 3}));
             FrameTest.check(Arrays.equals(decStrs.get(7), new String[]{"foo", "bar"}));
             FrameTest.check(Arrays.deepEquals(decGrids.get("g"), new int[][]{{5, 6}, {7, 8}}));
+
+            // char, wchar, @bit_bound(8) enum, and @bit_bound(16) enum union discriminators
+            // must serialize and deserialize at their exact 1- or 2-byte wire widths.
+            Class<?> cuCls = Class.forName(FrameTest.prefix + "CharDiscUnion");
+            Object cu = cuCls.getDeclaredConstructor().newInstance();
+            cuCls.getMethod("set_byte_val", byte.class).invoke(cu, (byte) 0x5a);
+            ob.clear();
+            cuCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(cu, ob, 0, version);
+            FrameTest.check(ob.position() == 2); // 1-byte char + 1-byte octet
+            ob.flip();
+            Object decCu = FrameTest.call("CharDiscUnion", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining() && get(decCu, "byte_val").equals((byte) 0x5a));
+
+            Class<?> wuCls = Class.forName(FrameTest.prefix + "WcharDiscUnion");
+            Object wu = wuCls.getDeclaredConstructor().newInstance();
+            wuCls.getMethod("set_byte_val", byte.class).invoke(wu, (byte) 0x3c);
+            ob.clear();
+            wuCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(wu, ob, 0, version);
+            FrameTest.check(ob.position() == (version == 2 ? 7 : 3)); // [4-byte DHEADER] + 2-byte wchar + 1-byte octet
+            ob.flip();
+            Object decWu = FrameTest.call("WcharDiscUnion", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining() && get(decWu, "byte_val").equals((byte) 0x3c));
+
+            Class<?> e8Cls = Class.forName(FrameTest.prefix + "SmallEnumUnion");
+            Object e8 = e8Cls.getDeclaredConstructor().newInstance();
+            e8Cls.getMethod("set_byte_val", byte.class).invoke(e8, (byte) 0x77);
+            ob.clear();
+            e8Cls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(e8, ob, 0, version);
+            FrameTest.check(ob.position() == 2); // 1-byte @bit_bound(8) enum + 1-byte octet
+            ob.flip();
+            Object decE8 = FrameTest.call("SmallEnumUnion", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining() && get(decE8, "byte_val").equals((byte) 0x77));
+
+            Class<?> e16Cls = Class.forName(FrameTest.prefix + "MedEnumUnion");
+            Object e16 = e16Cls.getDeclaredConstructor().newInstance();
+            e16Cls.getMethod("set_byte_val", byte.class).invoke(e16, (byte) 0x29);
+            ob.clear();
+            e16Cls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(e16, ob, 0, version);
+            FrameTest.check(ob.position() == (version == 2 ? 7 : 3)); // [4-byte DHEADER] + 2-byte @bit_bound(16) enum + 1-byte octet
+            ob.flip();
+            Object decE16 = FrameTest.call("MedEnumUnion", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining() && get(decE16, "byte_val").equals((byte) 0x29));
         }
 
         System.out.println("Java CDR collection bounds passed");

@@ -927,16 +927,7 @@ const Generator = struct {
         const appendable = ext == .appendable;
         const mutable = ext == .mutable;
 
-        // Determine whether the discriminant is a Java enum or a primitive
         const disc_ref = cdr_skip.resolveAlias(u.discriminant);
-        const disc_is_enum = switch (disc_ref) {
-            .named => |td| td == .enum_,
-            else => false,
-        };
-        const disc_is_bool = switch (disc_ref) {
-            .base => |b| b == .boolean,
-            else => false,
-        };
 
         // ── serialize ────────────────────────────────────────────────────────
         try self.write("\n");
@@ -966,36 +957,7 @@ const Generator = struct {
                 try self.write("int _niPos_disc = _buf.position(); _buf.putInt(0);\n");
             }
             // Write discriminant value.
-            if (disc_is_enum) {
-                try self.ind();
-                const lc = lcForJavaTypeRef(disc_ref, &.{}).?;
-                try self.write(switch (lc) {
-                    0 => "_buf.put((byte)_discriminator.getValue());\n",
-                    1 => "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)_discriminator.getValue());\n",
-                    else => "_cdrAlign(_buf, _cdrBase, 4); _buf.putInt(_discriminator.getValue());\n",
-                });
-            } else if (disc_is_bool) {
-                try self.ind();
-                try self.write("_buf.put((byte)(_discriminator ? 1 : 0));\n");
-            } else {
-                switch (disc_ref) {
-                    .base => |b| {
-                        try self.ind();
-                        try self.writeAlignCall(b, "");
-                        switch (b) {
-                            .octet, .char, .int8, .uint8 => try self.write("_buf.put((byte)_discriminator);\n"),
-                            .short, .wchar, .int16, .unsigned_short, .uint16 => try self.write("_buf.putShort((short)_discriminator);\n"),
-                            .long, .int32, .unsigned_long, .uint32 => try self.write("_buf.putInt((int)_discriminator);\n"),
-                            .long_long, .int64, .unsigned_long_long, .uint64 => try self.write("_buf.putLong((long)_discriminator);\n"),
-                            else => try self.write("_buf.putInt((int)_discriminator);\n"),
-                        }
-                    },
-                    else => {
-                        try self.ind();
-                        try self.write("_cdrAlign(_buf, _cdrBase, 4); _buf.putInt((int)_discriminator);\n");
-                    },
-                }
-            }
+            try self.emitSerializeForTypeRef(u.discriminant, "this._discriminator", "");
             if (disc_lc == null) {
                 try self.ind();
                 try self.write("_buf.putInt(_niPos_disc, _buf.position() - _niPos_disc - 4);\n");
@@ -1036,31 +998,7 @@ const Generator = struct {
                 try self.write("if (_xcdrVersion == 2) { _cdrAlign(_buf, _cdrBase, 4); _dhPos = _buf.position(); _buf.putInt(0); }\n");
             }
             // Write discriminant
-            if (disc_is_enum) {
-                try self.ind();
-                try self.write("_cdrAlign(_buf, _cdrBase, 4); _buf.putInt(_discriminator.getValue());\n");
-            } else if (disc_is_bool) {
-                try self.ind();
-                try self.write("_buf.put((byte)(_discriminator ? 1 : 0));\n");
-            } else {
-                switch (disc_ref) {
-                    .base => |b| {
-                        try self.ind();
-                        try self.writeAlignCall(b, "");
-                        switch (b) {
-                            .octet, .int8, .uint8 => try self.write("_buf.put((byte)_discriminator);\n"),
-                            .short, .int16, .unsigned_short, .uint16 => try self.write("_buf.putShort((short)_discriminator);\n"),
-                            .long, .int32, .unsigned_long, .uint32 => try self.write("_buf.putInt((int)_discriminator);\n"),
-                            .long_long, .int64, .unsigned_long_long, .uint64 => try self.write("_buf.putLong((long)_discriminator);\n"),
-                            else => try self.write("_buf.putInt((int)_discriminator);\n"),
-                        }
-                    },
-                    else => {
-                        try self.ind();
-                        try self.write("_cdrAlign(_buf, _cdrBase, 4); _buf.putInt((int)_discriminator);\n");
-                    },
-                }
-            }
+            try self.emitSerializeForTypeRef(u.discriminant, "this._discriminator", "");
             for (u.cases) |cas| {
                 const condition = try self.unionCaseCondition(u, cas, "_discriminator");
                 defer self.alloc.free(condition);
@@ -1129,34 +1067,7 @@ const Generator = struct {
             try self.write("if (_memberId == 0) {\nif (_seenDisc) throw new IllegalArgumentException(\"duplicate union discriminator\");\n");
             self.depth += 1;
             // Read discriminant
-            if (disc_is_enum) {
-                const disc_java = try self.typeRefToJava(u.discriminant, &.{});
-                defer self.alloc.free(disc_java);
-                try self.ind();
-                const lc = lcForJavaTypeRef(disc_ref, &.{}).?;
-                const expr: []const u8 = switch (lc) {
-                    0 => "Byte.toUnsignedInt(_buf.get())",
-                    1 => "Short.toUnsignedInt(_buf.getShort())",
-                    else => "_buf.getInt()",
-                };
-                if (lc > 0) try self.print("_cdrAlign(_buf, _cdrBase, {d}); ", .{@as(u32, 1) << @intCast(lc)});
-                try self.print("_out._discriminator = {s}.valueOf({s});\n", .{ disc_java, expr });
-            } else if (disc_is_bool) {
-                try self.ind();
-                try self.write("_out._discriminator = _cdrReadBoolean(_buf);\n");
-            } else {
-                switch (disc_ref) {
-                    .base => |b| {
-                        try self.ind();
-                        try self.writeAlignCall(b, "");
-                        try self.print("_out._discriminator = {s};\n", .{baseCdrReadExpr(b)});
-                    },
-                    else => {
-                        try self.ind();
-                        try self.write("_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = _buf.getInt();\n");
-                    },
-                }
-            }
+            try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
             try self.ind();
             try self.write("_seenDisc=true; if (_buf.position()!=_memberEnd) throw new IllegalArgumentException(\"invalid discriminator length\");\n");
             self.depth -= 1;
@@ -1216,28 +1127,7 @@ const Generator = struct {
         } else {
             if (appendable) try self.emitAppendableReadBegin();
             // Read discriminant
-            if (disc_is_enum) {
-                const disc_java = try self.typeRefToJava(u.discriminant, &.{});
-                defer self.alloc.free(disc_java);
-                try self.ind();
-                try self.print("_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = {s}.valueOf(_buf.getInt());\n", .{disc_java});
-            } else if (disc_is_bool) {
-                try self.ind();
-                try self.write("_out._discriminator = _cdrReadBoolean(_buf);\n");
-            } else {
-                switch (disc_ref) {
-                    .base => |b| {
-                        const read_expr = baseCdrReadExpr(b);
-                        try self.ind();
-                        try self.writeAlignCall(b, "");
-                        try self.print("_out._discriminator = {s};\n", .{read_expr});
-                    },
-                    else => {
-                        try self.ind();
-                        try self.write("_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = _buf.getInt();\n");
-                    },
-                }
-            }
+            try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
             for (u.cases) |cas| {
                 const condition = try self.unionCaseCondition(u, cas, "_out._discriminator");
                 defer self.alloc.free(condition);
@@ -13026,4 +12916,38 @@ test "java: allocates arrays during deserialization for optional members and map
     try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_seq_arr == null) { @SuppressWarnings(\"unchecked\") java.util.List<Integer>[] _arr = new java.util.List[2]; _out.opt_seq_arr = _arr; }") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_mv__out_int_map = new int[3];") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_mv__out_str_map = new String[2];") != null);
+}
+
+test "java: union char, wchar, and bit-bound enum discriminators use exact wire widths" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module DiscWidth {
+        \\    @bit_bound(8) enum E8 { A8, B8 };
+        \\    @bit_bound(16) enum E16 { A16, B16 };
+        \\    @final union CharU switch (char) { case 'a': octet v; };
+        \\    @appendable union WcharU switch (wchar) { case L'a': octet v; };
+        \\    @final union E8U switch (E8) { case A8: octet v; };
+        \\    @appendable union E16U switch (E16) { case A16: octet v; };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "disc_width" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(int)(this._discriminator.getValue()));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = DiscWidth.E8.valueOf((int) (_buf.get() & 0xFF));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this._discriminator.getValue()));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _out._discriminator = DiscWidth.E16.valueOf((int) (_buf.getShort() & 0xFFFF));") != null);
 }
