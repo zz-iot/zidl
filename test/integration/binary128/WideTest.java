@@ -72,5 +72,24 @@ public class WideTest {
         Wide.Data.Mutable keyDecoded = Wide.Data.Mutable.deserializeKey(keyBuf, 0, 2);
         check(keyDecoded.get_keyValue().equals(nan));
         check(new Wide.Data.WideError(nan).get_detail().equals(nan));
+
+        // Verify empty Float128 sequence skips element alignment and round-trips cleanly.
+        Wide.Data.Sample emptySeq = new Wide.Data.Sample();
+        emptySeq.set_marker((byte) 0x55);
+        emptySeq.set_value(subnormal);
+        emptySeq.set_array(new Float128[]{zero, nan});
+        emptySeq.set_sequenceValues(Collections.emptyList());
+        for (int version = 1; version <= 2; version++) {
+            ByteBuffer buf = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+            emptySeq.serialize(buf, 0, version);
+            buf.flip();
+            Wide.Data.Sample roundTrip = Wide.Data.Sample.deserializeFrom(buf, 0, version);
+            check(!buf.hasRemaining());
+            check(roundTrip.get_sequenceValues().isEmpty());
+            buf.rewind();
+            Wide.Data.Sample.skip(buf, 0, version);
+            check(!buf.hasRemaining());
+            check(Arrays.equals(roundTrip.get_array(), emptySeq.get_array()));
+        }
     }
 }

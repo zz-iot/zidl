@@ -40,6 +40,99 @@ public final class Cdr {
         buf.position(buf.position() + 16);
     }
 
+    /** Read {@code count} contiguous binary128 values from the current aligned position. */
+    public static Float128[] readF128Array(ByteBuffer buf, int count) {
+        if (count < 0) throw new IllegalArgumentException("negative binary128 count");
+        if ((long) count * 16L > buf.remaining()) throw new java.nio.BufferUnderflowException();
+        Float128[] out = new Float128[count];
+        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) {
+            for (int i = 0; i < count; i++) {
+                long low = buf.getLong();
+                long high = buf.getLong();
+                out[i] = new Float128(high, low);
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                long high = buf.getLong();
+                long low = buf.getLong();
+                out[i] = new Float128(high, low);
+            }
+        }
+        return out;
+    }
+
+    /** Write {@code count} contiguous binary128 values at the current aligned position. */
+    public static void writeF128Array(ByteBuffer buf, Float128[] values, int count) {
+        if (count < 0) throw new IllegalArgumentException("negative binary128 count");
+        if (values == null) throw new IllegalArgumentException("null binary128 array");
+        if (values.length < count) throw new IllegalArgumentException("binary128 array shorter than count");
+        if ((long) count * 16L > buf.remaining()) throw new java.nio.BufferOverflowException();
+        for (int i = 0; i < count; i++) {
+            if (values[i] == null) throw new IllegalArgumentException("null binary128 value");
+        }
+        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) {
+            for (int i = 0; i < count; i++) {
+                Float128 v = values[i];
+                buf.putLong(v.low).putLong(v.high);
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                Float128 v = values[i];
+                buf.putLong(v.high).putLong(v.low);
+            }
+        }
+    }
+
+    /** Write all contiguous binary128 values from {@code values} at the current aligned position. */
+    public static void writeF128Array(ByteBuffer buf, Float128[] values) {
+        if (values == null) throw new IllegalArgumentException("null binary128 array");
+        writeF128Array(buf, values, values.length);
+    }
+
+    /** Read {@code count} contiguous binary128 values into a mutable list. */
+    public static java.util.List<Float128> readF128List(ByteBuffer buf, int count) {
+        if (count < 0) throw new IllegalArgumentException("negative binary128 count");
+        if ((long) count * 16L > buf.remaining()) throw new java.nio.BufferUnderflowException();
+        java.util.ArrayList<Float128> out = new java.util.ArrayList<>(count);
+        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) {
+            for (int i = 0; i < count; i++) {
+                long low = buf.getLong();
+                long high = buf.getLong();
+                out.add(new Float128(high, low));
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                long high = buf.getLong();
+                long low = buf.getLong();
+                out.add(new Float128(high, low));
+            }
+        }
+        return out;
+    }
+
+    /** Write a list of contiguous binary128 values at the current aligned position. */
+    public static void writeF128List(ByteBuffer buf, java.util.List<Float128> values) {
+        if (values == null) throw new IllegalArgumentException("null binary128 list");
+        int count = values.size();
+        if ((long) count * 16L > buf.remaining()) throw new java.nio.BufferOverflowException();
+        for (Float128 v : values) {
+            if (v == null) throw new IllegalArgumentException("null binary128 value");
+        }
+        if (buf.order() == java.nio.ByteOrder.LITTLE_ENDIAN) {
+            for (Float128 v : values) buf.putLong(v.low).putLong(v.high);
+        } else {
+            for (Float128 v : values) buf.putLong(v.high).putLong(v.low);
+        }
+    }
+
+    /** Skip {@code count} contiguous binary128 values from the current aligned position. */
+    public static void skipF128Array(ByteBuffer buf, int count) {
+        if (count < 0) throw new IllegalArgumentException("negative binary128 count");
+        long bytes = (long) count * 16L;
+        if (bytes > buf.remaining()) throw new java.nio.BufferUnderflowException();
+        buf.position(buf.position() + (int) bytes);
+    }
+
     private Cdr() {}
 
     public static void requireApi(int required) {

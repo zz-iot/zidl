@@ -86,6 +86,101 @@ public final class CdrTest {
         try { Cdr.writeF128(f128Buf, null); throw new AssertionError(); }
         catch (IllegalArgumentException expected) { }
         check(f128Buf.position() == 0);
+
+        // Bulk Float128 array/list/skip operations (both byte orders + atomicity).
+        Float128 f128b = new Float128(0x8000000000000000L, 1L);
+        Float128[] arr = new Float128[]{f128, f128b, Float128.ZERO};
+        java.util.List<Float128> list = Arrays.asList(f128, f128b, Float128.ZERO);
+        for (ByteOrder order : new ByteOrder[]{ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+            ByteBuffer bulk = ByteBuffer.allocate(64).order(order);
+            Cdr.writeF128Array(bulk, arr);
+            check(bulk.position() == 48);
+            bulk.flip();
+            Float128[] decodedArr = Cdr.readF128Array(bulk, 3);
+            check(bulk.position() == 48 && Arrays.equals(decodedArr, arr));
+            bulk.position(0);
+            Cdr.skipF128Array(bulk, 3);
+            check(bulk.position() == 48);
+
+            // 3-arg writeF128Array with count < arr.length and count == 0.
+            bulk.clear();
+            Cdr.writeF128Array(bulk, arr, 2);
+            check(bulk.position() == 32);
+            Cdr.writeF128Array(bulk, arr, 0);
+            check(bulk.position() == 32);
+            bulk.flip();
+            check(Arrays.equals(Cdr.readF128Array(bulk, 0), new Float128[0]));
+            check(Arrays.equals(Cdr.readF128Array(bulk, 2), new Float128[]{f128, f128b}));
+            check(bulk.position() == 32);
+            Cdr.skipF128Array(bulk, 0);
+            check(bulk.position() == 32);
+
+            // Bulk list round-trip and mutability.
+            bulk.clear();
+            Cdr.writeF128List(bulk, list);
+            check(bulk.position() == 48);
+            bulk.flip();
+            java.util.List<Float128> decodedList = Cdr.readF128List(bulk, 3);
+            check(bulk.position() == 48 && decodedList.equals(list));
+            decodedList.add(Float128.ZERO);
+            check(decodedList.size() == 4);
+            java.util.List<Float128> emptyList = Cdr.readF128List(bulk, 0);
+            check(emptyList.isEmpty());
+            emptyList.add(f128);
+            check(emptyList.size() == 1);
+
+            // Verify bulk wire bytes match scalar writeF128.
+            ByteBuffer scalarWire = ByteBuffer.allocate(48).order(order);
+            for (Float128 v : arr) Cdr.writeF128(scalarWire, v);
+            ByteBuffer bulkWire = ByteBuffer.allocate(48).order(order);
+            Cdr.writeF128Array(bulkWire, arr);
+            check(Arrays.equals(scalarWire.array(), bulkWire.array()));
+        }
+
+        // Validation and atomicity on error (position and buffer bytes preserved).
+        byte[] sentinel = new byte[32];
+        Arrays.fill(sentinel, (byte) 0x5a);
+        ByteBuffer guarded = ByteBuffer.wrap(sentinel).order(ByteOrder.LITTLE_ENDIAN);
+        try { Cdr.writeF128Array(guarded, null); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128Array(guarded, null, 0); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128Array(guarded, arr, -1); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128Array(guarded, arr, 4); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128Array(guarded, arr); throw new AssertionError(); }
+        catch (BufferOverflowException expected) { }
+        try { Cdr.writeF128Array(guarded, new Float128[]{f128, null}, 2); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128List(guarded, null); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.writeF128List(guarded, list); throw new AssertionError(); }
+        catch (BufferOverflowException expected) { }
+        try { Cdr.writeF128List(guarded, Arrays.asList(f128, null)); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        check(guarded.position() == 0);
+        for (byte b : sentinel) check(b == (byte) 0x5a);
+
+        try { Cdr.readF128Array(guarded, -1); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.readF128Array(guarded, 3); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.readF128Array(guarded, Integer.MAX_VALUE); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.readF128List(guarded, -1); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.readF128List(guarded, 3); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.readF128List(guarded, Integer.MAX_VALUE); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.skipF128Array(guarded, -1); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { }
+        try { Cdr.skipF128Array(guarded, 3); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        try { Cdr.skipF128Array(guarded, Integer.MAX_VALUE); throw new AssertionError(); }
+        catch (BufferUnderflowException expected) { }
+        check(guarded.position() == 0);
         System.out.println("Java CDR runtime API 3 passed");
     }
 }

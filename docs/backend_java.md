@@ -99,8 +99,9 @@ javac -encoding UTF-8 -cp zidl-cdr-java.jar -d classes generated/*.java MyApp.ja
 java -cp classes:zidl-cdr-java.jar MyApp
 ```
 
-Use `;` in place of `:` on Windows. Generated helpers require Java runtime API 2;
-see the [helper extraction checkpoint](design/java-cdr-extraction-2.md).
+Use `;` in place of `:` on Windows. Generated helpers require Java runtime API 2
+(or API 3 for types using `long double`); see the
+[helper extraction checkpoint](design/java-cdr-extraction-2.md).
 
 ## CDR Serialize/Deserialize Signatures
 
