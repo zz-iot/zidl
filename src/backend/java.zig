@@ -22,7 +22,8 @@
 //!   long / int32 / unsigned long / uint32       → int
 //!   long long / int64 / unsigned long long / uint64 → long
 //!   float                                       → float
-//!   double / long double                        → double
+//!   double                                      → double
+//!   long double                                 → io.zidl.cdr.Float128
 //!   char                                        → char  (8-bit CDR)
 //!   wchar                                       → char  (16-bit CDR)
 //!   boolean                                     → boolean

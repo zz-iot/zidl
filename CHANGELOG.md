@@ -19,8 +19,9 @@ Versions are the `vX.Y.Z-zig.0.16.0` release tags.
 ## Unreleased
 
 - **Lossless IEEE 754 `binary128` support for IDL `long double`.**
-  - Floating-point constants and defaults are parsed and evaluated at `f128` precision before
-    rounding to `float`/`double` or preserving full `binary128` bits.
+  - Floating-point constants are validated and rounded to their declared precision, and
+    `long double` constants and defaults are parsed and evaluated at `f128` precision to
+    preserve full `binary128` bits.
   - Standalone bindings and CDR codecs across all six backends preserve all 128 bits: native
     `f128` in Zig, `ZidlFloat128` in C/C++ (with `zidl_cdr_f128_*` arithmetic, comparison,
     classification, and decimal/`f32`/`f64` conversion helpers, plus `constexpr` bitwise

@@ -876,10 +876,14 @@ int zidl_cdr_pl_read_param(ZidlCdrReader *r, ZidlPlParam *out);
  * IEEE 754 numeric ordering (e.g. -0.0 == +0.0, NaN != NaN).
  */
 inline constexpr bool operator==(const ZidlFloat128 &a, const ZidlFloat128 &b) noexcept {
-    for (size_t i = 0; i < 16; ++i) {
-        if (a.bytes[i] != b.bytes[i]) return false;
-    }
-    return true;
+    return a.bytes[0] == b.bytes[0] && a.bytes[1] == b.bytes[1] &&
+           a.bytes[2] == b.bytes[2] && a.bytes[3] == b.bytes[3] &&
+           a.bytes[4] == b.bytes[4] && a.bytes[5] == b.bytes[5] &&
+           a.bytes[6] == b.bytes[6] && a.bytes[7] == b.bytes[7] &&
+           a.bytes[8] == b.bytes[8] && a.bytes[9] == b.bytes[9] &&
+           a.bytes[10] == b.bytes[10] && a.bytes[11] == b.bytes[11] &&
+           a.bytes[12] == b.bytes[12] && a.bytes[13] == b.bytes[13] &&
+           a.bytes[14] == b.bytes[14] && a.bytes[15] == b.bytes[15];
 }
 
 inline constexpr bool operator!=(const ZidlFloat128 &a, const ZidlFloat128 &b) noexcept {
