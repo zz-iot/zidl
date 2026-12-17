@@ -1,0 +1,38 @@
+// Every way a string crosses the Java JNI bridge: operation parameter and
+// result, attribute, struct member, sequence, and listener callback.
+module Strings {
+    typedef sequence<string> NameSeq;
+
+    struct Note {
+        string title;
+        NameSeq tags;
+    };
+
+    typedef sequence<Note> NoteSeq;
+
+    // Strings below a nested struct and a sequence of structs.
+    struct Book {
+        Note cover;
+        NoteSeq pages;
+        string summary;
+    };
+
+    @callback interface NoteListener { void on_text(in string text); };
+
+    interface Echo {
+        attribute string caption;
+        // The bytes of `text` as the C API receives them, in hex.
+        string to_hex(in string text);
+        // A C string holding the bytes spelled by `hex`.
+        string from_hex(in string hex);
+        string note_hex(in Note n);
+        void copy_note(in Note n, out Note copy);
+        string names_hex(in NameSeq list);
+        void copy_names(in NameSeq list, inout NameSeq copy);
+        void copy_book(in Book b, out Book copy);
+        void copy_notes(in NoteSeq notes, inout NoteSeq copy);
+        // Several conversions around one another, with a string result.
+        string mixed_hex(in string head, in Note n, in NameSeq list, in string tail, inout NameSeq copy);
+        void call_listener(in NoteListener listener, in string text);
+    };
+};

@@ -7,6 +7,18 @@ Notable changes to zidl, newest first. For current capability and known limitati
 
 Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig version.
 
+## Unreleased
+
+- **Java JNI strings are standard UTF-8.** Generated `_jni.c` bridges passed strings to and
+  from the C API as JNI's modified UTF-8, so characters above U+FFFF (emoji, for example)
+  reached native code in a form that matched no other binding, nor Java's own CDR codecs.
+  Operation parameters and results, attributes, struct members, sequences and listener
+  parameters now convert through the shared helpers `zidl_java_to_utf8` and
+  `zidl_java_from_utf8`, which replace `zidl_java_strdup`. A call that runs out of memory
+  converting a string argument now throws without reaching the C API, instead of passing it
+  a null string. Java programs on either side of this change no longer agree on topic,
+  partition or other names with characters above U+FFFF.
+
 ## v0.5.5-zig.0.17.1 — 2026-12
 
 - **Lossless IEEE 754 `binary128` support for IDL `long double`.**

@@ -35,12 +35,115 @@ void *zidl_java_unbox(JNIEnv *env, jobject obj) {
     return (void *)(intptr_t)(*env)->GetLongField(env, obj, fid);
 }
 
-/* Portable strdup — plain `strdup` is POSIX, not C99/MSVC. */
-char *zidl_java_strdup(const char *s) {
-    size_t n = strlen(s) + 1;
-    char *p = zidl_java_alloc(n);
-    if (p) memcpy(p, s, n);
-    return p;
+/* Strings cross this bridge as standard UTF-8, what the C API takes and
+ * returns. JNI's own UTF functions use modified UTF-8, which differs for
+ * characters above U+FFFF. */
+static void zidl_java_throw_oom(JNIEnv *env) {
+    jclass cls = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+    if (cls != NULL) (*env)->ThrowNew(env, cls, "string conversion");
+}
+
+/* `s` as a NUL-terminated string from `alloc`; NULL if `s` is NULL, or with
+ * an exception pending. An unpaired surrogate becomes '?', as in
+ * String.getBytes. U+0000, which would end the C string, becomes C0 80,
+ * which zidl_java_from_utf8 reads back. */
+char *zidl_java_to_utf8(JNIEnv *env, jstring s, void *(*alloc)(size_t)) {
+    if (s == NULL) return NULL;
+    jsize len = (*env)->GetStringLength(env, s);
+    const jchar *u = (*env)->GetStringChars(env, s, NULL);
+    if (u == NULL) return NULL;
+    char *out = NULL;
+    size_t n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            out = (char *)alloc(n + 1);
+            if (out == NULL) break;
+            n = 0;
+        }
+        for (jsize i = 0; i < len; i++) {
+            uint32_t c = u[i];
+            if (c >= 0xD800 && c <= 0xDFFF) {
+                if (c <= 0xDBFF && i + 1 < len && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF)
+                    c = 0x10000 + ((c - 0xD800) << 10) + (uint32_t)(u[++i] - 0xDC00);
+                else
+                    c = '?';
+            }
+            size_t k = c != 0 && c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+            if (out != NULL) {
+                static const unsigned char lead[5] = { 0, 0, 0xC0, 0xE0, 0xF0 };
+                for (size_t j = k - 1; j > 0; j--) {
+                    out[n + j] = (char)(0x80 | (c & 0x3F));
+                    c >>= 6;
+                }
+                out[n] = (char)(lead[k] | c);
+            }
+            n += k;
+        }
+    }
+    (*env)->ReleaseStringChars(env, s, u);
+    if (out == NULL) zidl_java_throw_oom(env);
+    else out[n] = '\0';
+    return out;
+}
+
+/* A Java string from NUL-terminated UTF-8; NULL if `s` is NULL, or with an
+ * exception pending. Invalid bytes become U+FFFD. */
+jstring zidl_java_from_utf8(JNIEnv *env, const char *s) {
+    if (s == NULL) return NULL;
+    size_t len = strlen(s);
+    jchar small[128];
+    jchar *u = small;
+    if (len > sizeof(small) / sizeof(small[0])) {
+        u = len <= INT32_MAX ? (jchar *)malloc(len * sizeof(*u)) : NULL;
+        if (u == NULL) {
+            zidl_java_throw_oom(env);
+            return NULL;
+        }
+    }
+    /* Never more units than bytes. The terminator is no continuation byte,
+     * so a truncated sequence stops there. */
+    const unsigned char *p = (const unsigned char *)s;
+    jsize n = 0;
+    u[0] = 0; /* or gcc warns that an empty string leaves `u` unset */
+    while (*p != 0) {
+        uint32_t c = *p++;
+        if (c < 0x80) {
+            u[n++] = (jchar)c;
+            continue;
+        }
+        if (c == 0xC0 && *p == 0x80) {
+            p++;
+            u[n++] = 0;
+            continue;
+        }
+        int more = c >= 0xC2 && c <= 0xDF ? 1 : (c & 0xF0) == 0xE0 ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
+        /* The second byte's range excludes overlong forms, surrogates and
+         * values above U+10FFFF. */
+        unsigned lo = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80;
+        unsigned hi = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+        bool ok = more > 0;
+        c &= 0x3Fu >> more;
+        for (; ok && more > 0; more--) {
+            if (*p < lo || *p > hi) {
+                ok = false;
+            } else {
+                c = (c << 6) | (*p++ & 0x3Fu);
+                lo = 0x80;
+                hi = 0xBF;
+            }
+        }
+        if (!ok) {
+            u[n++] = 0xFFFD;
+        } else if (c < 0x10000) {
+            u[n++] = (jchar)c;
+        } else {
+            u[n++] = (jchar)(0xD7C0 + (c >> 10));
+            u[n++] = (jchar)(0xDC00 + (c & 0x3FF));
+        }
+    }
+    jstring r = (*env)->NewString(env, u, n);
+    if (u != small) free(u);
+    return r;
 }
 
 /* Registry of listener contexts, one per Java listener object:
@@ -460,14 +563,12 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_f64_val", "()D"); out->f64_val = (*env)->CallDoubleMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_str", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       const char *_cs = (*env)->GetStringUTFChars(env, _s, NULL);
-       out->str = zidl_java_strdup(_cs);
-       (*env)->ReleaseStringUTFChars(env, _s, _cs); }
+       out->str = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_bstr", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       const char *_cs = (*env)->GetStringUTFChars(env, _s, NULL);
-       out->bstr = zidl_java_strdup(_cs);
-       (*env)->ReleaseStringUTFChars(env, _s, _cs); }
+       out->bstr = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nums", "()Ljava/util/List;");
        jobject _l = (*env)->CallObjectMethod(env, obj, mid);
        jclass _lc = (*env)->GetObjectClass(env, _l);
@@ -492,7 +593,8 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
        out->clr = (*env)->CallIntMethod(env, _e, _gv); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nested", "()LTypes$Point;");
        jobject _m = (*env)->CallObjectMethod(env, obj, mid);
-       Point_from_java(env, _m, &out->nested); }
+       Point_from_java(env, _m, &out->nested);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
@@ -508,10 +610,12 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_u64_val", "(J)V"); (*env)->CallLongMethod(env, obj, mid, in->u64_val); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f32_val", "(F)V"); (*env)->CallFloatMethod(env, obj, mid, in->f32_val); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f64_val", "(D)V"); (*env)->CallDoubleMethod(env, obj, mid, in->f64_val); }
-    { jstring _s = (*env)->NewStringUTF(env, in->str ? in->str : "");
+    { jstring _s = zidl_java_from_utf8(env, in->str ? in->str : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_str", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
-    { jstring _s = (*env)->NewStringUTF(env, in->bstr ? in->bstr : "");
+    { jstring _s = zidl_java_from_utf8(env, in->bstr ? in->bstr : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_bstr", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
     { jclass _lc = (*env)->FindClass(env, "java/util/ArrayList");
@@ -539,6 +643,7 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
        jmethodID _ctor = (*env)->GetMethodID(env, _mc, "<init>", "()V");
        jobject _m = (*env)->NewObject(env, _mc, _ctor);
        Point_fill_java(env, &in->nested, _m);
+       if ((*env)->ExceptionCheck(env)) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_nested", "(LTypes$Point;)V");
        (*env)->CallVoidMethod(env, obj, mid, _m); }
 }
@@ -548,15 +653,15 @@ void Frame_from_java(JNIEnv *env, jobject obj, Frame *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_seq_num", "()I"); out->seq_num = (*env)->CallIntMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_topic", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       const char *_cs = (*env)->GetStringUTFChars(env, _s, NULL);
-       out->topic = zidl_java_strdup(_cs);
-       (*env)->ReleaseStringUTFChars(env, _s, _cs); }
+       out->topic = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Frame_fill_java(JNIEnv *env, const Frame *in, jobject obj) {
     jclass cls = (*env)->GetObjectClass(env, obj);
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_seq_num", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->seq_num); }
-    { jstring _s = (*env)->NewStringUTF(env, in->topic ? in->topic : "");
+    { jstring _s = zidl_java_from_utf8(env, in->topic ? in->topic : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_topic", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
 }
@@ -566,15 +671,15 @@ void Beacon_from_java(JNIEnv *env, jobject obj, Beacon *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_id", "()I"); out->id = (*env)->CallIntMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_payload", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       const char *_cs = (*env)->GetStringUTFChars(env, _s, NULL);
-       out->payload = zidl_java_strdup(_cs);
-       (*env)->ReleaseStringUTFChars(env, _s, _cs); }
+       out->payload = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Beacon_fill_java(JNIEnv *env, const Beacon *in, jobject obj) {
     jclass cls = (*env)->GetObjectClass(env, obj);
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_id", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->id); }
-    { jstring _s = (*env)->NewStringUTF(env, in->payload ? in->payload : "");
+    { jstring _s = zidl_java_from_utf8(env, in->payload ? in->payload : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_payload", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
 }
@@ -635,10 +740,14 @@ JNIEXPORT jstring JNICALL Java_GreeterImpl_n_1greet(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
     (void)self;
-    const char *_cs_name = name != NULL ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
+    char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return 0;
+    }
     const char *_rets = (const char *)Greeter_greet((void *)(intptr_t)ptr, _cs_name);
-    if (name != NULL) (*env)->ReleaseStringUTFChars(env, name, _cs_name);
-    return _rets != NULL ? (*env)->NewStringUTF(env, _rets) : NULL;
+    free(_cs_name);
+    return zidl_java_from_utf8(env, _rets);
 }
 
 JNIEXPORT void JNICALL Java_GreeterImpl_n_1reset(
@@ -702,10 +811,14 @@ JNIEXPORT jstring JNICALL Java_AdvancedGreeterImpl_n_1greet(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
     (void)self;
-    const char *_cs_name = name != NULL ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
+    char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return 0;
+    }
     const char *_rets = (const char *)AdvancedGreeter_greet((void *)(intptr_t)ptr, _cs_name);
-    if (name != NULL) (*env)->ReleaseStringUTFChars(env, name, _cs_name);
-    return _rets != NULL ? (*env)->NewStringUTF(env, _rets) : NULL;
+    free(_cs_name);
+    return zidl_java_from_utf8(env, _rets);
 }
 
 JNIEXPORT void JNICALL Java_AdvancedGreeterImpl_n_1reset(
@@ -719,9 +832,13 @@ JNIEXPORT void JNICALL Java_AdvancedGreeterImpl_n_1greetAdvanced(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
     (void)self;
-    const char *_cs_name = name != NULL ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
+    char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return;
+    }
     AdvancedGreeter_greetAdvanced((void *)(intptr_t)ptr, _cs_name);
-    if (name != NULL) (*env)->ReleaseStringUTFChars(env, name, _cs_name);
+    free(_cs_name);
 }
 
 JNIEXPORT jint JNICALL Java_AdvancedGreeterImpl_n_1get_1count(

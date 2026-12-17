@@ -2961,6 +2961,43 @@ pub fn build(b: *std.Build) void {
                 run_entity_java.step.dependOn(&entity_jni_lib.step);
                 integ_step.dependOn(&run_entity_java.step);
 
+                // Every string position, as standard UTF-8 on the native side.
+                const gen_text_c = gens.run();
+                gen_text_c.addArgs(&.{ "-b", "c", "--generate-interfaces", "-o" });
+                const text_c_dir = gen_text_c.addOutputDirectoryArg("integ-java-text-c");
+                gen_text_c.addFileArg(b.path("test/integration/java/text.idl"));
+                const gen_text_java = gens.run();
+                gen_text_java.addArgs(&.{ "-b", "java", "--generate-interfaces", "--java-jni-library", "text_jni", "-o" });
+                const text_java_dir = gen_text_java.addOutputDirectoryArg("integ-java-text-java");
+                gen_text_java.addFileArg(b.path("test/integration/java/text.idl"));
+
+                const text_jni_mod = b.createModule(.{
+                    .root_source_file = null,
+                    .target = target,
+                    .optimize = .Debug,
+                    .link_libc = true,
+                });
+                const text_flags = &.{ "-std=c99", "-Wall", "-Werror" };
+                text_jni_mod.addCSourceFile(.{ .file = text_java_dir.path(b, "text_jni.c"), .flags = text_flags });
+                text_jni_mod.addCSourceFile(.{ .file = text_c_dir.path(b, "text_cdr.c"), .flags = text_flags });
+                text_jni_mod.addCSourceFile(.{ .file = b.path("test/integration/java/text_native.c"), .flags = text_flags });
+                linkCdr(text_jni_mod, cdr_library);
+                text_jni_mod.addIncludePath(text_c_dir);
+                text_jni_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+                text_jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.base });
+                text_jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.platform });
+                const text_jni_lib = b.addLibrary(.{ .name = "text_jni", .linkage = .dynamic, .root_module = text_jni_mod });
+
+                const compile_text_java = javaCommand(b, &.{ javac, "-d", "build-tmp/integ-java-text" }, java_cdr);
+                compile_text_java.addArgs(&.{"test/integration/java/TextTest.java"});
+                for (&[_][]const u8{ "Text.java", "EchoImpl.java" }) |f| compile_text_java.addFileArg(text_java_dir.path(b, f));
+                const run_text_java = javaCommand(b, &.{ java, "-cp", "build-tmp/integ-java-text" }, java_cdr);
+                run_text_java.addPrefixedDirectoryArg("-Djava.library.path=", text_jni_lib.getEmittedBinDirectory());
+                run_text_java.addArg("TextTest");
+                run_text_java.step.dependOn(&compile_text_java.step);
+                run_text_java.step.dependOn(&text_jni_lib.step);
+                integ_step.dependOn(&run_text_java.step);
+
                 // Java half of the cross-file widening test (see above).
                 const gen_xfw_java_base = gens.run();
                 gen_xfw_java_base.addArgs(&.{ "-b", "java", "--generate-interfaces", "--java-package", "xfw.core", "--java-jni-library", "xfw_jni", "-o" });
