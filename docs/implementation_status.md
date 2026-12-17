@@ -97,8 +97,8 @@ interface implementations.
   `System.loadLibrary(jni_library)` plus a real native `<stem>_jni.c` bridge —
   entity params/returns are boxed/unboxed via `GetLongField`/`NewObject`
   against each `*Impl`'s `long ptr_` field (with multi-hop `_as_<Base>`
-  widening for entity interface views), `string`/`wstring` params and returns
-  go through `GetStringUTFChars`/`NewStringUTF` (not a raw `jstring` cast),
+  widening for entity interface views), `string` params and returns
+  are converted to and from standard UTF-8 (not JNI's modified UTF-8),
   QoS/status structs are marshaled field-by-field to/from the matching C
   struct (`StructMarshalGenerator`, reusing the CDR emitter's field-shape
   dispatch), and listener callbacks get a generated native trampoline per
