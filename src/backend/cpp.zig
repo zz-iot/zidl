@@ -2978,8 +2978,14 @@ const CdrGenerator = struct {
                     try self.writeI("_matched = true;\n");
                 },
                 .uint_like => {
+                    const resolved_u = cdr_skip.resolveAlias(m.type_ref);
+                    const is_char = resolved_u == .base and resolved_u.base == .char;
                     try self.writeI("_out->kind = 2;\n");
-                    try self.printI("_out->u = static_cast<uint64_t>(_v.{s});\n", .{access});
+                    if (is_char) {
+                        try self.printI("_out->u = static_cast<uint64_t>(static_cast<unsigned char>(_v.{s}));\n", .{access});
+                    } else {
+                        try self.printI("_out->u = static_cast<uint64_t>(_v.{s});\n", .{access});
+                    }
                     try self.writeI("_matched = true;\n");
                 },
                 .float32, .float64 => {
@@ -9293,7 +9299,8 @@ test "cpp_backend: zzdds wrappers suppressed when no_typesupport" {
 test "cpp_backend: get_field_from_cdr generated for int/float/string members, skips nested" {
     var out = try testGenCdrOpts(
         "@appendable struct Inner { long z; };" ++
-            "@appendable struct Topic { @key long x; unsigned long long u64; float y32; double y64; long double y128; string<16> color; wstring label; Inner nested; sequence<long> seq; };",
+            "typedef char MyChar;" ++
+            "@appendable struct Topic { @key long x; unsigned long long u64; MyChar ch; float y32; double y64; long double y128; string<16> color; wstring label; Inner nested; sequence<long> seq; };",
         "topic",
         .{ .generate_zzdds_wrappers = true },
     );
@@ -9306,9 +9313,10 @@ test "cpp_backend: get_field_from_cdr generated for int/float/string members, sk
     try testing.expect(has(s, "if (_field_len == sizeof(\"x\") - 1 && memcmp(_field, \"x\", _field_len) == 0) {"));
     try testing.expect(has(s, "_out->kind = 1;"));
     try testing.expect(has(s, "_out->i = static_cast<int64_t>(_v.x);"));
-    // unsigned int member (kind = 2)
+    // unsigned int member (kind = 2) and char (zero-extended via unsigned char)
     try testing.expect(has(s, "_out->kind = 2;"));
     try testing.expect(has(s, "_out->u = static_cast<uint64_t>(_v.u64);"));
+    try testing.expect(has(s, "_out->u = static_cast<uint64_t>(static_cast<unsigned char>(_v.ch));"));
     // float32 (kind = 3), float64 (kind = 4), float128 (kind = 5)
     try testing.expect(has(
         s,

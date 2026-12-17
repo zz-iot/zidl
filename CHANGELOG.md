@@ -45,13 +45,20 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   now serialize `char` and `wchar` discriminators as 1 and 2 bytes (instead of 4), and
   read/write `@bit_bound(8)` and `@bit_bound(16)` enum discriminators at 1 and 2 bytes
   (instead of 4), matching C, C++, Python, Rust, and Zig.
-- **Expanded content-filter field extraction across all six backends.** Reordered
-  `zzdds_filter_value.kind` (`0 = string`, `1 = i64`, `2 = u64`, `3 = f32`, `4 = f64`,
-  `5 = f128`), added lossless `long double` (`f128`), unsigned 64-bit (`u64`), `float32`,
-  and `wstring` (transcoded to UTF-8) support in generated `get_field_from_cdr` /
-  `getFieldFromCdr` across Zig, C, C++, Java, Python, and Rust, plus `zidl_cdr_utf16_to_utf8`
-  and `zidl_cdr_wchar_to_utf8` helpers in `zidl_cdr.h` and `FilterFieldValue::Float32` /
+- **Expanded content-filter field extraction across all six backends.** Added lossless
+  `long double` (`f128`), unsigned 64-bit (`u64`), bitmask, and `wstring` (transcoded to
+  UTF-8) support in generated `get_field_from_cdr` / `getFieldFromCdr` across Zig, C,
+  C++, Java, Python, and Rust, plus `float32` discrimination in Zig, C, C++, Java, and
+  Rust (Python still returns `float` for both `float` and `double`). Added
+  `zidl_cdr_utf16_to_utf8` / `zidl_cdr_wchar_to_utf8` in `zidl_cdr.h`,
+  `zidl_cdr.utf16ToUtf8` in the Zig runtime, and `FilterFieldValue::Float32` /
   `FilterFieldValue::Float128` in `zidl-cdr-rust`.
+  - **Breaking** for providers: `zzdds_filter_value.kind` was renumbered (`0 = string`,
+    `1 = i64`, `2 = u64`, `3 = f32`, `4 = f64`, `5 = f128`) and adds `uint64_t u` and
+    `uint8_t f128_bytes[16]` fields; Zig's middleware `FilterValue` must provide `.uint`,
+    `.float32`, and `.float128`; Java `getFieldFromCdr` now returns `Float` for `float`,
+    `BigInteger` for `uint64`/64-bit bitmasks, and `Float128` for `long double`; Rust's
+    `FilterFieldValue` adds `Float32(f32)` and `Float128(Float128)`.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against

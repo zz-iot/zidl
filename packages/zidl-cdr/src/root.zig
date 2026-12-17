@@ -37,6 +37,50 @@ pub const ReaderConfig = reader.ReaderConfig;
 pub const ReaderFor = reader.ReaderFor;
 pub const readSample = reader.readSample;
 
+/// Transcode native-endian UTF-16 code units into UTF-8 bytes inside `dst`.
+/// Returns the written slice on success, or `null` if `dst` is too small or
+/// `src` contains an unpaired surrogate.
+pub fn utf16ToUtf8(src: []const u16, dst: []u8) ?[]const u8 {
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < src.len) {
+        var cp: u21 = src[i];
+        i += 1;
+        if (cp >= 0xD800 and cp <= 0xDBFF) {
+            if (i >= src.len) return null;
+            const low: u21 = src[i];
+            i += 1;
+            if (low < 0xDC00 or low > 0xDFFF) return null;
+            cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+        } else if (cp >= 0xDC00 and cp <= 0xDFFF) {
+            return null;
+        }
+        const len = std.unicode.utf8CodepointSequenceLength(cp) catch return null;
+        if (pos + len > dst.len) return null;
+        _ = std.unicode.utf8Encode(cp, dst[pos..][0..len]) catch return null;
+        pos += len;
+    }
+    return dst[0..pos];
+}
+
+test "utf16ToUtf8 transcodes BMP and surrogate pairs and rejects overflow/unpaired surrogates" {
+    const testing = std.testing;
+    var buf: [32]u8 = undefined;
+    // "AéΩ😀" = U+0041, U+00E9, U+03A9, U+1F600 (D83D DE00)
+    const src = [_]u16{ 'A', 0x00E9, 0x03A9, 0xD83D, 0xDE00 };
+    const got = utf16ToUtf8(&src, &buf).?;
+    try testing.expectEqualStrings("A\xC3\xA9\xCE\xA9\xF0\x9F\x98\x80", got);
+    // Exact-size buffer succeeds; 1 byte shorter returns null without panic.
+    var exact: [9]u8 = undefined;
+    try testing.expectEqualStrings("A\xC3\xA9\xCE\xA9\xF0\x9F\x98\x80", utf16ToUtf8(&src, &exact).?);
+    var small: [8]u8 = undefined;
+    try testing.expect(utf16ToUtf8(&src, &small) == null);
+    // Unpaired surrogates return null.
+    try testing.expect(utf16ToUtf8(&[_]u16{0xD83D}, &buf) == null);
+    try testing.expect(utf16ToUtf8(&[_]u16{ 0xD83D, 'a' }, &buf) == null);
+    try testing.expect(utf16ToUtf8(&[_]u16{0xDE00}, &buf) == null);
+}
+
 test {
     _ = @import("cdr_optional_test.zig");
     _ = @import("cdr_fixed_test.zig");

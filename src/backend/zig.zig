@@ -6165,9 +6165,7 @@ const Generator = struct {
                         try self.print("            const _ws = _v.{s};\n", .{access});
                     }
                     try self.ind();
-                    try self.write("            const _n = std.unicode.utf16LeToUtf8(scratch, _ws) catch return null;\n");
-                    try self.ind();
-                    try self.write("            return .{ .string = scratch[0.._n] };\n");
+                    try self.write("            return .{ .string = zidl_cdr.utf16ToUtf8(_ws, scratch) orelse return null };\n");
                     try self.ind();
                     try self.write("        }\n");
                 },
@@ -12855,7 +12853,7 @@ test "zig_backend: getFieldFromCdr converts bool/enum/uint/float/f128/wstring me
     try testing.expect(has(s, "if (std.mem.eql(u8, field, \"f32\")) return .{ .float32 = _v.f32 };"));
     try testing.expect(has(s, "if (std.mem.eql(u8, field, \"ratio\")) return .{ .float = _v.ratio };"));
     try testing.expect(has(s, "if (std.mem.eql(u8, field, \"wide\")) return .{ .float128 = _v.wide };"));
-    try testing.expect(has(s, "const _n = std.unicode.utf16LeToUtf8(scratch, _ws) catch return null;"));
+    try testing.expect(has(s, "return .{ .string = zidl_cdr.utf16ToUtf8(_ws, scratch) orelse return null };"));
     try testing.expect(has(s, "const _ws = _v.bounded_label.slice();"));
 }
 

@@ -56,3 +56,8 @@ struct Labeled {
     @key string name;
     long reading;
 };
+
+@appendable
+struct WideText {
+    wstring text;
+};
