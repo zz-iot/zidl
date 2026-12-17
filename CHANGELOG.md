@@ -9,6 +9,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Subprocess plugin architecture (`protocol_version: 1`).**
+  - Added `--plugin <name>`, `--plugin-path <name>=<exe>`, `--plugin-opt <name>:<k>[=<v>]`,
+    `--plugin-only`, and `--dump-plugin-request` CLI flags so external `zidl-gen-<name>`
+    executables can emit companion files from `zidl`'s resolved IR over JSON stdin/stdout
+    (see [`docs/plugins.md`](docs/plugins.md)).
+  - Plugins are discovered via explicit `--plugin-path`, the `zidl` executable's sibling
+    directory, or `PATH`, and `zidl` validates all returned paths against traversal and
+    core-file collisions before writing under `-o <dir>`.
 - **Java JNI strings are standard UTF-8.** Generated `_jni.c` bridges passed strings to and
   from the C API as JNI's modified UTF-8, so characters above U+FFFF (emoji, for example)
   reached native code in a form that matched no other binding, nor Java's own CDR codecs.

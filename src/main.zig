@@ -123,6 +123,11 @@ const Opts = struct {
     c_no_free: bool = false,
     preprocess_timestamp_seconds: ?u64 = null,
     audit_lifecycle: bool = false,
+    plugins: std.ArrayListUnmanaged([]const u8) = .empty,
+    plugin_paths: std.ArrayListUnmanaged([]const u8) = .empty,
+    plugin_opts: std.ArrayListUnmanaged([]const u8) = .empty,
+    plugin_only: bool = false,
+    dump_plugin_request: bool = false,
     inputs: std.ArrayListUnmanaged([]const u8) = .empty,
 };
 
@@ -381,6 +386,16 @@ pub fn main(init: std.process.Init) !void {
             opts.split_files = false;
         } else if (std.mem.eql(u8, arg, "--generate-zzdds-wrappers")) {
             opts.generate_zzdds_wrappers = true;
+        } else if (std.mem.eql(u8, arg, "--plugin")) {
+            try opts.plugins.append(arena, try optionValue(args, &i, stderr));
+        } else if (std.mem.eql(u8, arg, "--plugin-path")) {
+            try opts.plugin_paths.append(arena, try optionValue(args, &i, stderr));
+        } else if (std.mem.eql(u8, arg, "--plugin-opt")) {
+            try opts.plugin_opts.append(arena, try optionValue(args, &i, stderr));
+        } else if (std.mem.eql(u8, arg, "--plugin-only")) {
+            opts.plugin_only = true;
+        } else if (std.mem.eql(u8, arg, "--dump-plugin-request")) {
+            opts.dump_plugin_request = true;
         } else if (std.mem.eql(u8, arg, "--generate-views")) {
             opts.generate_views = true;
         } else if (std.mem.eql(u8, arg, "--zig-pl-cdr")) {
@@ -486,6 +501,7 @@ pub fn main(init: std.process.Init) !void {
     for (opts.inputs.items) |input_path| {
         processFile(
             arena,
+            io,
             input_path,
             &opts,
             &be,
@@ -628,6 +644,7 @@ const ImportLoader = struct {
 
 fn processFile(
     alloc: std.mem.Allocator,
+    io: Io,
     path: []const u8,
     opts: *const Opts,
     be: *zidl.backend.Backend,
@@ -842,7 +859,146 @@ fn processFile(
         .cpp_impl_includes = opts.cpp_impl_includes.items,
         .c_no_free = opts.c_no_free,
     };
-    try be.generate(&ir_spec, gen_opts);
+    const core_files: []const []const u8 = if (opts.plugin_only)
+        &.{}
+    else
+        try zidl.plugin.protocol.inferCoreFiles(alloc, opts.backend, stem, gen_opts);
+
+    if (opts.dump_plugin_request) {
+        const plugin_name = if (opts.plugins.items.len > 0) opts.plugins.items[0] else "";
+        const popts = try collectPluginOptions(alloc, opts.plugin_opts.items, plugin_name);
+        const req_json = try zidl.plugin.protocol.serializeRequest(alloc, .{
+            .zidl_version = version_string,
+            .language = opts.backend,
+            .input_stem = stem,
+            .input_path = path,
+            .options = gen_opts,
+            .plugin_options = popts,
+            .core_files = core_files,
+            .spec = &ir_spec,
+        });
+        try stdout.writeAll(req_json);
+        try stdout.flush();
+        return;
+    }
+
+    if (!opts.plugin_only) {
+        try be.generate(&ir_spec, gen_opts);
+    }
+
+    if (opts.plugins.items.len > 0) {
+        var already_written: std.StringHashMapUnmanaged(void) = .empty;
+        for (core_files) |cf| {
+            try already_written.put(alloc, cf, {});
+        }
+        for (opts.plugins.items) |plugin_name| {
+            const explicit_path = try findPluginPath(opts.plugin_paths.items, plugin_name);
+            const exe_path = try zidl.plugin.runner.resolveExecutable(alloc, io, .{
+                .name = plugin_name,
+                .explicit_path = explicit_path,
+            });
+            const popts = try collectPluginOptions(alloc, opts.plugin_opts.items, plugin_name);
+            const req_json = try zidl.plugin.protocol.serializeRequest(alloc, .{
+                .zidl_version = version_string,
+                .language = opts.backend,
+                .input_stem = stem,
+                .input_path = path,
+                .options = gen_opts,
+                .plugin_options = popts,
+                .core_files = core_files,
+                .spec = &ir_spec,
+            });
+
+            var res = try zidl.plugin.runner.invoke(alloc, io, exe_path, req_json);
+            defer res.deinit(alloc);
+            if (res.stderr.len > 0) {
+                try stderr.writeAll(res.stderr);
+                try stderr.flush();
+            }
+            const exit_ok = switch (res.term) {
+                .exited => |code| code == 0,
+                else => false,
+            };
+            if (!exit_ok) {
+                try stderr.print("error: plugin '{s}' ({s}) failed\n", .{ plugin_name, exe_path });
+                try stderr.flush();
+                return error.PluginFailed;
+            }
+
+            var parsed = try zidl.plugin.protocol.parseResponse(alloc, res.stdout);
+            defer parsed.deinit();
+            for (parsed.diagnostics) |d| {
+                try stderr.print("{s}: plugin '{s}': {s}\n", .{ d.severity, plugin_name, d.message });
+            }
+            if (parsed.diagnostics.len > 0) try stderr.flush();
+            if (parsed.error_message) |msg| {
+                try stderr.print("error: plugin '{s}': {s}\n", .{ plugin_name, msg });
+                try stderr.flush();
+                return error.PluginFailed;
+            }
+
+            try zidl.plugin.runner.writeGeneratedFiles(alloc, io, opts.output_dir, parsed.files, &already_written);
+        }
+    }
+}
+
+fn findPluginPath(entries: []const []const u8, plugin_name: []const u8) !?[]const u8 {
+    for (entries) |entry| {
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return error.InvalidPluginPath;
+        const name = entry[0..eq];
+        const path = entry[eq + 1 ..];
+        if (name.len == 0 or path.len == 0) return error.InvalidPluginPath;
+        if (std.mem.eql(u8, name, plugin_name)) return path;
+    }
+    return null;
+}
+
+fn collectPluginOptions(
+    alloc: std.mem.Allocator,
+    entries: []const []const u8,
+    plugin_name: []const u8,
+) ![]const zidl.plugin.protocol.PluginOption {
+    var out: std.ArrayListUnmanaged(zidl.plugin.protocol.PluginOption) = .empty;
+    for (entries) |entry| {
+        const colon = std.mem.indexOfScalar(u8, entry, ':') orelse return error.InvalidPluginOption;
+        const target = entry[0..colon];
+        const rest = entry[colon + 1 ..];
+        if (target.len == 0 or rest.len == 0) return error.InvalidPluginOption;
+        if (plugin_name.len > 0 and !std.mem.eql(u8, target, plugin_name)) continue;
+        if (std.mem.indexOfScalar(u8, rest, '=')) |eq| {
+            if (eq == 0) return error.InvalidPluginOption;
+            try out.append(alloc, .{ .key = rest[0..eq], .value = rest[eq + 1 ..] });
+        } else {
+            try out.append(alloc, .{ .key = rest, .value = "true" });
+        }
+    }
+    return out.items;
+}
+
+test "findPluginPath and collectPluginOptions parse plugin flags" {
+    try std.testing.expectEqualStrings(
+        "/tmp/p",
+        (try findPluginPath(&.{"zzdds=/tmp/p"}, "zzdds")).?,
+    );
+    try std.testing.expect((try findPluginPath(&.{"other=/tmp/p"}, "zzdds")) == null);
+    try std.testing.expectError(error.InvalidPluginPath, findPluginPath(&.{"bad"}, "zzdds"));
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const popts = try collectPluginOptions(arena.allocator(), &.{
+        "zzdds:views=true",
+        "zzdds:flag_only",
+        "other:ignored=1",
+    }, "zzdds");
+    try std.testing.expectEqual(@as(usize, 2), popts.len);
+    try std.testing.expectEqualStrings("views", popts[0].key);
+    try std.testing.expectEqualStrings("true", popts[0].value);
+    try std.testing.expectEqualStrings("flag_only", popts[1].key);
+    try std.testing.expectEqualStrings("true", popts[1].value);
+    try std.testing.expectError(
+        error.InvalidPluginOption,
+        collectPluginOptions(arena.allocator(), &.{"missing_colon"}, "zzdds"),
+    );
 }
 
 /// Whether the backend emits TypeObject constants: never under the XRCE
@@ -979,6 +1135,11 @@ fn printUsage(w: *Io.Writer) !void {
         \\  --default-extensibility <ext>  Default extensibility when no @extensibility present
         \\                                 (default: final, per IDL4 §8.3.1) (all backends)
         \\  --generate-zzdds-wrappers      Emit typed zzdds topic wrappers (Zig, C, C++)
+        \\  --plugin <name>                Run subprocess plugin zidl-gen-<name> (repeatable)
+        \\  --plugin-path <name>=<exe>     Explicit executable path for plugin <name> (repeatable)
+        \\  --plugin-opt <name>:<k>[=<v>]  Pass key/value option to plugin <name> (repeatable)
+        \\  --plugin-only                  Skip core backend output; run plugins only
+        \\  --dump-plugin-request          Print plugin request JSON to stdout and exit
         \\  --generate-views               Emit zero-copy view and builder types for structs (C, C++, Zig)
         \\  --generate-interfaces          Emit binding layer for IDL interface declarations (all backends)
         \\  --experimental-typesupport-library Emit experimental Zig wire library descriptors
