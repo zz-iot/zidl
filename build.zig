@@ -2009,6 +2009,16 @@ pub fn build(b: *std.Build) void {
         run_plugin_tests.addFileArg(demo_plugin.getEmittedBin());
         run_plugin_tests.addFileArg(b.path("test/integration/plugins/sample.idl"));
         plugin_step.dependOn(&run_plugin_tests.step);
+
+        // Also exercise the plugin CLI path directly through `gens.run()` so
+        // `-Dkcov-generators` records coverage for `main.zig` and `runner.zig`.
+        const gen_plugin_cov = gens.run();
+        gen_plugin_cov.addArgs(&.{ "-b", "zig", "-o" });
+        _ = gen_plugin_cov.addOutputDirectoryArg("plugin-cov-out");
+        gen_plugin_cov.addArgs(&.{ "--plugin", "demo", "--plugin-opt", "demo:tag=cov", "--plugin-path" });
+        gen_plugin_cov.addPrefixedFileArg("demo=", demo_plugin.getEmittedBin());
+        gen_plugin_cov.addFileArg(b.path("test/integration/plugins/sample.idl"));
+        plugin_step.dependOn(&gen_plugin_cov.step);
     }
 
     // Inherited wire frames and recursive key-value projection.

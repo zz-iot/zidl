@@ -215,6 +215,24 @@ test "resolveExecutable handles explicit missing path and PATH fallback" {
     defer alloc.free(fallback);
     const expected = if (builtin.os.tag == .windows) "zidl-gen-nonexistent_xyz.exe" else "zidl-gen-nonexistent_xyz";
     try std.testing.expectEqualStrings(expected, fallback);
+
+    // Explicit path that exists returns a copy of that path.
+    const self_exe = try std.process.executablePathAlloc(io, alloc);
+    defer alloc.free(self_exe);
+    const resolved_explicit = try resolveExecutable(alloc, io, .{ .name = "demo", .explicit_path = self_exe });
+    defer alloc.free(resolved_explicit);
+    try std.testing.expectEqualStrings(self_exe, resolved_explicit);
+}
+
+test "invoke pipes stdin to stdout on POSIX" {
+    if (builtin.os.tag == .windows) return;
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var res = try invoke(alloc, io, "/bin/cat", "hello-plugin\n");
+    defer res.deinit(alloc);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
+    try std.testing.expectEqualStrings("hello-plugin\n", res.stdout);
+    try std.testing.expectEqual(@as(usize, 0), res.stderr.len);
 }
 
 test "writeGeneratedFiles writes files and rejects collisions" {
