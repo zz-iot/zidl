@@ -2200,7 +2200,7 @@ const Generator = struct {
         // get_field_from_cdr (top-level scalar/enum/string fields for CFT)
         try self.write("\n");
         try self.writeI("@classmethod\n");
-        try self.writeI("def get_field_from_cdr(cls, payload: bytes | bytearray | memoryview, field_name: str) -> int | float | str | None:\n");
+        try self.writeI("def get_field_from_cdr(cls, payload: bytes | bytearray | memoryview, field_name: str) -> int | float | str | zidl_cdr.Float128 | None:\n");
         self.depth += 1;
         var has_filterable = false;
         for (all_fields) |f| {
@@ -2231,6 +2231,7 @@ const Generator = struct {
                 switch (resolved) {
                     .base => |b| switch (b) {
                         .float, .double => try self.printI("return float(_v.{s})\n", .{fname}),
+                        .long_double => try self.printI("return _v.{s}\n", .{fname}),
                         .char, .wchar => try self.printI("return str(_v.{s})\n", .{fname}),
                         else => try self.printI("return int(_v.{s})\n", .{fname}),
                     },
@@ -2253,7 +2254,7 @@ const Generator = struct {
         if (m.dimensions.len > 0) return false;
         return switch (cdr_skip.resolveAlias(m.type_ref)) {
             .base => |b| switch (b) {
-                .any, .object, .value_base, .long_double => false,
+                .any, .object, .value_base => false,
                 else => true,
             },
             .string, .wstring => true,
@@ -4159,6 +4160,21 @@ test "python: nested @key structs use recursive serialize_key_value / deserializ
     try testing.expect(std.mem.indexOf(u8, out, "def deserialize_key_value(cls, _r: zidl_cdr.CdrReader)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "self.inner.serialize_key_value(_w)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out.inner = NestedKeys.InnerKey.deserialize_key_value(_r)") != null);
+}
+
+test "python: get_field_from_cdr supports long double and wstring" {
+    const idl =
+        \\module FilterPy {
+        \\    struct Sample {
+        \\        long double wide;
+        \\        wstring label;
+        \\    };
+        \\};
+    ;
+    const out = try genPy(testing.allocator, idl, .{ .input_stem = "filter_py" });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"wide\":\n                    return _v.wide") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"label\":\n                    return _v.label") != null);
 }
 
 test {

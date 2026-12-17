@@ -48,7 +48,9 @@ pub enum FilterFieldValue {
     Bool(bool),
     Int(i64),
     Uint(u64),
+    Float32(f32),
     Float(f64),
+    Float128(crate::Float128),
     String(alloc::string::String),
 }
 

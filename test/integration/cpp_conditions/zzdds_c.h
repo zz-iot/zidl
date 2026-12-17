@@ -27,7 +27,9 @@ constexpr uint32_t DDS_ANY_INSTANCE_STATE = 7;
 struct zzdds_filter_value {
     int kind;
     int64_t i;
+    uint64_t u;
     double f;
+    uint8_t f128_bytes[16];
     const uint8_t *s_ptr;
     size_t s_len;
 };

@@ -96,11 +96,9 @@ Features*.
 - **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
   `f128` and portable IEEE 754 bit representations in the other standalone
   bindings and `--generate-zzdds-wrappers` topic wrappers, with bulk codecs
-  across all six generators.
+  and content-filter field extraction across all six generators.
   Add binary128 support in Java JNI (`--generate-interfaces`) and remaining Zig
   C ABI interface positions.
-  Add content-filter evaluation for binary128 fields, which C, C++, Java,
-  Python, and Rust filter tables currently skip.
 
 ### C backend
 

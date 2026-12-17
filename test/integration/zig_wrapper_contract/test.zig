@@ -209,6 +209,26 @@ test "getFieldFromCdr: decodes only the referenced field, skips the rest" {
     try testing.expect(fixture.KeyedBlob.getFieldFromCdr(@ptrCast(&alloc), writer.bytes(), "nope", &scratch) == null);
 }
 
+test "getFieldFromCdr: wstring transcodes to UTF-8 and returns null when longer than scratch" {
+    var buf_fixed: [256]u8 = undefined;
+    var writer = zidl_cdr.RuntimeWriter.initFixed(&buf_fixed, .xcdr2, .little);
+    try writer.writeEncapHeaderDelimited();
+    const wide: [40]u16 = @splat('w');
+    try fixture.WideText.serialize(&writer, .{ .text = &wide });
+
+    var alloc: std.mem.Allocator = testing.allocator;
+    var big_scratch: [64]u8 = undefined;
+    const got = fixture.WideText.getFieldFromCdr(@ptrCast(&alloc), writer.bytes(), "text", &big_scratch);
+    try testing.expect(got != null);
+    const expected: [40]u8 = @splat('w');
+    try testing.expectEqualStrings(&expected, got.?.string);
+
+    // Scratch smaller than the decoded UTF-8 length must return null cleanly without overrunning.
+    var small_scratch: [8]u8 = @splat(0xAA);
+    const overflow = fixture.WideText.getFieldFromCdr(@ptrCast(&alloc), writer.bytes(), "text", &small_scratch);
+    try testing.expect(overflow == null);
+}
+
 test "selected readers preserve enclosing limits and skip future appendable fields" {
     var bytes = [_]u8{ 0, 9, 0, 0, 8, 0, 0, 0, 42, 0, 0, 0, 99, 0, 0, 0, 7, 0, 0, 0 };
     var reader = try zidl_cdr.CdrReader.init(&bytes);
