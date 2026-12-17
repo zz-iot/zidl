@@ -2899,8 +2899,8 @@ const Generator = struct {
                 try self.writeAlignCall(b, extra);
                 switch (b) {
                     .boolean => try self.print("_buf.put((byte)({s} ? 1 : 0));\n", .{access}),
-                    .char => try self.print("_buf.put((byte){s});\n", .{access}),
-                    .wchar => try self.print("_buf.putShort((short){s});\n", .{access}),
+                    .char => try self.print("_buf.put((byte)(char){s});\n", .{access}),
+                    .wchar => try self.print("_buf.putShort((short)(char){s});\n", .{access}),
                     .octet, .int8, .uint8 => try self.print("_buf.put({s});\n", .{access}),
                     .short, .int16, .unsigned_short, .uint16 => try self.print("_buf.putShort({s});\n", .{access}),
                     .long, .int32, .unsigned_long, .uint32 => try self.print("_buf.putInt({s});\n", .{access}),
@@ -12962,8 +12962,8 @@ test "java: union char, wchar, and bit-bound enum discriminators use exact wire 
     defer buf.deinit(alloc);
     try generateFile(alloc, &ir_spec, .{ .input_stem = "disc_width" }, &buf);
     const out = buf.items;
-    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)this._discriminator);") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(char)this._discriminator);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(int)(this._discriminator.getValue()));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = DiscWidth.E8.valueOf((int) (_buf.get() & 0xFF));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this._discriminator.getValue()));") != null);
@@ -13014,4 +13014,37 @@ test "java: getFieldFromCdr supports uint64, bitmasks, float32, float64, long do
     try testing.expect(std.mem.indexOf(u8, out, "case \"f64\": return (double) _obj.f64;") != null);
     try testing.expect(std.mem.indexOf(u8, out, "case \"f128\": return _obj.f128;") != null);
     try testing.expect(std.mem.indexOf(u8, out, "case \"label\": return _obj.label;") != null);
+}
+
+test "java: boxed char and wchar unbox before narrowing casts in serialization" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module OptBoxed {
+        \\    struct Sample {
+        \\        @key long id;
+        \\        @optional char opt_ch;
+        \\        @optional wchar opt_wch;
+        \\        sequence<char> chars;
+        \\        sequence<wchar> wchars;
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "opt_boxed" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this.opt_ch);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)this.opt_wch);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)_e);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)_e);") != null);
 }
