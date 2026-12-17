@@ -512,6 +512,7 @@ pub fn main(init: std.process.Init) !void {
             try stderr.flush();
             had_error = true;
         };
+        if (opts.dump_plugin_request) break;
     }
 
     if (had_error) {
@@ -859,7 +860,7 @@ fn processFile(
         .cpp_impl_includes = opts.cpp_impl_includes.items,
         .c_no_free = opts.c_no_free,
     };
-    const core_files: []const []const u8 = if (opts.plugin_only)
+    const hinted_core_files: []const []const u8 = if (opts.plugin_only)
         &.{}
     else
         try zidl.plugin.protocol.inferCoreFiles(alloc, opts.backend, stem, gen_opts);
@@ -874,7 +875,7 @@ fn processFile(
             .input_path = path,
             .options = gen_opts,
             .plugin_options = popts,
-            .core_files = core_files,
+            .core_files = hinted_core_files,
             .spec = &ir_spec,
         });
         try stdout.writeAll(req_json);
@@ -882,21 +883,35 @@ fn processFile(
         return;
     }
 
+    var dir_before: zidl.plugin.runner.DirSnapshot = .{};
+    defer dir_before.deinit(alloc);
+    if (!opts.plugin_only and opts.plugins.items.len > 0) {
+        dir_before = try zidl.plugin.runner.snapshotDir(alloc, io, opts.output_dir);
+    }
+
     if (!opts.plugin_only) {
         try be.generate(&ir_spec, gen_opts);
     }
 
     if (opts.plugins.items.len > 0) {
+        const core_files: []const []const u8 = if (opts.plugin_only)
+            &.{}
+        else
+            try zidl.plugin.runner.collectWrittenCoreFiles(alloc, io, opts.output_dir, &dir_before, hinted_core_files);
         var already_written: std.StringHashMapUnmanaged(void) = .empty;
         for (core_files) |cf| {
             try already_written.put(alloc, cf, {});
         }
         for (opts.plugins.items) |plugin_name| {
             const explicit_path = try findPluginPath(opts.plugin_paths.items, plugin_name);
-            const exe_path = try zidl.plugin.runner.resolveExecutable(alloc, io, .{
+            const exe_path = zidl.plugin.runner.resolveExecutable(alloc, io, .{
                 .name = plugin_name,
                 .explicit_path = explicit_path,
-            });
+            }) catch |err| {
+                try stderr.print("error: plugin '{s}': could not resolve executable ({s})\n", .{ plugin_name, @errorName(err) });
+                try stderr.flush();
+                return error.PluginFailed;
+            };
             const popts = try collectPluginOptions(alloc, opts.plugin_opts.items, plugin_name);
             const req_json = try zidl.plugin.protocol.serializeRequest(alloc, .{
                 .zidl_version = version_string,
@@ -909,7 +924,11 @@ fn processFile(
                 .spec = &ir_spec,
             });
 
-            var res = try zidl.plugin.runner.invoke(alloc, io, exe_path, req_json);
+            var res = zidl.plugin.runner.invoke(alloc, io, exe_path, req_json) catch |err| {
+                try stderr.print("error: failed to run plugin '{s}' ({s}): {s}\n", .{ plugin_name, exe_path, @errorName(err) });
+                try stderr.flush();
+                return error.PluginFailed;
+            };
             defer res.deinit(alloc);
             if (res.stderr.len > 0) {
                 try stderr.writeAll(res.stderr);
@@ -958,18 +977,27 @@ fn collectPluginOptions(
     entries: []const []const u8,
     plugin_name: []const u8,
 ) ![]const zidl.plugin.protocol.PluginOption {
+    if (plugin_name.len == 0) return &.{};
     var out: std.ArrayListUnmanaged(zidl.plugin.protocol.PluginOption) = .empty;
+    var index_by_key: std.StringHashMapUnmanaged(usize) = .empty;
     for (entries) |entry| {
         const colon = std.mem.indexOfScalar(u8, entry, ':') orelse return error.InvalidPluginOption;
         const target = entry[0..colon];
         const rest = entry[colon + 1 ..];
         if (target.len == 0 or rest.len == 0) return error.InvalidPluginOption;
-        if (plugin_name.len > 0 and !std.mem.eql(u8, target, plugin_name)) continue;
+        if (!std.mem.eql(u8, target, plugin_name)) continue;
+        var key: []const u8 = rest;
+        var val: []const u8 = "true";
         if (std.mem.indexOfScalar(u8, rest, '=')) |eq| {
             if (eq == 0) return error.InvalidPluginOption;
-            try out.append(alloc, .{ .key = rest[0..eq], .value = rest[eq + 1 ..] });
+            key = rest[0..eq];
+            val = rest[eq + 1 ..];
+        }
+        if (index_by_key.get(key)) |idx| {
+            out.items[idx].value = val;
         } else {
-            try out.append(alloc, .{ .key = rest, .value = "true" });
+            try index_by_key.put(alloc, key, out.items.len);
+            try out.append(alloc, .{ .key = key, .value = val });
         }
     }
     return out.items;

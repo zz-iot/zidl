@@ -16,7 +16,7 @@ zidl -b <lang> -o <dir> --plugin <name> [options] <file.idl>
 | `--plugin-path <name>=<exe>` | Explicit executable path for `<name>` (repeatable). |
 | `--plugin-opt <name>:<k>[=<v>]` | Pass a key/value option to `<name>` (`=<v>` defaults to `"true"`, repeatable). |
 | `--plugin-only` | Skip core backend output; run plugins only. |
-| `--dump-plugin-request` | Print the JSON `PluginRequest` to stdout and exit without spawning plugins. |
+| `--dump-plugin-request` | Print the JSON `PluginRequest` for the first input file to stdout and exit without spawning plugins. |
 
 ### Executable Discovery Order
 1. Explicit `--plugin-path <name>=<exe>`
@@ -36,7 +36,7 @@ forwarded to `zidl`'s stderr.
 - `input_stem`, `input_path`: source IDL stem and path
 - `options`: core codegen options (`profile`, `default_extensibility`, `split_files`, `type_prefix`, `cpp_namespace`, `java_package`, etc.)
 - `plugin_options`: JSON object `{ "<key>": "<value>" }` from `--plugin-opt`
-- `core_files`: relative paths of files emitted by the core backend (empty when `--plugin-only` or `--split-files`)
+- `core_files`: sorted relative paths of files emitted by the core backend (empty when `--plugin-only`)
 - `spec`: resolved IDL IR containing:
   - `imports`, `import_files`, `import_stems`
   - `items`: top-level modules, declarations, and constants in source order

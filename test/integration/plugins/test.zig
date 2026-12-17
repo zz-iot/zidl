@@ -55,10 +55,60 @@ pub fn main(init: std.process.Init) !void {
 
         try Io.Dir.cwd().access(io, try std.fs.path.join(alloc, &.{ out_dir, "sample.zig" }), .{});
         const comp = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(alloc, &.{ out_dir, "sample_demo.txt" }), alloc, .limited(64 * 1024));
-        try check(std.mem.eql(u8, comp, "lang=zig\nstem=sample\ntag=hello\nsensor=true\nts=true\n"), "companion content matches");
+        try check(std.mem.eql(u8, comp, "lang=zig\nstem=sample\ntag=hello\nsensor=true\nts=true\ncore=sample.zig\n"), "companion content matches");
 
         const nested = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(alloc, &.{ out_dir, "nested/sample_extra.txt" }), alloc, .limited(64 * 1024));
         try check(std.mem.eql(u8, nested, "nested-ok\n"), "nested companion content matches");
+    }
+
+    // 1b. Core files accuracy across C, C++, and Java + atomic rejection of `sample_cdr.c` collision.
+    {
+        const cases = [_]struct { lang: []const u8, expected_core: []const u8 }{
+            .{ .lang = "c", .expected_core = "core=sample.h,sample_cdr.c\n" },
+            .{ .lang = "cpp", .expected_core = "core=sample.hpp,sample_cdr.cpp\n" },
+            .{ .lang = "java", .expected_core = "core=Sample.java\n" },
+        };
+        for (cases) |tc| {
+            const out_dir = try std.fs.path.join(alloc, &.{ tmp_root, tc.lang });
+            const res = try runZidl(alloc, io, zidl_exe, &.{
+                "-b",            tc.lang,
+                "-o",            out_dir,
+                "--plugin",      "demo",
+                "--plugin-path", plugin_path_arg,
+                sample_idl,
+            });
+            try check(std.meta.eql(res.term, .{ .exited = 0 }), tc.lang);
+            const comp = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(alloc, &.{ out_dir, "sample_demo.txt" }), alloc, .limited(64 * 1024));
+            try check(std.mem.indexOf(u8, comp, tc.expected_core) != null, tc.expected_core);
+        }
+
+        // Clobbering sample_cdr.c must fail AND leave no earlier plugin files on disk.
+        const c_col_dir = try std.fs.path.join(alloc, &.{ tmp_root, "c_cdr_collision" });
+        const col_res = try runZidl(alloc, io, zidl_exe, &.{
+            "-b",            "c",
+            "-o",            c_col_dir,
+            "--plugin",      "demo",
+            "--plugin-path", plugin_path_arg,
+            "--plugin-opt",  "demo:mode=collision",
+            "--plugin-opt",  "demo:target=sample_cdr.c",
+            sample_idl,
+        });
+        try check(!std.meta.eql(col_res.term, .{ .exited = 0 }), "sample_cdr.c collision rejected");
+        const partial_missing = if (Io.Dir.cwd().access(io, try std.fs.path.join(alloc, &.{ c_col_dir, "should_not_be_written.txt" }), .{})) |_| false else |_| true;
+        try check(partial_missing, "collision leaves no partial earlier plugin files");
+    }
+
+    // 1c. Missing plugin names the plugin instead of reporting IDL FileNotFound.
+    {
+        const out_dir = try std.fs.path.join(alloc, &.{ tmp_root, "missing_plugin" });
+        const res = try runZidl(alloc, io, zidl_exe, &.{
+            "-b",       "zig",
+            "-o",       out_dir,
+            "--plugin", "nosuchplugin_xyz",
+            sample_idl,
+        });
+        try check(!std.meta.eql(res.term, .{ .exited = 0 }), "missing plugin exits non-zero");
+        try check(std.mem.indexOf(u8, res.stderr, "nosuchplugin_xyz") != null, "missing plugin error names plugin");
     }
 
     // 2. --plugin-only skips core output.
@@ -95,6 +145,17 @@ pub fn main(init: std.process.Init) !void {
         try check(tt.get("Demo::Sensor") != null, "type_table has Demo::Sensor");
         try check(tt.get("Demo::Color") != null, "type_table has Demo::Color");
         try check(tt.get("Demo::Flags") != null, "type_table has Demo::Flags");
+
+        // Without --plugin and with multiple inputs: single JSON doc with empty plugin_options.
+        const res2 = try runZidl(alloc, io, zidl_exe, &.{
+            "-b",                    "cpp",
+            "--dump-plugin-request", "--plugin-opt",
+            "demo:views=true",       sample_idl,
+            sample_idl,
+        });
+        try check(std.meta.eql(res2.term, .{ .exited = 0 }), "--dump-plugin-request multi-input exits 0");
+        const parsed2 = try std.json.parseFromSlice(std.json.Value, alloc, res2.stdout, .{});
+        try check(parsed2.value.object.get("plugin_options").?.object.count() == 0, "empty plugin_options without --plugin");
     }
 
     // 4. Error paths: plugin error, path traversal, core-file collision, bad protocol version.

@@ -44,12 +44,24 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, mode, "collision")) {
         const core_files = root.get("core_files").?.array;
-        const target = if (core_files.items.len > 0) core_files.items[0].string else "sample.zig";
+        const target = if (popts.get("target")) |t|
+            t.string
+        else if (core_files.items.len > 0)
+            core_files.items[0].string
+        else
+            "sample.zig";
         try jw.beginObject();
         try jw.objectField("protocol_version");
         try jw.write(@as(u32, 1));
         try jw.objectField("files");
         try jw.beginArray();
+        // Emit a safe file BEFORE the colliding file to verify atomic rejection.
+        try jw.beginObject();
+        try jw.objectField("path");
+        try jw.write("should_not_be_written.txt");
+        try jw.objectField("content");
+        try jw.write("partial\n");
+        try jw.endObject();
         try jw.beginObject();
         try jw.objectField("path");
         try jw.write(target);
@@ -68,10 +80,16 @@ pub fn main(init: std.process.Init) !void {
     const type_table = root.get("spec").?.object.get("type_table").?.object;
     const has_sensor = type_table.get("Demo::Sensor") != null;
     const has_ts = type_table.get("Demo::Timestamp") != null;
+    const core_files = root.get("core_files").?.array;
+    var cf_buf: std.ArrayListUnmanaged(u8) = .empty;
+    for (core_files.items, 0..) |cf, idx| {
+        if (idx > 0) try cf_buf.append(alloc, ',');
+        try cf_buf.appendSlice(alloc, cf.string);
+    }
     const content = try std.fmt.allocPrint(
         alloc,
-        "lang={s}\nstem={s}\ntag={s}\nsensor={}\nts={}\n",
-        .{ lang, stem, tag, has_sensor, has_ts },
+        "lang={s}\nstem={s}\ntag={s}\nsensor={}\nts={}\ncore={s}\n",
+        .{ lang, stem, tag, has_sensor, has_ts, cf_buf.items },
     );
 
     try jw.beginObject();

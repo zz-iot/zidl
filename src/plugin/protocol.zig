@@ -899,13 +899,13 @@ pub fn inferCoreFiles(
     if (std.mem.eql(u8, language, "c")) {
         const h = try std.fmt.allocPrint(alloc, "{s}.h", .{stem});
         if (opts.no_typesupport) return try alloc.dupe([]const u8, &.{h});
-        const c = try std.fmt.allocPrint(alloc, "{s}.c", .{stem});
+        const c = try std.fmt.allocPrint(alloc, "{s}_cdr.c", .{stem});
         return try alloc.dupe([]const u8, &.{ h, c });
     }
     if (std.mem.eql(u8, language, "cpp")) {
         const hpp = try std.fmt.allocPrint(alloc, "{s}.hpp", .{stem});
         if (opts.no_typesupport) return try alloc.dupe([]const u8, &.{hpp});
-        const cpp = try std.fmt.allocPrint(alloc, "{s}.cpp", .{stem});
+        const cpp = try std.fmt.allocPrint(alloc, "{s}_cdr.cpp", .{stem});
         return try alloc.dupe([]const u8, &.{ hpp, cpp });
     }
     if (std.mem.eql(u8, language, "zig")) {
@@ -1090,10 +1090,12 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     // inferCoreFiles coverage across all backends + flags
     const c_full = try inferCoreFiles(aa, "c", "foo", .{ .input_stem = "foo" });
     try std.testing.expectEqual(@as(usize, 2), c_full.len);
+    try std.testing.expectEqualStrings("foo_cdr.c", c_full[1]);
     const c_nots = try inferCoreFiles(aa, "c", "foo", .{ .input_stem = "foo", .no_typesupport = true });
     try std.testing.expectEqual(@as(usize, 1), c_nots.len);
     const cpp_full = try inferCoreFiles(aa, "cpp", "foo", .{ .input_stem = "foo" });
     try std.testing.expectEqual(@as(usize, 2), cpp_full.len);
+    try std.testing.expectEqualStrings("foo_cdr.cpp", cpp_full[1]);
     const cpp_nots = try inferCoreFiles(aa, "cpp", "foo", .{ .input_stem = "foo", .no_typesupport = true });
     try std.testing.expectEqual(@as(usize, 1), cpp_nots.len);
     const zig_f = try inferCoreFiles(aa, "zig", "foo", .{ .input_stem = "foo" });

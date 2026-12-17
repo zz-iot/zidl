@@ -37,7 +37,8 @@ pub fn validatePluginName(name: []const u8) RunnerError!void {
 }
 
 /// Resolve the executable path for a plugin:
-///   1. Explicit `--plugin-path <name>=<path>`
+///   1. Explicit `--plugin-path <name>=<path>` (resolved to a real path so
+///      relative paths without a directory separator never fall back to `PATH`)
 ///   2. Sibling of the running `zidl` binary (`<zidl-dir>/zidl-gen-<name>[.exe]`)
 ///   3. Bare `zidl-gen-<name>[.exe]` resolved via `PATH` by `std.process.spawn`
 pub fn resolveExecutable(
@@ -48,7 +49,12 @@ pub fn resolveExecutable(
     try validatePluginName(spec.name);
     if (spec.explicit_path) |explicit| {
         Io.Dir.cwd().access(io, explicit, .{}) catch return RunnerError.PluginPathNotFound;
-        return alloc.dupe(u8, explicit);
+        if (Io.Dir.cwd().realPathFileAlloc(io, explicit, alloc)) |real_z| {
+            defer alloc.free(real_z);
+            return alloc.dupe(u8, real_z);
+        } else |_| {
+            return alloc.dupe(u8, explicit);
+        }
     }
 
     const exe_suffix = if (builtin.os.tag == .windows) ".exe" else "";
@@ -106,7 +112,7 @@ pub fn invoke(
         .stderr = .pipe,
         .create_no_window = true,
     });
-    defer child.kill(io);
+    errdefer child.kill(io);
 
     // Transfer stdin ownership to the writer thread so `child.kill` won't double-close it.
     const stdin_file = child.stdin.?;
@@ -120,6 +126,9 @@ pub fn invoke(
     const writer_thread = try std.Thread.spawn(.{}, StdinWriterCtx.run, .{&writer_ctx});
     var joined = false;
     defer if (!joined) writer_thread.join();
+    // Registered AFTER writer_thread's defer so on any read error `child.kill`
+    // runs FIRST, unblocking the writer thread with EPIPE before `join()`.
+    defer child.kill(io);
 
     var multi_reader_buffer: Io.File.MultiReader.Buffer(2) = undefined;
     var multi_reader: Io.File.MultiReader = undefined;
@@ -159,9 +168,101 @@ pub fn invoke(
     };
 }
 
+pub const FileStamp = struct {
+    size: u64,
+    mtime_ns: i96,
+};
+
+pub const DirSnapshot = struct {
+    entries: std.StringHashMapUnmanaged(FileStamp) = .empty,
+
+    pub fn deinit(self: *DirSnapshot, alloc: std.mem.Allocator) void {
+        var it = self.entries.keyIterator();
+        while (it.next()) |k| alloc.free(k.*);
+        self.entries.deinit(alloc);
+    }
+};
+
+fn normalizeRelPath(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
+    const dup = try alloc.dupe(u8, raw);
+    for (dup) |*c| {
+        if (c.* == '\\') c.* = '/';
+    }
+    return dup;
+}
+
+/// Record every file currently in `output_dir` (recursively) so we can detect
+/// every file written by a core backend invocation, including Java and `--split-files`.
+pub fn snapshotDir(alloc: std.mem.Allocator, io: Io, output_dir: []const u8) !DirSnapshot {
+    var snap: DirSnapshot = .{};
+    errdefer snap.deinit(alloc);
+
+    const base_dir = if (output_dir.len == 0) "." else output_dir;
+    var dir = Io.Dir.cwd().openDir(io, base_dir, .{ .iterate = true }) catch return snap;
+    defer dir.close(io);
+
+    var walker = try dir.walk(alloc);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const st = dir.statFile(io, entry.path, .{}) catch continue;
+        const key = try normalizeRelPath(alloc, entry.path);
+        try snap.entries.put(alloc, key, .{
+            .size = st.size,
+            .mtime_ns = st.mtime.nanoseconds,
+        });
+    }
+    return snap;
+}
+
+/// Compare `output_dir` after `be.generate` against `before` (plus any hinted
+/// single-file names that exist on disk) to produce the sorted list of actual
+/// relative paths written by the core backend.
+pub fn collectWrittenCoreFiles(
+    alloc: std.mem.Allocator,
+    io: Io,
+    output_dir: []const u8,
+    before: *const DirSnapshot,
+    hinted: []const []const u8,
+) ![]const []const u8 {
+    var after = try snapshotDir(alloc, io, output_dir);
+    defer after.deinit(alloc);
+
+    var hint_set: std.StringHashMapUnmanaged(void) = .empty;
+    defer hint_set.deinit(alloc);
+    for (hinted) |h| try hint_set.put(alloc, h, {});
+
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    errdefer {
+        for (out.items) |p| alloc.free(p);
+        out.deinit(alloc);
+    }
+
+    var it = after.entries.iterator();
+    while (it.next()) |kv| {
+        const path = kv.key_ptr.*;
+        const stamp = kv.value_ptr.*;
+        const is_new_or_changed = if (before.entries.get(path)) |prev|
+            prev.size != stamp.size or prev.mtime_ns != stamp.mtime_ns
+        else
+            true;
+        if (is_new_or_changed or hint_set.contains(path)) {
+            try out.append(alloc, try alloc.dupe(u8, path));
+        }
+    }
+
+    std.mem.sort([]const u8, out.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lessThan);
+    return out.toOwnedSlice(alloc);
+}
+
 /// Write validated plugin output files into `output_dir`, rejecting collisions
 /// with `already_written` (core files or earlier plugins) and creating parent
-/// subdirectories as needed.
+/// subdirectories as needed. Validates ALL paths before writing any file so a
+/// mid-response collision never leaves partial output on disk.
 pub fn writeGeneratedFiles(
     alloc: std.mem.Allocator,
     io: Io,
@@ -169,12 +270,19 @@ pub fn writeGeneratedFiles(
     files: []const protocol.GeneratedFile,
     already_written: *std.StringHashMapUnmanaged(void),
 ) !void {
-    const base_dir = if (output_dir.len == 0) "." else output_dir;
+    // Pass 1: validate every path and check collisions before touching disk.
+    var batch_seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer batch_seen.deinit(alloc);
     for (files) |f| {
         try protocol.validateRelativeOutputPath(f.path);
         if (already_written.contains(f.path)) return RunnerError.PluginOutputCollision;
-        try already_written.put(alloc, try alloc.dupe(u8, f.path), {});
+        const gop = try batch_seen.getOrPut(alloc, f.path);
+        if (gop.found_existing) return RunnerError.PluginOutputCollision;
+    }
 
+    // Pass 2: write all files and record them in `already_written`.
+    const base_dir = if (output_dir.len == 0) "." else output_dir;
+    for (files) |f| {
         const full_path = if (std.mem.eql(u8, base_dir, "."))
             try alloc.dupe(u8, f.path)
         else
@@ -193,6 +301,7 @@ pub fn writeGeneratedFiles(
         var w = out_file.writerStreaming(io, &buf);
         try w.interface.writeAll(f.content);
         try w.interface.flush();
+        try already_written.put(alloc, try alloc.dupe(u8, f.path), {});
     }
 }
 
@@ -262,11 +371,50 @@ test "writeGeneratedFiles writes files and rejects collisions" {
     defer alloc.free(read_back);
     try std.testing.expectEqualStrings("hello", read_back);
 
-    // Second write to same path must fail with PluginOutputCollision
+    // Second write to same path must fail with PluginOutputCollision and leave
+    // earlier files in the colliding batch unwritten.
     try std.testing.expectError(
         RunnerError.PluginOutputCollision,
         writeGeneratedFiles(alloc, io, out_dir, &.{
+            .{ .path = "sub/not_written.txt", .content = "no" },
             .{ .path = "sub/a.txt", .content = "dup" },
         }, &written),
     );
+    const not_written_path = try std.fs.path.join(alloc, &.{ out_dir, "sub/not_written.txt" });
+    defer alloc.free(not_written_path);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, not_written_path, .{}));
+}
+
+test "snapshotDir and collectWrittenCoreFiles detect newly written files" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const out_dir = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/snap", .{tmp.sub_path});
+    defer alloc.free(out_dir);
+    try Io.Dir.cwd().createDirPath(io, out_dir);
+
+    var before = try snapshotDir(alloc, io, out_dir);
+    defer before.deinit(alloc);
+
+    var written: std.StringHashMapUnmanaged(void) = .empty;
+    defer {
+        var it = written.keyIterator();
+        while (it.next()) |k| alloc.free(k.*);
+        written.deinit(alloc);
+    }
+    try writeGeneratedFiles(alloc, io, out_dir, &.{
+        .{ .path = "b_cdr.c", .content = "c" },
+        .{ .path = "a.h", .content = "h" },
+    }, &written);
+
+    const core = try collectWrittenCoreFiles(alloc, io, out_dir, &before, &.{"a.h"});
+    defer {
+        for (core) |p| alloc.free(p);
+        alloc.free(core);
+    }
+    try std.testing.expectEqual(@as(usize, 2), core.len);
+    try std.testing.expectEqualStrings("a.h", core[0]);
+    try std.testing.expectEqualStrings("b_cdr.c", core[1]);
 }
