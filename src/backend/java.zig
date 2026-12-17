@@ -2366,7 +2366,7 @@ const Generator = struct {
             switch (classifyFilterFieldKindJava(m.type_ref)) {
                 .skip => continue,
                 .int_like => {
-                    const int_expr = try intFieldExprJava(self.alloc, m.type_ref, expr, m.annotations.is_optional);
+                    const int_expr = try intFieldExprJava(self.alloc, m.type_ref, expr);
                     defer self.alloc.free(int_expr);
                     try self.ind();
                     if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : {s};\n", .{ m.name, expr, int_expr }) else try self.print("        case \"{s}\": return {s};\n", .{ m.name, int_expr });
@@ -8236,23 +8236,19 @@ fn classifyFilterFieldKindJava(tr: ir.TypeRef) JavaFilterFieldKind {
 /// `classifyFilterFieldKindJava`, to be `.int_like`) to a boxed `Long` for
 /// `getFieldFromCdr`'s return value. Unsigned 8/16/32-bit types are zero-extended
 /// so their filter values match C/C++/Rust/Python/Zig.
-fn intFieldExprJava(alloc: std.mem.Allocator, tr: ir.TypeRef, expr: []const u8, is_optional: bool) ![]u8 {
+fn intFieldExprJava(alloc: std.mem.Allocator, tr: ir.TypeRef, expr: []const u8) ![]u8 {
     return switch (tr) {
         .base => |b| switch (b) {
             .boolean => std.fmt.allocPrint(alloc, "({s} ? 1L : 0L)", .{expr}),
             .octet, .uint8 => std.fmt.allocPrint(alloc, "Byte.toUnsignedLong({s})", .{expr}),
             .unsigned_short, .uint16 => std.fmt.allocPrint(alloc, "Short.toUnsignedLong({s})", .{expr}),
             .unsigned_long, .uint32 => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
-            .char, .wchar => if (is_optional) std.fmt.allocPrint(alloc, "(long)(char) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
-            .int8 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(byte) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
-            .short, .int16 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(short) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
-            .long, .int32 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(int) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
             else => std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
         },
         .named => |td| switch (td) {
             .enum_ => std.fmt.allocPrint(alloc, "(long) {s}.getValue()", .{expr}),
             .bitmask => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
-            .typedef => |t| intFieldExprJava(alloc, t.type_ref, expr, is_optional),
+            .typedef => |t| intFieldExprJava(alloc, t.type_ref, expr),
             else => unreachable, // classifyFilterFieldKindJava only returns .int_like for the cases above
         },
         else => unreachable,
@@ -13020,7 +13016,7 @@ test "java: getFieldFromCdr supports uint64, bitmasks, float32, float64, long do
     try testing.expect(std.mem.indexOf(u8, out, "case \"label\": return _obj.label;") != null);
 }
 
-test "java: @optional char, wchar, and signed integers unbox before widening or narrowing casts" {
+test "java: boxed char and wchar unbox before narrowing casts in serialization" {
     const alloc = testing.allocator;
     const idl =
         \\module OptBoxed {
@@ -13028,9 +13024,6 @@ test "java: @optional char, wchar, and signed integers unbox before widening or 
         \\        @key long id;
         \\        @optional char opt_ch;
         \\        @optional wchar opt_wch;
-        \\        @optional int8 opt_i8;
-        \\        @optional short opt_i16;
-        \\        @optional long opt_i32;
         \\        sequence<char> chars;
         \\        sequence<wchar> wchars;
         \\    };
@@ -13052,9 +13045,6 @@ test "java: @optional char, wchar, and signed integers unbox before widening or 
     const out = buf.items;
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this.opt_ch);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)this.opt_wch);") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_ch\": return _obj.opt_ch == null ? null : (long)(char) _obj.opt_ch;") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_wch\": return _obj.opt_wch == null ? null : (long)(char) _obj.opt_wch;") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i8\": return _obj.opt_i8 == null ? null : (long)(byte) _obj.opt_i8;") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i16\": return _obj.opt_i16 == null ? null : (long)(short) _obj.opt_i16;") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i32\": return _obj.opt_i32 == null ? null : (long)(int) _obj.opt_i32;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)_e);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)_e);") != null);
 }

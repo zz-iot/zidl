@@ -45,10 +45,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   now serialize `char` and `wchar` discriminators as 1 and 2 bytes (instead of 4), and
   read/write `@bit_bound(8)` and `@bit_bound(16)` enum discriminators at 1 and 2 bytes
   (instead of 4), matching C, C++, Python, Rust, and Zig.
-- **Java boxed primitive cast fixes.** Generated Java codecs and `getFieldFromCdr` now
-  unbox `Character` (and boxed `@optional` `int8`/`short`/`long` in `getFieldFromCdr`)
-  before narrowing/widening casts, fixing compilation errors on `@optional char`,
-  `@optional wchar`, `sequence<char>`, `sequence<wchar>`, and `@optional` signed integers.
+- **Java boxed `char` / `wchar` serialization fix.** Generated Java codecs now unbox
+  `Character` via `(byte)(char)` / `(short)(char)` before narrowing casts, fixing
+  compilation errors on `@optional char`, `@optional wchar`, `sequence<char>`,
+  `sequence<wchar>`, and maps with `char` or `wchar` keys/values.
 - **Expanded content-filter field extraction across all six backends.** Added lossless
   `long double` (`f128`), unsigned 64-bit (`u64`), bitmask, and `wstring` (transcoded to
   UTF-8) support in generated `get_field_from_cdr` / `getFieldFromCdr` across Zig, C,
