@@ -300,16 +300,16 @@ public class Sample implements java.io.Serializable {
         int _fi = fieldIndex(_field);
         Sample _obj = deserializeSelected(_buf, 4, _xcdrVersion, _fi < 0 ? 0L : (1L << _fi));
         switch (_field) {
-            case "id": return (long) _obj.id;
+            case "id": return Integer.toUnsignedLong(_obj.id);
             case "b": return (_obj.b ? 1L : 0L);
-            case "u8_val": return (long) _obj.u8_val;
+            case "u8_val": return Byte.toUnsignedLong(_obj.u8_val);
             case "s16_val": return (long) _obj.s16_val;
-            case "u16_val": return (long) _obj.u16_val;
+            case "u16_val": return Short.toUnsignedLong(_obj.u16_val);
             case "s32_val": return (long) _obj.s32_val;
-            case "u32_val": return (long) _obj.u32_val;
+            case "u32_val": return Integer.toUnsignedLong(_obj.u32_val);
             case "s64_val": return (long) _obj.s64_val;
-            case "u64_val": return (long) _obj.u64_val;
-            case "f32_val": return (double) _obj.f32_val;
+            case "u64_val": return new java.math.BigInteger(Long.toUnsignedString(_obj.u64_val));
+            case "f32_val": return (float) _obj.f32_val;
             case "f64_val": return (double) _obj.f64_val;
             case "str": return _obj.str;
             case "bstr": return _obj.bstr;

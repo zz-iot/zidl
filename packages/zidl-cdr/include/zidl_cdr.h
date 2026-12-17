@@ -867,7 +867,109 @@ typedef struct ZidlPlParam {
  */
 int zidl_cdr_pl_read_param(ZidlCdrReader *r, ZidlPlParam *out);
 
+/**
+ * Transcode UTF-16 code units into UTF-8 bytes in `dst[0..dst_cap]`.
+ * Returns ZIDL_CDR_OK on success, ZIDL_CDR_OVERFLOW if `dst_cap` is too small,
+ * or ZIDL_CDR_INVALID on an unpaired surrogate or null required pointer.
+ */
+static inline int zidl_cdr_utf16_to_utf8(
+    const uint16_t *src, size_t src_units,
+    uint8_t *dst, size_t dst_cap, size_t *out_len)
+{
+    size_t pos = 0;
+    size_t i = 0;
+    if (!out_len || (src_units > 0 && !src)) return ZIDL_CDR_INVALID;
+    while (i < src_units) {
+        uint32_t cp = (uint32_t)src[i++];
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            uint32_t low;
+            if (i >= src_units) return ZIDL_CDR_INVALID;
+            low = (uint32_t)src[i++];
+            if (low < 0xDC00u || low > 0xDFFFu) return ZIDL_CDR_INVALID;
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            return ZIDL_CDR_INVALID;
+        }
+        if (cp < 0x80u) {
+            if (pos + 1 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = (uint8_t)cp;
+        } else if (cp < 0x800u) {
+            if (pos + 2 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = (uint8_t)(0xC0u | (cp >> 6));
+            dst[pos++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            if (pos + 3 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = (uint8_t)(0xE0u | (cp >> 12));
+            dst[pos++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[pos++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        } else {
+            if (pos + 4 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = (uint8_t)(0xF0u | (cp >> 18));
+            dst[pos++] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+            dst[pos++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[pos++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        }
+    }
+    *out_len = pos;
+    return ZIDL_CDR_OK;
+}
+
 #ifdef __cplusplus
+}
+
+/**
+ * Transcode C++ wchar_t units (UTF-16 code units or 32-bit scalar values)
+ * into UTF-8 bytes in `dst[0..dst_cap]`.
+ */
+static inline int zidl_cdr_wchar_to_utf8(
+    const wchar_t *src, size_t src_units,
+    uint8_t *dst, size_t dst_cap, size_t *out_len)
+{
+    size_t pos = 0;
+    size_t i = 0;
+    if (!out_len || (src_units > 0 && !src)) return ZIDL_CDR_INVALID;
+    while (i < src_units) {
+        uint32_t cp = static_cast<uint32_t>(src[i++]);
+        if (cp > 0xFFFFu) {
+            if (cp > 0x10FFFFu) return ZIDL_CDR_INVALID;
+        } else if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i >= src_units) return ZIDL_CDR_INVALID;
+            uint32_t low = static_cast<uint32_t>(src[i++]);
+            if (low < 0xDC00u || low > 0xDFFFu) return ZIDL_CDR_INVALID;
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            return ZIDL_CDR_INVALID;
+        }
+        if (cp < 0x80u) {
+            if (pos + 1 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = static_cast<uint8_t>(cp);
+        } else if (cp < 0x800u) {
+            if (pos + 2 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = static_cast<uint8_t>(0xC0u | (cp >> 6));
+            dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            if (pos + 3 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = static_cast<uint8_t>(0xE0u | (cp >> 12));
+            dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
+        } else {
+            if (pos + 4 > dst_cap) return ZIDL_CDR_OVERFLOW;
+            if (!dst) return ZIDL_CDR_INVALID;
+            dst[pos++] = static_cast<uint8_t>(0xF0u | (cp >> 18));
+            dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu));
+            dst[pos++] = static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[pos++] = static_cast<uint8_t>(0x80u | (cp & 0x3Fu));
+        }
+    }
+    *out_len = pos;
+    return ZIDL_CDR_OK;
 }
 
 /**

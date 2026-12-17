@@ -212,7 +212,7 @@ static void optional_selection() {
     zzdds_filter_value field{};
     uint8_t scratch[32];
     assert(OptionalConditionValue_get_field_from_cdr(bytes, sizeof bytes, "number", 6, &field, scratch, sizeof scratch));
-    assert(field.kind == 0 && field.i == 42);
+    assert(field.kind == 1 && field.i == 42);
     assert(!OptionalConditionValue_get_field_from_cdr(bytes, sizeof bytes, "text", 4, &field, scratch, sizeof scratch));
     bytes[6] = 2;
     assert(zidl_cdr_reader_init(&reader, bytes, sizeof bytes) == 0);

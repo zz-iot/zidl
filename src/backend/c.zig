@@ -2178,22 +2178,26 @@ fn baseToCType(b: ast.BaseTypeSpec) []const u8 {
 /// zig.zig's `FilterFieldKind`/`classifyFilterFieldKind`, but as a plain enum
 /// rather than a tagged union -- C's `string_like` carries no bound payload
 /// the way Zig's does, so there's nothing to union over.
-const CFilterFieldKind = enum { skip, int_like, float32, float64, string_like };
+const CFilterFieldKind = enum { skip, int_like, uint_like, float32, float64, float128, string_like, wstring_like };
 
 fn classifyFilterFieldKindC(tr: ir.TypeRef) CFilterFieldKind {
     return switch (tr) {
         .base => |b| switch (b) {
-            .boolean, .octet, .uint8, .char, .wchar, .int8, .short, .int16, .long, .int32, .long_long, .int64, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .int_like,
+            .boolean, .int8, .short, .int16, .long, .int32, .long_long, .int64 => .int_like,
+            .octet, .uint8, .char, .wchar, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .uint_like,
             .float => .float32,
             .double => .float64,
-            .long_double, .any, .object, .value_base => .skip,
+            .long_double => .float128,
+            .any, .object, .value_base => .skip,
         },
         .string => .string_like,
-        .wstring, .sequence, .map, .fixed_pt => .skip,
+        .wstring => .wstring_like,
+        .sequence, .map, .fixed_pt => .skip,
         .named => |td| switch (td) {
             .enum_ => .int_like,
-            .typedef => |t| classifyFilterFieldKindC(t.type_ref),
-            .struct_, .union_, .bitset, .bitmask, .exception, .native, .interface => .skip,
+            .bitmask => .uint_like,
+            .typedef => |t| if (t.dimensions.len > 0) .skip else classifyFilterFieldKindC(t.type_ref),
+            .struct_, .union_, .bitset, .exception, .native, .interface => .skip,
         },
     };
 }
@@ -3424,14 +3428,24 @@ const CdrGenerator = struct {
                 .int_like => {
                     const expr = try intFieldExprC(self.alloc, m.type_ref, m.name);
                     defer self.alloc.free(expr);
-                    try self.writeI("_out->kind = 0;\n");
+                    try self.writeI("_out->kind = 1;\n");
                     try self.printI("_out->i = {s};\n", .{expr});
                     try self.writeI("_matched = true;\n");
                 },
+                .uint_like => {
+                    try self.writeI("_out->kind = 2;\n");
+                    try self.printI("_out->u = (uint64_t)(_v.{s});\n", .{m.name});
+                    try self.writeI("_matched = true;\n");
+                },
                 .float32, .float64 => {
-                    const value_kind: u8 = if (kind == .float32) 3 else 1;
+                    const value_kind: u8 = if (kind == .float32) 3 else 4;
                     try self.printI("_out->kind = {d};\n", .{value_kind});
                     try self.printI("_out->f = (double)(_v.{s});\n", .{m.name});
+                    try self.writeI("_matched = true;\n");
+                },
+                .float128 => {
+                    try self.writeI("_out->kind = 5;\n");
+                    try self.printI("memcpy(_out->f128_bytes, _v.{s}.bytes, 16);\n", .{m.name});
                     try self.writeI("_matched = true;\n");
                 },
                 .string_like => {
@@ -3439,8 +3453,22 @@ const CdrGenerator = struct {
                     try self.writeI("size_t _s_len = _s ? strlen(_s) : 0;\n");
                     try self.writeI("if (_s_len <= _scratch_len) {\n");
                     self.indent_depth += 1;
-                    try self.writeI("memcpy(_scratch, _s, _s_len);\n");
-                    try self.writeI("_out->kind = 2;\n");
+                    try self.writeI("if (_s_len > 0) memcpy(_scratch, _s, _s_len);\n");
+                    try self.writeI("_out->kind = 0;\n");
+                    try self.writeI("_out->s_ptr = _scratch;\n");
+                    try self.writeI("_out->s_len = _s_len;\n");
+                    try self.writeI("_matched = true;\n");
+                    self.indent_depth -= 1;
+                    try self.writeI("}\n");
+                },
+                .wstring_like => {
+                    try self.printI("const uint16_t *_ws = _v.{s};\n", .{m.name});
+                    try self.writeI("size_t _w_len = 0;\n");
+                    try self.writeI("while (_ws && _ws[_w_len]) _w_len++;\n");
+                    try self.writeI("size_t _s_len = 0;\n");
+                    try self.writeI("if (zidl_cdr_utf16_to_utf8(_ws, _w_len, _scratch, _scratch_len, &_s_len) == ZIDL_CDR_OK) {\n");
+                    self.indent_depth += 1;
+                    try self.writeI("_out->kind = 0;\n");
                     try self.writeI("_out->s_ptr = _scratch;\n");
                     try self.writeI("_out->s_len = _s_len;\n");
                     try self.writeI("_matched = true;\n");
@@ -7375,7 +7403,7 @@ test "c_backend: zzdds wrappers suppressed when no_typesupport" {
 test "c_backend: get_field_from_cdr generated for int/float/string members, skips nested" {
     var out = try testGenCdrOpts(
         "@appendable struct Inner { long z; };" ++
-            "@appendable struct Topic { @key long x; float y32; double y64; string<16> color; Inner nested; sequence<long> seq; };",
+            "@appendable struct Topic { @key long x; unsigned long long u64; float y32; double y64; long double y128; string<16> color; wstring label; Inner nested; sequence<long> seq; };",
         "topic",
         .{ .generate_zzdds_wrappers = true },
     );
@@ -7386,11 +7414,14 @@ test "c_backend: get_field_from_cdr generated for int/float/string members, skip
     try testing.expect(has(s, "uint64_t _fmask = Topic_field_index(_field, _field_len, &_fidx) ? (1ull << _fidx) : 0;"));
     try testing.expect(has(s, "_rc = Topic_deserialize_selected(_r, _fmask, &_v);"));
     try testing.expect(has(s, "if (_rc) { Topic_deinit_selected(&_v, _fmask); return false; }"));
-    // int-like member
+    // signed int member (kind = 1)
     try testing.expect(has(s, "if (_field_len == sizeof(\"x\") - 1 && memcmp(_field, \"x\", _field_len) == 0) {"));
-    try testing.expect(has(s, "_out->kind = 0;"));
+    try testing.expect(has(s, "_out->kind = 1;"));
     try testing.expect(has(s, "_out->i = (int64_t)(_v.x);"));
-    // float32 and float64 members retain distinct middleware discriminators
+    // unsigned int member (kind = 2)
+    try testing.expect(has(s, "_out->kind = 2;"));
+    try testing.expect(has(s, "_out->u = (uint64_t)(_v.u64);"));
+    // float32 (kind = 3), float64 (kind = 4), float128 (kind = 5)
     try testing.expect(has(
         s,
         "} else if (_field_len == sizeof(\"y32\") - 1 && memcmp(_field, \"y32\", _field_len) == 0) {\n" ++
@@ -7400,15 +7431,23 @@ test "c_backend: get_field_from_cdr generated for int/float/string members, skip
     try testing.expect(has(
         s,
         "} else if (_field_len == sizeof(\"y64\") - 1 && memcmp(_field, \"y64\", _field_len) == 0) {\n" ++
-            "        _out->kind = 1;\n" ++
+            "        _out->kind = 4;\n" ++
             "        _out->f = (double)(_v.y64);",
     ));
-    // string-like member: scratch-buffer copy, not a raw pointer into _v
+    try testing.expect(has(
+        s,
+        "} else if (_field_len == sizeof(\"y128\") - 1 && memcmp(_field, \"y128\", _field_len) == 0) {\n" ++
+            "        _out->kind = 5;\n" ++
+            "        memcpy(_out->f128_bytes, _v.y128.bytes, 16);",
+    ));
+    // string and wstring members (kind = 0)
     try testing.expect(has(s, "} else if (_field_len == sizeof(\"color\") - 1 && memcmp(_field, \"color\", _field_len) == 0) {"));
     try testing.expect(has(s, "const char *_s = _v.color;"));
     try testing.expect(has(s, "if (_s_len <= _scratch_len) {"));
-    try testing.expect(has(s, "memcpy(_scratch, _s, _s_len);"));
+    try testing.expect(has(s, "if (_s_len > 0) memcpy(_scratch, _s, _s_len);"));
+    try testing.expect(has(s, "_out->kind = 0;"));
     try testing.expect(has(s, "_out->s_ptr = _scratch;"));
+    try testing.expect(has(s, "zidl_cdr_utf16_to_utf8(_ws, _w_len, _scratch, _scratch_len, &_s_len) == ZIDL_CDR_OK"));
     // nested struct / sequence members are not filterable -- get_field_from_cdr
     // never compares `_field` against them (`_field_index` maps every member
     // name, which is fine -- those bits just never get set in a filter mask).

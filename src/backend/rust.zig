@@ -1747,7 +1747,9 @@ const Generator = struct {
                     .base => |b| switch (b) {
                         .boolean => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Bool(_fv)))\n"),
                         .octet, .uint8, .char, .unsigned_short, .uint16, .wchar, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Uint(_fv as u64)))\n"),
-                        .float, .double => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Float(_fv as f64)))\n"),
+                        .float => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Float32(_fv)))\n"),
+                        .double => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Float(_fv)))\n"),
+                        .long_double => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Float128(_fv)))\n"),
                         else => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::Int(_fv as i64)))\n"),
                     },
                     .string, .wstring => try self.writeI("Ok(::core::option::Option::Some(::zidl_cdr::FilterFieldValue::String(_fv)))\n"),
@@ -1773,7 +1775,7 @@ const Generator = struct {
         if (m.dimensions.len > 0) return false;
         return switch (cdr_skip.resolveAlias(m.type_ref)) {
             .base => |b| switch (b) {
-                .any, .object, .value_base, .long_double => false,
+                .any, .object, .value_base => false,
                 else => true,
             },
             .string, .wstring => true,
@@ -3342,6 +3344,22 @@ test "rust backend: nested @key structs use recursive serialize_key_value / dese
     defer testing.allocator.free(seq_code);
     try testing.expect(std.mem.indexOf(u8, seq_code, "read_count(::core::option::Option::None, 8)") != null);
     try testing.expect(std.mem.indexOf(u8, seq_code, "read_count(::core::option::Option::None, 4)") != null);
+}
+
+test "rust backend: get_field_from_cdr emits Float32, Float, and Float128" {
+    const testing = std.testing;
+    const src =
+        \\@final struct FilterSample {
+        \\    float f32;
+        \\    double f64;
+        \\    long double f128;
+        \\};
+    ;
+    const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "filter_sample" });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "FilterFieldValue::Float32(_fv)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "FilterFieldValue::Float(_fv)") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "FilterFieldValue::Float128(_fv)") != null);
 }
 
 test "rust backend: minElemWireSize bounds struct/union/array sequence counts and caps Vec prealloc" {

@@ -2371,11 +2371,19 @@ const Generator = struct {
                     try self.ind();
                     if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : {s};\n", .{ m.name, expr, int_expr }) else try self.print("        case \"{s}\": return {s};\n", .{ m.name, int_expr });
                 },
-                .float_like => {
+                .uint64_like => {
+                    try self.ind();
+                    if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : new java.math.BigInteger(Long.toUnsignedString({s}));\n", .{ m.name, expr, expr }) else try self.print("        case \"{s}\": return new java.math.BigInteger(Long.toUnsignedString({s}));\n", .{ m.name, expr });
+                },
+                .float32_like => {
+                    try self.ind();
+                    if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : (float) {s};\n", .{ m.name, expr, expr }) else try self.print("        case \"{s}\": return (float) {s};\n", .{ m.name, expr });
+                },
+                .float64_like => {
                     try self.ind();
                     if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : (double) {s};\n", .{ m.name, expr, expr }) else try self.print("        case \"{s}\": return (double) {s};\n", .{ m.name, expr });
                 },
-                .string_like => {
+                .float128_like, .string_like => {
                     try self.ind();
                     try self.print("        case \"{s}\": return {s};\n", .{ m.name, expr });
                 },
@@ -8198,38 +8206,48 @@ fn structOwnsHeapMemory(s: *const ir.Struct) bool {
 /// (see there for the full rationale) on top of this file's own
 /// `resolveMemberShape`, splitting its `.scalar` further into int-like vs
 /// float-like by base type.
-const JavaFilterFieldKind = enum { skip, int_like, float_like, string_like };
+const JavaFilterFieldKind = enum { skip, int_like, uint64_like, float32_like, float64_like, float128_like, string_like };
 
 fn classifyFilterFieldKindJava(tr: ir.TypeRef) JavaFilterFieldKind {
     // Typedef dimensions belong to the value just like member dimensions.
     // Resolving to the scalar element would emit scalar access on an array.
     if (cdr_skip.arrayTypedefOf(tr) != null) return .skip;
-    return switch (resolveMemberShape(tr)) {
-        .string_ => .string_like,
-        .enum_ => .int_like,
-        .scalar => switch (resolveScalarBase(tr)) {
-            .float, .double => .float_like,
-            .long_double => .skip,
+    const resolved = cdr_skip.resolveAlias(tr);
+    return switch (resolved) {
+        .string, .wstring => .string_like,
+        .base => |b| switch (b) {
+            .float => .float32_like,
+            .double => .float64_like,
+            .long_double => .float128_like,
+            .unsigned_long_long, .uint64 => .uint64_like,
+            .any, .object, .value_base => .skip,
             else => .int_like,
         },
-        .nested_struct, .seq_scalar, .seq_string, .seq_struct => .skip,
+        .named => |td| switch (td) {
+            .enum_ => .int_like,
+            .bitmask => |bm| if ((bm.annotations.bit_bound orelse 32) > 32) .uint64_like else .int_like,
+            else => .skip,
+        },
+        else => .skip,
     };
 }
 
 /// Emits the Java expression converting `{expr}` (already known, by
 /// `classifyFilterFieldKindJava`, to be `.int_like`) to a boxed `Long` for
-/// `getFieldFromCdr`'s return value. Resolves through any typedef chain to
-/// find the real base/enum kind — `boolean` needs a ternary (Java has no
-/// `boolean`-to-`long` cast); every other integer base casts directly; an
-/// enum needs `.getValue()` first.
+/// `getFieldFromCdr`'s return value. Unsigned 8/16/32-bit types are zero-extended
+/// so their filter values match C/C++/Rust/Python/Zig.
 fn intFieldExprJava(alloc: std.mem.Allocator, tr: ir.TypeRef, expr: []const u8) ![]u8 {
     return switch (tr) {
         .base => |b| switch (b) {
             .boolean => std.fmt.allocPrint(alloc, "({s} ? 1L : 0L)", .{expr}),
+            .octet, .uint8 => std.fmt.allocPrint(alloc, "Byte.toUnsignedLong({s})", .{expr}),
+            .unsigned_short, .uint16 => std.fmt.allocPrint(alloc, "Short.toUnsignedLong({s})", .{expr}),
+            .unsigned_long, .uint32 => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
             else => std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
         },
         .named => |td| switch (td) {
-            .enum_, .bitmask => std.fmt.allocPrint(alloc, "(long) {s}.getValue()", .{expr}),
+            .enum_ => std.fmt.allocPrint(alloc, "(long) {s}.getValue()", .{expr}),
+            .bitmask => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
             .typedef => |t| intFieldExprJava(alloc, t.type_ref, expr),
             else => unreachable, // classifyFilterFieldKindJava only returns .int_like for the cases above
         },
@@ -12950,4 +12968,50 @@ test "java: union char, wchar, and bit-bound enum discriminators use exact wire 
     try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = DiscWidth.E8.valueOf((int) (_buf.get() & 0xFF));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this._discriminator.getValue()));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _out._discriminator = DiscWidth.E16.valueOf((int) (_buf.getShort() & 0xFFFF));") != null);
+}
+
+test "java: getFieldFromCdr supports uint64, bitmasks, float32, float64, long double, and wstring" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module FilterTypes {
+        \\    @bit_bound(16) bitmask Mask16 { M16_A };
+        \\    @bit_bound(64) bitmask Mask64 { M64_A };
+        \\    struct Sample {
+        \\        @key long id;
+        \\        unsigned long long u64;
+        \\        @optional unsigned long long opt_u64;
+        \\        Mask16 m16;
+        \\        Mask64 m64;
+        \\        float f32;
+        \\        @optional float opt_f32;
+        \\        double f64;
+        \\        @optional double opt_f64;
+        \\        long double f128;
+        \\        wstring label;
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "filter_types" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "case \"u64\": return new java.math.BigInteger(Long.toUnsignedString(_obj.u64));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_u64\": return _obj.opt_u64 == null ? null : new java.math.BigInteger(Long.toUnsignedString(_obj.opt_u64));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"m16\": return Integer.toUnsignedLong(_obj.m16);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"m64\": return new java.math.BigInteger(Long.toUnsignedString(_obj.m64));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"f32\": return (float) _obj.f32;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_f32\": return _obj.opt_f32 == null ? null : (float) _obj.opt_f32;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"f64\": return (double) _obj.f64;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"f128\": return _obj.f128;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"label\": return _obj.label;") != null);
 }

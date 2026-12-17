@@ -100,9 +100,9 @@ fn check(comptime T: type, present: bool, version: u8, order: u8, full: []const 
                 var allocator = testing.allocator;
                 var scratch: [64]u8 = undefined;
                 const tail = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "tail", &scratch);
-                try testing.expectEqual(@as(i64, @bitCast(v.tail)), tail.?.int);
+                try testing.expectEqual(v.tail, tail.?.uint);
                 const number = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "number", &scratch);
-                if (present) try testing.expectEqual(@as(i64, 0x0102030405060708), number.?.int) else try testing.expect(number == null);
+                if (present) try testing.expectEqual(@as(u64, 0x0102030405060708), number.?.uint) else try testing.expect(number == null);
                 const text = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "text", &scratch);
                 if (present) try testing.expectEqualSlices(u8, "", text.?.string) else try testing.expect(text == null);
             }

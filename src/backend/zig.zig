@@ -6080,7 +6080,10 @@ const Generator = struct {
         var has_scratch_use = false;
         for (s.members) |m| {
             if (m.dimensions.len > 0) continue;
-            if (classifyFilterFieldKind(m.type_ref) == .string_like) has_scratch_use = true;
+            switch (classifyFilterFieldKind(m.type_ref)) {
+                .string_like, .wstring_like => has_scratch_use = true,
+                else => {},
+            }
         }
         if (!has_scratch_use) {
             try self.ind();
@@ -6118,9 +6121,21 @@ const Generator = struct {
                     try self.ind();
                     try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .int = {s} }};\n", .{ m.name, expr });
                 },
-                .float_like => {
+                .uint_like => {
                     try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float = @floatCast(_v.{s}) }};\n", .{ m.name, access });
+                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .uint = @intCast(_v.{s}) }};\n", .{ m.name, access });
+                },
+                .float32 => {
+                    try self.ind();
+                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float32 = _v.{s} }};\n", .{ m.name, access });
+                },
+                .float64 => {
+                    try self.ind();
+                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float = _v.{s} }};\n", .{ m.name, access });
+                },
+                .float128 => {
+                    try self.ind();
+                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float128 = _v.{s} }};\n", .{ m.name, access });
                 },
                 .string_like => |bound| {
                     try self.ind();
@@ -6137,6 +6152,22 @@ const Generator = struct {
                     try self.write("            @memcpy(scratch[0.._s.len], _s);\n");
                     try self.ind();
                     try self.write("            return .{ .string = scratch[0.._s.len] };\n");
+                    try self.ind();
+                    try self.write("        }\n");
+                },
+                .wstring_like => |bound| {
+                    try self.ind();
+                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) {{\n", .{m.name});
+                    try self.ind();
+                    if (bound != null) {
+                        try self.print("            const _ws = _v.{s}.slice();\n", .{access});
+                    } else {
+                        try self.print("            const _ws = _v.{s};\n", .{access});
+                    }
+                    try self.ind();
+                    try self.write("            const _n = std.unicode.utf16LeToUtf8(scratch, _ws) catch return null;\n");
+                    try self.ind();
+                    try self.write("            return .{ .string = scratch[0.._n] };\n");
                     try self.ind();
                     try self.write("        }\n");
                 },
@@ -9715,23 +9746,32 @@ fn baseWriteMethod(b: ast.BaseTypeSpec) []const u8 {
 const FilterFieldKind = union(enum) {
     skip,
     int_like,
-    float_like,
+    uint_like,
+    float32,
+    float64,
+    float128,
     string_like: ?u64,
+    wstring_like: ?u64,
 };
 
 fn classifyFilterFieldKind(tr: ir.TypeRef) FilterFieldKind {
     return switch (tr) {
         .base => |b| switch (b) {
-            .boolean, .octet, .uint8, .char, .wchar, .int8, .short, .int16, .long, .int32, .long_long, .int64, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .int_like,
-            .float, .double, .long_double => .float_like,
+            .boolean, .int8, .short, .int16, .long, .int32, .long_long, .int64 => .int_like,
+            .octet, .uint8, .char, .wchar, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .uint_like,
+            .float => .float32,
+            .double => .float64,
+            .long_double => .float128,
             .any, .object, .value_base => .skip,
         },
         .string => |bound| .{ .string_like = bound },
-        .wstring, .sequence, .map, .fixed_pt => .skip,
+        .wstring => |bound| .{ .wstring_like = bound },
+        .sequence, .map, .fixed_pt => .skip,
         .named => |td| switch (td) {
             .enum_ => .int_like,
-            .typedef => |t| classifyFilterFieldKind(t.type_ref),
-            .struct_, .union_, .bitset, .bitmask, .exception, .native, .interface => .skip,
+            .bitmask => .uint_like,
+            .typedef => |t| if (t.dimensions.len > 0) .skip else classifyFilterFieldKind(t.type_ref),
+            .struct_, .union_, .bitset, .exception, .native, .interface => .skip,
         },
     };
 }
@@ -12792,21 +12832,31 @@ test "zig_backend: getFieldFromCdr matches int/string members, skips complex one
     try testing.expect(has(s, "        return null;\n    }\n"));
 }
 
-test "zig_backend: getFieldFromCdr converts bool/enum/float members correctly" {
+test "zig_backend: getFieldFromCdr converts bool/enum/uint/float/f128/wstring members correctly" {
     var out = try testGenOpts(
         \\enum Color { RED, GREEN, BLUE };
         \\@appendable struct Widget {
         \\    @key long id;
         \\    boolean active;
+        \\    unsigned long long u64;
         \\    Color color;
+        \\    float f32;
         \\    double ratio;
+        \\    long double wide;
+        \\    wstring label;
+        \\    wstring<16> bounded_label;
         \\};
     , "widget", .{ .generate_zzdds_wrappers = true });
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "if (std.mem.eql(u8, field, \"active\")) return .{ .int = @intFromBool(_v.active) };"));
+    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"u64\")) return .{ .uint = @intCast(_v.u64) };"));
     try testing.expect(has(s, "if (std.mem.eql(u8, field, \"color\")) return .{ .int = @intCast(@backingInt(_v.color)) };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"ratio\")) return .{ .float = @floatCast(_v.ratio) };"));
+    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"f32\")) return .{ .float32 = _v.f32 };"));
+    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"ratio\")) return .{ .float = _v.ratio };"));
+    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"wide\")) return .{ .float128 = _v.wide };"));
+    try testing.expect(has(s, "const _n = std.unicode.utf16LeToUtf8(scratch, _ws) catch return null;"));
+    try testing.expect(has(s, "const _ws = _v.bounded_label.slice();"));
 }
 
 test "zig_backend: TypeSupport.register registers every generated callback under the IDL name" {

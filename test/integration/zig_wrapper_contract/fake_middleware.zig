@@ -32,9 +32,12 @@ pub const DDS = struct {
 pub const dcps = struct {
     pub const filter = struct {
         pub const FilterValue = union(enum) {
-            int: i64,
-            float: f64,
             string: []const u8,
+            int: i64,
+            uint: u64,
+            float32: f32,
+            float: f64,
+            float128: f128,
         };
     };
 

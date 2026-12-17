@@ -146,7 +146,7 @@ public class Beacon implements java.io.Serializable {
         int _fi = fieldIndex(_field);
         Beacon _obj = deserializeSelected(_buf, 4, _xcdrVersion, _fi < 0 ? 0L : (1L << _fi));
         switch (_field) {
-            case "id": return (long) _obj.id;
+            case "id": return Integer.toUnsignedLong(_obj.id);
             case "payload": return _obj.payload;
             default: return null;
         }
