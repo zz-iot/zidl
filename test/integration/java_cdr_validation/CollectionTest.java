@@ -182,6 +182,30 @@ public class CollectionTest {
             ob.flip();
             Object decE16 = FrameTest.call("MedEnumUnion", "deserializeFrom", ob, 0, version);
             FrameTest.check(!ob.hasRemaining() && get(decE16, "byte_val").equals((byte) 0x29));
+
+            // @optional char, wchar, and all other boxed primitives + sequence<char>/sequence<wchar>
+            Class<?> ocCls = Class.forName(FrameTest.prefix + "OptionalCharsAndScalars");
+            Object oc = ocCls.getDeclaredConstructor().newInstance();
+            ocCls.getMethod("set_id", int.class).invoke(oc, 7);
+            ocCls.getMethod("set_opt_ch", Character.class).invoke(oc, Character.valueOf('Z'));
+            ocCls.getMethod("set_opt_wch", Character.class).invoke(oc, Character.valueOf('\u03a9'));
+            ocCls.getMethod("set_opt_i8", Byte.class).invoke(oc, Byte.valueOf((byte) -5));
+            ocCls.getMethod("set_opt_i16", Short.class).invoke(oc, Short.valueOf((short) -123));
+            ocCls.getMethod("set_opt_i32", Integer.class).invoke(oc, Integer.valueOf(-456));
+            ocCls.getMethod("set_chars", List.class).invoke(oc, Arrays.asList('a', 'b'));
+            ocCls.getMethod("set_wchars", List.class).invoke(oc, Arrays.asList('x', '\u03a9'));
+            ob.clear();
+            ocCls.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(oc, ob, 0, version);
+            ob.flip();
+            Object decOc = FrameTest.call("OptionalCharsAndScalars", "deserializeFrom", ob, 0, version);
+            FrameTest.check(!ob.hasRemaining());
+            FrameTest.check(get(decOc, "opt_ch").equals(Character.valueOf('Z')));
+            FrameTest.check(get(decOc, "opt_wch").equals(Character.valueOf('\u03a9')));
+            FrameTest.check(get(decOc, "opt_i8").equals(Byte.valueOf((byte) -5)));
+            FrameTest.check(get(decOc, "opt_i16").equals(Short.valueOf((short) -123)));
+            FrameTest.check(get(decOc, "opt_i32").equals(Integer.valueOf(-456)));
+            FrameTest.check(get(decOc, "chars").equals(Arrays.asList('a', 'b')));
+            FrameTest.check(get(decOc, "wchars").equals(Arrays.asList('x', '\u03a9')));
         }
 
         System.out.println("Java CDR collection bounds passed");

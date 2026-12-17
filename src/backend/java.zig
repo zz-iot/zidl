@@ -2366,7 +2366,7 @@ const Generator = struct {
             switch (classifyFilterFieldKindJava(m.type_ref)) {
                 .skip => continue,
                 .int_like => {
-                    const int_expr = try intFieldExprJava(self.alloc, m.type_ref, expr);
+                    const int_expr = try intFieldExprJava(self.alloc, m.type_ref, expr, m.annotations.is_optional);
                     defer self.alloc.free(int_expr);
                     try self.ind();
                     if (m.annotations.is_optional) try self.print("        case \"{s}\": return {s} == null ? null : {s};\n", .{ m.name, expr, int_expr }) else try self.print("        case \"{s}\": return {s};\n", .{ m.name, int_expr });
@@ -2899,8 +2899,8 @@ const Generator = struct {
                 try self.writeAlignCall(b, extra);
                 switch (b) {
                     .boolean => try self.print("_buf.put((byte)({s} ? 1 : 0));\n", .{access}),
-                    .char => try self.print("_buf.put((byte){s});\n", .{access}),
-                    .wchar => try self.print("_buf.putShort((short){s});\n", .{access}),
+                    .char => try self.print("_buf.put((byte)(char){s});\n", .{access}),
+                    .wchar => try self.print("_buf.putShort((short)(char){s});\n", .{access}),
                     .octet, .int8, .uint8 => try self.print("_buf.put({s});\n", .{access}),
                     .short, .int16, .unsigned_short, .uint16 => try self.print("_buf.putShort({s});\n", .{access}),
                     .long, .int32, .unsigned_long, .uint32 => try self.print("_buf.putInt({s});\n", .{access}),
@@ -8236,19 +8236,23 @@ fn classifyFilterFieldKindJava(tr: ir.TypeRef) JavaFilterFieldKind {
 /// `classifyFilterFieldKindJava`, to be `.int_like`) to a boxed `Long` for
 /// `getFieldFromCdr`'s return value. Unsigned 8/16/32-bit types are zero-extended
 /// so their filter values match C/C++/Rust/Python/Zig.
-fn intFieldExprJava(alloc: std.mem.Allocator, tr: ir.TypeRef, expr: []const u8) ![]u8 {
+fn intFieldExprJava(alloc: std.mem.Allocator, tr: ir.TypeRef, expr: []const u8, is_optional: bool) ![]u8 {
     return switch (tr) {
         .base => |b| switch (b) {
             .boolean => std.fmt.allocPrint(alloc, "({s} ? 1L : 0L)", .{expr}),
             .octet, .uint8 => std.fmt.allocPrint(alloc, "Byte.toUnsignedLong({s})", .{expr}),
             .unsigned_short, .uint16 => std.fmt.allocPrint(alloc, "Short.toUnsignedLong({s})", .{expr}),
             .unsigned_long, .uint32 => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
+            .char, .wchar => if (is_optional) std.fmt.allocPrint(alloc, "(long)(char) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
+            .int8 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(byte) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
+            .short, .int16 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(short) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
+            .long, .int32 => if (is_optional) std.fmt.allocPrint(alloc, "(long)(int) {s}", .{expr}) else std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
             else => std.fmt.allocPrint(alloc, "(long) {s}", .{expr}),
         },
         .named => |td| switch (td) {
             .enum_ => std.fmt.allocPrint(alloc, "(long) {s}.getValue()", .{expr}),
             .bitmask => std.fmt.allocPrint(alloc, "Integer.toUnsignedLong({s})", .{expr}),
-            .typedef => |t| intFieldExprJava(alloc, t.type_ref, expr),
+            .typedef => |t| intFieldExprJava(alloc, t.type_ref, expr, is_optional),
             else => unreachable, // classifyFilterFieldKindJava only returns .int_like for the cases above
         },
         else => unreachable,
@@ -12962,8 +12966,8 @@ test "java: union char, wchar, and bit-bound enum discriminators use exact wire 
     defer buf.deinit(alloc);
     try generateFile(alloc, &ir_spec, .{ .input_stem = "disc_width" }, &buf);
     const out = buf.items;
-    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)this._discriminator);") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this._discriminator);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(char)this._discriminator);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(int)(this._discriminator.getValue()));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = DiscWidth.E8.valueOf((int) (_buf.get() & 0xFF));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this._discriminator.getValue()));") != null);
@@ -13014,4 +13018,43 @@ test "java: getFieldFromCdr supports uint64, bitmasks, float32, float64, long do
     try testing.expect(std.mem.indexOf(u8, out, "case \"f64\": return (double) _obj.f64;") != null);
     try testing.expect(std.mem.indexOf(u8, out, "case \"f128\": return _obj.f128;") != null);
     try testing.expect(std.mem.indexOf(u8, out, "case \"label\": return _obj.label;") != null);
+}
+
+test "java: @optional char, wchar, and signed integers unbox before widening or narrowing casts" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module OptBoxed {
+        \\    struct Sample {
+        \\        @key long id;
+        \\        @optional char opt_ch;
+        \\        @optional wchar opt_wch;
+        \\        @optional int8 opt_i8;
+        \\        @optional short opt_i16;
+        \\        @optional long opt_i32;
+        \\        sequence<char> chars;
+        \\        sequence<wchar> wchars;
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "opt_boxed" }, &buf);
+    const out = buf.items;
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this.opt_ch);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)this.opt_wch);") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_ch\": return _obj.opt_ch == null ? null : (long)(char) _obj.opt_ch;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_wch\": return _obj.opt_wch == null ? null : (long)(char) _obj.opt_wch;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i8\": return _obj.opt_i8 == null ? null : (long)(byte) _obj.opt_i8;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i16\": return _obj.opt_i16 == null ? null : (long)(short) _obj.opt_i16;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "case \"opt_i32\": return _obj.opt_i32 == null ? null : (long)(int) _obj.opt_i32;") != null);
 }

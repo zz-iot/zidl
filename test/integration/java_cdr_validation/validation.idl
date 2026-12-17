@@ -72,4 +72,22 @@ module JavaValidation {
         case MD_A: octet byte_val;
         case MD_B: long long_val;
     };
+    @final struct OptionalCharsAndScalars {
+        @key long id;
+        @optional char opt_ch;
+        @optional wchar opt_wch;
+        @optional int8 opt_i8;
+        @optional short opt_i16;
+        @optional long opt_i32;
+        @optional long long opt_i64;
+        @optional octet opt_u8;
+        @optional unsigned short opt_u16;
+        @optional unsigned long opt_u32;
+        @optional unsigned long long opt_u64;
+        @optional boolean opt_bool;
+        @optional float opt_f32;
+        @optional double opt_f64;
+        sequence<char> chars;
+        sequence<wchar> wchars;
+    };
 };
