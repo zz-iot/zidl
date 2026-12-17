@@ -262,6 +262,7 @@ fn writeOutputFile(
     var fw: std.Io.File.Writer = .init(f, io, &write_buf);
     try fw.interface.writeAll(content);
     try fw.interface.flush();
+    if (opts.emitted_files) |ef| try ef.record(filename);
 }
 
 // ── Identifier escaping & naming ──────────────────────────────────────────────

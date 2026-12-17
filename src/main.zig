@@ -860,12 +860,11 @@ fn processFile(
         .cpp_impl_includes = opts.cpp_impl_includes.items,
         .c_no_free = opts.c_no_free,
     };
-    const hinted_core_files: []const []const u8 = if (opts.plugin_only)
-        &.{}
-    else
-        try zidl.plugin.protocol.inferCoreFiles(alloc, opts.backend, stem, gen_opts);
-
     if (opts.dump_plugin_request) {
+        const hinted_core_files: []const []const u8 = if (opts.plugin_only)
+            &.{}
+        else
+            try zidl.plugin.protocol.inferCoreFiles(alloc, opts.backend, stem, gen_opts);
         const plugin_name = if (opts.plugins.items.len > 0) opts.plugins.items[0] else "";
         const popts = try collectPluginOptions(alloc, opts.plugin_opts.items, plugin_name);
         const req_json = try zidl.plugin.protocol.serializeRequest(alloc, .{
@@ -883,21 +882,24 @@ fn processFile(
         return;
     }
 
-    var dir_before: zidl.plugin.runner.DirSnapshot = .{};
-    defer dir_before.deinit(alloc);
+    var emitted_core: zidl.backend.EmittedFiles = .{ .alloc = alloc };
+    defer emitted_core.deinit();
+    var run_opts = gen_opts;
     if (!opts.plugin_only and opts.plugins.items.len > 0) {
-        dir_before = try zidl.plugin.runner.snapshotDir(alloc, io, opts.output_dir);
+        run_opts.emitted_files = &emitted_core;
     }
 
     if (!opts.plugin_only) {
-        try be.generate(&ir_spec, gen_opts);
+        try be.generate(&ir_spec, run_opts);
     }
 
     if (opts.plugins.items.len > 0) {
-        const core_files: []const []const u8 = if (opts.plugin_only)
-            &.{}
-        else
-            try zidl.plugin.runner.collectWrittenCoreFiles(alloc, io, opts.output_dir, &dir_before, hinted_core_files);
+        std.mem.sort([]const u8, emitted_core.items.items, {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lessThan);
+        const core_files: []const []const u8 = emitted_core.items.items;
         var already_written: std.StringHashMapUnmanaged(void) = .empty;
         for (core_files) |cf| {
             try already_written.put(alloc, cf, {});

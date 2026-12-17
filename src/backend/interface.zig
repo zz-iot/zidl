@@ -32,6 +32,26 @@ pub const Profile = enum {
     xrce,
 };
 
+/// Optional recorder populated by backends' `writeOutputFile` with every
+/// relative output path written during a `generate` call.
+pub const EmittedFiles = struct {
+    alloc: std.mem.Allocator,
+    items: std.ArrayListUnmanaged([]const u8) = .empty,
+
+    pub fn record(self: *EmittedFiles, rel_path: []const u8) !void {
+        const dup = try self.alloc.dupe(u8, rel_path);
+        for (dup) |*c| {
+            if (c.* == '\\') c.* = '/';
+        }
+        try self.items.append(self.alloc, dup);
+    }
+
+    pub fn deinit(self: *EmittedFiles) void {
+        for (self.items.items) |p| self.alloc.free(p);
+        self.items.deinit(self.alloc);
+    }
+};
+
 // ── Options ───────────────────────────────────────────────────────────────────
 
 /// Options passed to every backend's `generate` call.
@@ -39,6 +59,8 @@ pub const Options = struct {
     /// Output directory path.  Backend creates files here.
     /// Empty string means current working directory.
     output_dir: []const u8 = "",
+    /// Optional sink recording every relative file path written by the backend.
+    emitted_files: ?*EmittedFiles = null,
     /// Basename stem of the input file (e.g. `"foo"` from `"foo.idl"`).
     /// Used to derive output filenames such as `"foo.h"` or `"Foo.java"`.
     input_stem: []const u8,
