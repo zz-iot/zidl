@@ -1984,6 +1984,43 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Subprocess plugin protocol and runner end-to-end checks.
+    {
+        const plugin_step = b.step("test-plugins", "Check subprocess plugin protocol and CLI flags");
+        test_step.dependOn(plugin_step);
+        const demo_plugin = b.addExecutable(.{
+            .name = "zidl-gen-demo",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/integration/plugins/zidl_gen_demo.zig"),
+                .target = b.graph.host,
+                .optimize = .Debug,
+            }),
+        });
+        const plugin_runner = b.addExecutable(.{
+            .name = "zidl-plugin-test",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/integration/plugins/test.zig"),
+                .target = b.graph.host,
+                .optimize = .Debug,
+            }),
+        });
+        const run_plugin_tests = b.addRunArtifact(plugin_runner);
+        run_plugin_tests.addFileArg(exe.getEmittedBin());
+        run_plugin_tests.addFileArg(demo_plugin.getEmittedBin());
+        run_plugin_tests.addFileArg(b.path("test/integration/plugins/sample.idl"));
+        plugin_step.dependOn(&run_plugin_tests.step);
+
+        // Also exercise the plugin CLI path directly through `gens.run()` so
+        // `-Dkcov-generators` records coverage for `main.zig` and `runner.zig`.
+        const gen_plugin_cov = gens.run();
+        gen_plugin_cov.addArgs(&.{ "-b", "zig", "-o" });
+        _ = gen_plugin_cov.addOutputDirectoryArg("plugin-cov-out");
+        gen_plugin_cov.addArgs(&.{ "--plugin", "demo", "--plugin-opt", "demo:tag=cov", "--plugin-path" });
+        gen_plugin_cov.addPrefixedFileArg("demo=", demo_plugin.getEmittedBin());
+        gen_plugin_cov.addFileArg(b.path("test/integration/plugins/sample.idl"));
+        plugin_step.dependOn(&gen_plugin_cov.step);
+    }
+
     // Inherited wire frames and recursive key-value projection.
     {
         const projection_step = b.step("test-key-projection", "Check inherited frames and recursive key-only values");

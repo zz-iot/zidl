@@ -22,6 +22,7 @@ pub const zig_typeobject_proto = @import("zig_typeobject_proto.zig");
 pub const lifecycle_audit = @import("lifecycle_audit.zig");
 
 pub const Backend = interface.Backend;
+pub const EmittedFiles = interface.EmittedFiles;
 pub const Options = interface.Options;
 pub const Profile = interface.Profile;
 pub const validateXrce = interface.validateXrce;

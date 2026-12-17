@@ -17,6 +17,7 @@ pub const semantic = @import("semantic/root.zig"); // phase 3
 pub const ir = @import("ir/root.zig"); // phase 4 IR
 pub const xtypes = @import("xtypes/root.zig"); // XTypes TypeObjects
 pub const backend = @import("backend/root.zig"); // phase 5+
+pub const plugin = @import("plugin/root.zig"); // subprocess plugin protocol & runner
 pub const test_corpus = @import("test_corpus.zig"); // integration corpus
 
 /// Force all submodule declarations to be analysed so `zig build test`

@@ -1,0 +1,21 @@
+module Demo {
+  typedef unsigned long long Timestamp;
+
+  @bit_bound(8)
+  enum Color { RED, GREEN, BLUE };
+
+  @bit_bound(16)
+  bitmask Flags { F_A, F_B };
+
+  const long MAX_ITEMS = 16;
+
+  @topic
+  struct Sensor {
+    @key long id;
+    Timestamp ts;
+    Color hue;
+    Flags mask;
+    long double precise;
+    wstring label;
+  };
+};

@@ -143,6 +143,7 @@ fn writeOutputFile(
     try fw.interface.writeAll(trimmed);
     try fw.interface.writeAll("\n");
     try fw.interface.flush();
+    if (opts.emitted_files) |ef| try ef.record(filename);
 }
 
 // ── Split-file mode ───────────────────────────────────────────────────────────
