@@ -14,8 +14,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   reached native code in a form that matched no other binding, nor Java's own CDR codecs.
   Operation parameters and results, attributes, struct members, sequences and listener
   parameters now convert through the shared helpers `zidl_java_to_utf8` and
-  `zidl_java_from_utf8`, which replace `zidl_java_strdup`. Java programs on either side of
-  this change no longer agree on topic, partition or other names with such characters.
+  `zidl_java_from_utf8`, which replace `zidl_java_strdup`. A call that runs out of memory
+  converting a string argument now throws without reaching the C API, instead of passing it
+  a null string. Java programs on either side of this change no longer agree on topic,
+  partition or other names with characters above U+FFFF.
 
 ## v0.5.5-zig.0.17.1 — 2026-12
 

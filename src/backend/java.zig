@@ -7786,38 +7786,18 @@ const JniBridgeGenerator = struct {
         // default") native struct from the Java object; `out`/`inout` just
         // allocates a zeroed native struct to be filled in by the call
         // (`inout` also pre-populates it from the Java side first).
+        //
+        // In three steps, so that a failed conversion (an exception is
+        // pending) runs no further JNI call and never reaches the provider:
+        // handles and enums, then strings and structs, then, once those have
+        // all succeeded, listeners, whose context references the provider
+        // takes over.
         for (op.params) |p| {
             switch (classifyTypeRef(p.type_ref)) {
                 .entity => {
                     const unbox_fn = try self.entityUnboxFnName(p.type_ref);
                     defer self.alloc.free(unbox_fn);
                     try self.print("    void *_n_{s} = {s}(env, {s});\n", .{ p.name, unbox_fn, p.name });
-                },
-                .callback => {
-                    try self.emitListenerParamPrep(&p);
-                },
-                .string => try self.print(
-                    "    char *_cs_{[name]s} = zidl_java_to_utf8(env, {[name]s}, malloc);\n",
-                    .{ .name = p.name },
-                ),
-                .value_struct => {
-                    const pc = try self.typeRefToC(p.type_ref);
-                    defer self.alloc.free(pc);
-                    switch (p.mode) {
-                        .in_ => try self.print(
-                            "    {[pc]s} _c_{[name]s}; const {[pc]s} *_p_{[name]s} = NULL;\n" ++
-                                "    if ({[name]s} != NULL) {{ memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s})); {[pc]s}_from_java(env, {[name]s}, &_c_{[name]s}); _p_{[name]s} = &_c_{[name]s}; }}\n",
-                            .{ .pc = pc, .name = p.name },
-                        ),
-                        .out => try self.print(
-                            "    {[pc]s} _c_{[name]s}; memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s}));\n",
-                            .{ .pc = pc, .name = p.name },
-                        ),
-                        .inout => try self.print(
-                            "    {[pc]s} _c_{[name]s}; memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s})); {[pc]s}_from_java(env, {[name]s}, &_c_{[name]s});\n",
-                            .{ .pc = pc, .name = p.name },
-                        ),
-                    }
                 },
                 // `classifyTypeRef` lumps a bare enum/bitmask param into
                 // `.scalar` ("a plain scalar on both sides of the boundary"),
@@ -7840,7 +7820,57 @@ const JniBridgeGenerator = struct {
                         .{ .name = p.name },
                     );
                 },
+                .string, .value_struct, .callback => {},
             }
+        }
+        var fallible = false;
+        for (op.params) |p| {
+            switch (classifyTypeRef(p.type_ref)) {
+                .string => {
+                    try self.print(
+                        "    char *_cs_{[name]s} = {[ok]s}zidl_java_to_utf8(env, {[name]s}, malloc);\n",
+                        .{ .name = p.name, .ok = if (fallible) "(*env)->ExceptionCheck(env) ? NULL : " else "" },
+                    );
+                    fallible = true;
+                },
+                .value_struct => {
+                    const pc = try self.typeRefToC(p.type_ref);
+                    defer self.alloc.free(pc);
+                    switch (p.mode) {
+                        .in_ => try self.print(
+                            "    {[pc]s} _c_{[name]s}; const {[pc]s} *_p_{[name]s} = NULL;\n" ++
+                                "    if ({[name]s} != NULL{[ok]s}) {{ memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s})); {[pc]s}_from_java(env, {[name]s}, &_c_{[name]s}); _p_{[name]s} = &_c_{[name]s}; }}\n",
+                            .{ .pc = pc, .name = p.name, .ok = if (fallible) " && !(*env)->ExceptionCheck(env)" else "" },
+                        ),
+                        .out => try self.print(
+                            "    {[pc]s} _c_{[name]s}; memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s}));\n",
+                            .{ .pc = pc, .name = p.name },
+                        ),
+                        .inout => try self.print(
+                            "    {[pc]s} _c_{[name]s}; memset(&_c_{[name]s}, 0, sizeof(_c_{[name]s})); {[ok]s}{[pc]s}_from_java(env, {[name]s}, &_c_{[name]s});\n",
+                            .{ .pc = pc, .name = p.name, .ok = if (fallible) "if (!(*env)->ExceptionCheck(env)) " else "" },
+                        ),
+                    }
+                    if (p.mode != .out) fallible = true;
+                },
+                .entity, .scalar, .callback => {},
+            }
+        }
+        if (fallible) {
+            try self.write("    if ((*env)->ExceptionCheck(env)) {\n");
+            for (op.params) |p| switch (classifyTypeRef(p.type_ref)) {
+                .string => try self.print("        free(_cs_{s});\n", .{p.name}),
+                .value_struct => if (p.mode != .out and valueParamOwnsHeapMemory(p.type_ref)) {
+                    const pc = try self.typeRefToC(p.type_ref);
+                    defer self.alloc.free(pc);
+                    if (p.mode == .in_) try self.print("        if (_p_{s}) {s}_free(&_c_{s});\n", .{ p.name, pc, p.name }) else try self.print("        {s}_free(&_c_{s});\n", .{ pc, p.name });
+                },
+                else => {},
+            };
+            try self.print("        return{s};\n    }}\n", .{if (op.return_type == null) "" else " 0"});
+        }
+        for (op.params) |p| {
+            if (classifyTypeRef(p.type_ref) == .callback) try self.emitListenerParamPrep(&p);
         }
 
         // Deleting an entity that may still have a listener registered no
@@ -7952,37 +7982,32 @@ const JniBridgeGenerator = struct {
         // Only called when the type actually owns heap memory: the real ABI
         // has no `_free` at all for a plain `Duration_t`/scalar-only status
         // struct (see `structOwnsHeapMemory`).
+        var filled = false;
         for (op.params) |p| {
             if (classifyTypeRef(p.type_ref) != .value_struct) continue;
             const pc = try self.typeRefToC(p.type_ref);
             defer self.alloc.free(pc);
-            // `resolveToNamedDecl` panics on a bare `sequence<T>` param
-            // (`.seq_scalar`/`.seq_string` -- no named struct/enum decl to
-            // resolve to, see its own doc comment) -- only call it for the
-            // shape it actually supports. A sequence's `_buffer` is always
-            // malloc'd by `SeqParamMarshalGenerator`'s `_from_java` (even for
-            // an empty sequence, where it's simply NULL, and `_free` is a
-            // no-op on that), so it unconditionally owns heap memory.
-            const owns_heap = switch (resolveMemberShape(p.type_ref)) {
-                .nested_struct => blk: {
-                    const td = resolveToNamedDecl(p.type_ref);
-                    break :blk td == .struct_ and structOwnsHeapMemory(td.struct_);
-                },
-                .seq_scalar, .seq_string, .seq_struct => true,
-                else => unreachable, // paramIsSupportedValueStruct only allows the shapes above
-            };
+            const owns_heap = valueParamOwnsHeapMemory(p.type_ref);
             switch (p.mode) {
                 .in_ => if (owns_heap)
                     try self.print("    if (_p_{s}) {s}_free(&_c_{s});\n", .{ p.name, pc, p.name }),
-                .out, .inout => if (owns_heap)
-                    try self.print(
-                        "    {s}_fill_java(env, &_c_{s}, {s}); {s}_free(&_c_{s});\n",
-                        .{ pc, p.name, p.name, pc, p.name },
-                    )
-                else
-                    try self.print("    {s}_fill_java(env, &_c_{s}, {s});\n", .{ pc, p.name, p.name }),
+                .out, .inout => {
+                    const ok = if (filled) "if (!(*env)->ExceptionCheck(env)) " else "";
+                    filled = true;
+                    if (owns_heap)
+                        try self.print(
+                            "    {s}{s}_fill_java(env, &_c_{s}, {s}); {s}_free(&_c_{s});\n",
+                            .{ ok, pc, p.name, p.name, pc, p.name },
+                        )
+                    else
+                        try self.print("    {s}{s}_fill_java(env, &_c_{s}, {s});\n", .{ ok, pc, p.name, p.name });
+                },
             }
         }
+        // Making the result takes JNI calls too. (A constructor still boxes
+        // its handle below: that path releases one it cannot hand over.)
+        if (filled and (ret_is_string or ret_enum_bin != null or (ret_is_entity and !ctor)))
+            try self.write("    if ((*env)->ExceptionCheck(env)) return NULL;\n");
 
         if (ret_is_entity) {
             const ret_iface = resolveToNamedDecl(op.return_type.?).interface;
@@ -8100,6 +8125,7 @@ const JniBridgeGenerator = struct {
                     "JNIEXPORT void JNICALL {s}(\n    JNIEnv *env, jobject self, jlong ptr, {s} value)\n{{\n" ++
                         "    (void)self;\n" ++
                         "    char *_cs_value = zidl_java_to_utf8(env, value, malloc);\n" ++
+                        "    if (value != NULL && _cs_value == NULL) return;\n" ++
                         "    {s}_set_{s}((void *)(intptr_t)ptr, _cs_value);\n" ++
                         "    free(_cs_value);\n}}\n\n",
                     .{ set_jni, at_jni, c_name, attr.name },
@@ -8297,6 +8323,20 @@ fn structOwnsHeapMemory(s: *const ir.Struct) bool {
         }
     }
     return false;
+}
+
+/// Whether a `value_struct` parameter's C type has a `_free`: a struct that
+/// owns heap memory, or any sequence (its `_buffer` is always allocated by
+/// `SeqParamMarshalGenerator`'s `_from_java`, or NULL when empty).
+fn valueParamOwnsHeapMemory(tr: ir.TypeRef) bool {
+    return switch (resolveMemberShape(tr)) {
+        .nested_struct => blk: {
+            const td = resolveToNamedDecl(tr);
+            break :blk td == .struct_ and structOwnsHeapMemory(td.struct_);
+        },
+        .seq_scalar, .seq_string, .seq_struct => true,
+        else => unreachable, // paramIsSupportedValueStruct only allows the shapes above
+    };
 }
 
 /// How `Generator.emitGetFieldFromCdr` (the data-type half of this file,
@@ -8685,7 +8725,8 @@ const StructMarshalGenerator = struct {
                 try self.print(
                     "    {{ jmethodID mid = (*env)->GetMethodID(env, cls, \"get_{[name]s}\", \"(){[desc]s}\");\n" ++
                         "       jobject _m = (*env)->CallObjectMethod(env, obj, mid);\n" ++
-                        "       {[nested]s}_from_java(env, _m, &out->{[name]s}); }}\n",
+                        "       {[nested]s}_from_java(env, _m, &out->{[name]s});\n" ++
+                        "       if ((*env)->ExceptionCheck(env)) return; }}\n",
                     .{ .name = m.name, .desc = desc, .nested = nested_c },
                 );
             },
@@ -8693,7 +8734,8 @@ const StructMarshalGenerator = struct {
                 try self.print(
                     "    {{ jmethodID mid = (*env)->GetMethodID(env, cls, \"get_{[name]s}\", \"()Ljava/lang/String;\");\n" ++
                         "       jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);\n" ++
-                        "       out->{[name]s} = zidl_java_to_utf8(env, _s, zidl_java_alloc); }}\n",
+                        "       out->{[name]s} = zidl_java_to_utf8(env, _s, zidl_java_alloc);\n" ++
+                        "       if ((*env)->ExceptionCheck(env)) return; }}\n",
                     .{ .name = m.name },
                 );
             },
@@ -8747,6 +8789,7 @@ const StructMarshalGenerator = struct {
                 "       for (int32_t _i = 0; _i < _n; _i++) {{\n" ++
                 "           jstring _s = (jstring)(*env)->CallObjectMethod(env, _l, _get, _i);\n" ++
                 "           out->{[name]s}._buffer[_i] = zidl_java_to_utf8(env, _s, zidl_java_alloc);\n" ++
+                "           if ((*env)->ExceptionCheck(env)) {{ out->{[name]s}._length = _i + 1; return; }}\n" ++
                 "       }} }}\n",
             .{ .name = m.name },
         );
@@ -8766,7 +8809,9 @@ const StructMarshalGenerator = struct {
                 "       out->{[name]s}._length = _n; out->{[name]s}._maximum = _n; out->{[name]s}._release = _n > 0;\n" ++
                 "       for (int32_t _i = 0; _i < _n; _i++) {{\n" ++
                 "           jobject _el = (*env)->CallObjectMethod(env, _l, _get, _i);\n" ++
+                "           memset(&out->{[name]s}._buffer[_i], 0, sizeof(*out->{[name]s}._buffer));\n" ++
                 "           {[elem]s}_from_java(env, _el, &out->{[name]s}._buffer[_i]);\n" ++
+                "           if ((*env)->ExceptionCheck(env)) {{ out->{[name]s}._length = _i + 1; return; }}\n" ++
                 "       }} }}\n",
             .{ .name = m.name, .elem = elem_c },
         );
@@ -8841,6 +8886,7 @@ const StructMarshalGenerator = struct {
                         "       jmethodID _ctor = (*env)->GetMethodID(env, _mc, \"<init>\", \"()V\");\n" ++
                         "       jobject _m = (*env)->NewObject(env, _mc, _ctor);\n" ++
                         "       {[nested]s}_fill_java(env, &in->{[name]s}, _m);\n" ++
+                        "       if ((*env)->ExceptionCheck(env)) return;\n" ++
                         "       jmethodID mid = (*env)->GetMethodID(env, cls, \"set_{[name]s}\", \"(L{[bin]s};)V\");\n" ++
                         "       (*env)->CallVoidMethod(env, obj, mid, _m); }}\n",
                     .{ .bin = bin, .nested = nested_c, .name = m.name },
@@ -8849,6 +8895,7 @@ const StructMarshalGenerator = struct {
             .string_ => {
                 try self.print(
                     "    {{ jstring _s = zidl_java_from_utf8(env, in->{[name]s} ? in->{[name]s} : \"\");\n" ++
+                        "       if (_s == NULL) return;\n" ++
                         "       jmethodID mid = (*env)->GetMethodID(env, cls, \"set_{[name]s}\", \"(Ljava/lang/String;)V\");\n" ++
                         "       (*env)->CallVoidMethod(env, obj, mid, _s); }}\n",
                     .{ .name = m.name },
@@ -8898,6 +8945,7 @@ const StructMarshalGenerator = struct {
                 "       jmethodID _add = (*env)->GetMethodID(env, _lc, \"add\", \"(Ljava/lang/Object;)Z\");\n" ++
                 "       for (int32_t _i = 0; _i < in->{[name]s}._length; _i++) {{\n" ++
                 "           jstring _s = zidl_java_from_utf8(env, in->{[name]s}._buffer[_i]);\n" ++
+                "           if ((*env)->ExceptionCheck(env)) return;\n" ++
                 "           (*env)->CallBooleanMethod(env, _l, _add, _s);\n" ++
                 "       }}\n" ++
                 "       jmethodID mid = (*env)->GetMethodID(env, cls, \"set_{[name]s}\", \"(Ljava/util/List;)V\");\n" ++
@@ -8921,6 +8969,7 @@ const StructMarshalGenerator = struct {
                 "       for (int32_t _i = 0; _i < in->{[name]s}._length; _i++) {{\n" ++
                 "           jobject _el = (*env)->NewObject(env, _ec, _ector);\n" ++
                 "           {[elem]s}_fill_java(env, &in->{[name]s}._buffer[_i], _el);\n" ++
+                "           if ((*env)->ExceptionCheck(env)) return;\n" ++
                 "           (*env)->CallBooleanMethod(env, _l, _add, _el);\n" ++
                 "       }}\n" ++
                 "       jmethodID mid = (*env)->GetMethodID(env, cls, \"set_{[name]s}\", \"(Ljava/util/List;)V\");\n" ++
@@ -9143,6 +9192,7 @@ const SeqParamMarshalGenerator = struct {
                 "    for (int32_t _i = 0; _i < _n; _i++) {{\n" ++
                 "        jstring _s = (jstring)(*env)->CallObjectMethod(env, list, _get, _i);\n" ++
                 "        out->_buffer[_i] = zidl_java_to_utf8(env, _s, zidl_java_alloc);\n" ++
+                "        if ((*env)->ExceptionCheck(env)) {{ out->_length = _i + 1; return; }}\n" ++
                 "    }}\n}}\n\n",
             .{ .c = c_name },
         );
@@ -9155,6 +9205,7 @@ const SeqParamMarshalGenerator = struct {
                 "    jmethodID _add = (*env)->GetMethodID(env, _lc, \"add\", \"(Ljava/lang/Object;)Z\");\n" ++
                 "    for (int32_t _i = 0; _i < in->_length; _i++) {{\n" ++
                 "        jstring _s = zidl_java_from_utf8(env, in->_buffer[_i]);\n" ++
+                "        if ((*env)->ExceptionCheck(env)) return;\n" ++
                 "        (*env)->CallBooleanMethod(env, list, _add, _s);\n" ++
                 "    }}\n}}\n\n",
             .{ .c = c_name },
@@ -9279,7 +9330,9 @@ const SeqParamMarshalGenerator = struct {
                 "    out->_length = _n; out->_maximum = _n; out->_release = _n > 0;\n" ++
                 "    for (int32_t _i = 0; _i < _n; _i++) {{\n" ++
                 "        jobject _el = (*env)->CallObjectMethod(env, list, _get, _i);\n" ++
+                "        memset(&out->_buffer[_i], 0, sizeof(*out->_buffer));\n" ++
                 "        {[elem]s}_from_java(env, _el, &out->_buffer[_i]);\n" ++
+                "        if ((*env)->ExceptionCheck(env)) {{ out->_length = _i + 1; return; }}\n" ++
                 "    }}\n}}\n\n",
             .{ .c = c_name, .elem = elem_c },
         );
@@ -9308,6 +9361,7 @@ const SeqParamMarshalGenerator = struct {
                 "    for (int32_t _i = 0; _i < in->_length; _i++) {{\n" ++
                 "        jobject _el = (*env)->NewObject(env, _ec, _ector);\n" ++
                 "        {[elem]s}_fill_java(env, &in->_buffer[_i], _el);\n" ++
+                "        if ((*env)->ExceptionCheck(env)) return;\n" ++
                 "        (*env)->CallBooleanMethod(env, list, _add, _el);\n" ++
                 "    }}\n}}\n\n",
             .{ .c = c_name, .elem = elem_c, .bin = elem_bin },
@@ -12395,6 +12449,7 @@ test "java: raw-loan read ops carry native loan identity through the impl and JN
         \\    JNIEnv *env, jobject self, jlong ptr, jobject cdr_payloads, jobject key_hashes, jobject sample_infos, jint instance_handle, jobject a_condition, jint sample_states, jint view_states, jint instance_states, jint max_samples)
         \\{
         \\    (void)self;
+        \\    void *_n_a_condition = zidl_java_unbox(env, a_condition);
         \\    Foo_OctetSeqSeq _c_cdr_payloads; memset(&_c_cdr_payloads, 0, sizeof(_c_cdr_payloads)); Foo_OctetSeqSeq_from_java(env, cdr_payloads, &_c_cdr_payloads);
     ) != null);
 }

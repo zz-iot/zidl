@@ -563,10 +563,12 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_f64_val", "()D"); out->f64_val = (*env)->CallDoubleMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_str", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->str = zidl_java_to_utf8(env, _s, zidl_java_alloc); }
+       out->str = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_bstr", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->bstr = zidl_java_to_utf8(env, _s, zidl_java_alloc); }
+       out->bstr = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nums", "()Ljava/util/List;");
        jobject _l = (*env)->CallObjectMethod(env, obj, mid);
        jclass _lc = (*env)->GetObjectClass(env, _l);
@@ -591,7 +593,8 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
        out->clr = (*env)->CallIntMethod(env, _e, _gv); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nested", "()LTypes$Point;");
        jobject _m = (*env)->CallObjectMethod(env, obj, mid);
-       Point_from_java(env, _m, &out->nested); }
+       Point_from_java(env, _m, &out->nested);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
@@ -608,9 +611,11 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f32_val", "(F)V"); (*env)->CallFloatMethod(env, obj, mid, in->f32_val); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f64_val", "(D)V"); (*env)->CallDoubleMethod(env, obj, mid, in->f64_val); }
     { jstring _s = zidl_java_from_utf8(env, in->str ? in->str : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_str", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
     { jstring _s = zidl_java_from_utf8(env, in->bstr ? in->bstr : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_bstr", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
     { jclass _lc = (*env)->FindClass(env, "java/util/ArrayList");
@@ -638,6 +643,7 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
        jmethodID _ctor = (*env)->GetMethodID(env, _mc, "<init>", "()V");
        jobject _m = (*env)->NewObject(env, _mc, _ctor);
        Point_fill_java(env, &in->nested, _m);
+       if ((*env)->ExceptionCheck(env)) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_nested", "(LTypes$Point;)V");
        (*env)->CallVoidMethod(env, obj, mid, _m); }
 }
@@ -647,13 +653,15 @@ void Frame_from_java(JNIEnv *env, jobject obj, Frame *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_seq_num", "()I"); out->seq_num = (*env)->CallIntMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_topic", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->topic = zidl_java_to_utf8(env, _s, zidl_java_alloc); }
+       out->topic = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Frame_fill_java(JNIEnv *env, const Frame *in, jobject obj) {
     jclass cls = (*env)->GetObjectClass(env, obj);
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_seq_num", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->seq_num); }
     { jstring _s = zidl_java_from_utf8(env, in->topic ? in->topic : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_topic", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
 }
@@ -663,13 +671,15 @@ void Beacon_from_java(JNIEnv *env, jobject obj, Beacon *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_id", "()I"); out->id = (*env)->CallIntMethod(env, obj, mid); }
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_payload", "()Ljava/lang/String;");
        jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->payload = zidl_java_to_utf8(env, _s, zidl_java_alloc); }
+       out->payload = zidl_java_to_utf8(env, _s, zidl_java_alloc);
+       if ((*env)->ExceptionCheck(env)) return; }
 }
 
 void Beacon_fill_java(JNIEnv *env, const Beacon *in, jobject obj) {
     jclass cls = (*env)->GetObjectClass(env, obj);
     { jmethodID mid = (*env)->GetMethodID(env, cls, "set_id", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->id); }
     { jstring _s = zidl_java_from_utf8(env, in->payload ? in->payload : "");
+       if (_s == NULL) return;
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_payload", "(Ljava/lang/String;)V");
        (*env)->CallVoidMethod(env, obj, mid, _s); }
 }
@@ -731,6 +741,10 @@ JNIEXPORT jstring JNICALL Java_GreeterImpl_n_1greet(
 {
     (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return 0;
+    }
     const char *_rets = (const char *)Greeter_greet((void *)(intptr_t)ptr, _cs_name);
     free(_cs_name);
     return zidl_java_from_utf8(env, _rets);
@@ -798,6 +812,10 @@ JNIEXPORT jstring JNICALL Java_AdvancedGreeterImpl_n_1greet(
 {
     (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return 0;
+    }
     const char *_rets = (const char *)AdvancedGreeter_greet((void *)(intptr_t)ptr, _cs_name);
     free(_cs_name);
     return zidl_java_from_utf8(env, _rets);
@@ -815,6 +833,10 @@ JNIEXPORT void JNICALL Java_AdvancedGreeterImpl_n_1greetAdvanced(
 {
     (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
+    if ((*env)->ExceptionCheck(env)) {
+        free(_cs_name);
+        return;
+    }
     AdvancedGreeter_greetAdvanced((void *)(intptr_t)ptr, _cs_name);
     free(_cs_name);
 }

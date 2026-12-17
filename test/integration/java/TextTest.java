@@ -13,6 +13,8 @@ public class TextTest {
     static { System.loadLibrary("text_jni"); }
 
     static native long nGetEcho();
+    static native void nFailConversion(int at);
+    static native int[] nStopFailing();
 
     static final String EMOJI = "caf\u00e9 \u65e5\u672c \ud83d\ude00!";
 
@@ -111,6 +113,15 @@ public class TextTest {
         checkEquals(EMOJI, noteCopy.get_title(), "string member read back");
         checkEquals(names, noteCopy.get_tags(), "sequence member read back");
 
+        Text.Strings.Book book = book(note);
+        Text.Strings.Book bookCopy = new Text.Strings.Book();
+        echo.copy_book(book, bookCopy);
+        checkEquals(EMOJI, bookCopy.get_cover().get_title(), "string in a nested struct");
+        checkEquals(names, bookCopy.get_pages().get(1).get_tags(), "strings in a sequence of structs");
+        List<Text.Strings.Note> notesCopy = new ArrayList<>();
+        echo.copy_notes(book.get_pages(), notesCopy);
+        checkEquals(EMOJI, notesCopy.get(1).get_title(), "string in a sequence parameter of structs");
+
         final String[] heard = { null };
         echo.call_listener(new Text.Strings.NoteListener() {
             public void on_text(String text) { heard[0] = text; }
@@ -118,11 +129,92 @@ public class TextTest {
         checkEquals(EMOJI, heard[0], "listener parameter");
     }
 
+    static Text.Strings.Book book(Text.Strings.Note note) {
+        Text.Strings.Book book = new Text.Strings.Book();
+        book.set_cover(note);
+        book.set_pages(Arrays.asList(note, note));
+        book.set_summary(EMOJI);
+        return book;
+    }
+
+    // Runs out of memory in each of `call`'s string conversions in turn: the
+    // error reaches the caller, no JNI call is made while it is pending, and
+    // a failure in the first `toNative` conversions, those of the arguments,
+    // keeps the call from the provider.
+    static void checkFailures(String what, int toNative, int total, Runnable call) {
+        for (int at = 1; at <= total + 1; at++) {
+            boolean failed = false;
+            nFailConversion(at);
+            int[] counts;
+            try {
+                call.run();
+            } catch (OutOfMemoryError e) {
+                failed = true;
+            } finally {
+                counts = nStopFailing();
+            }
+            String where = what + ", conversion " + at;
+            checkEquals(at <= total, failed, where + " fails");
+            checkEquals(0, counts[0], where + ": JNI calls with an exception pending");
+            checkEquals(at <= toNative ? 0 : 1, counts[1], where + ": calls to the provider");
+        }
+    }
+
+    static void checkOutOfMemory(Text.Strings.Echo echo) {
+        List<String> names = Arrays.asList("x", "y");
+        Text.Strings.Note note = new Text.Strings.Note();
+        note.set_title("t");
+        note.set_tags(names);
+        Text.Strings.Book book = book(note);
+
+        echo.set_caption("kept");
+        checkFailures("attribute setter", 1, 1, () -> echo.set_caption("lost"));
+        echo.set_caption("kept");
+        nFailConversion(1);
+        try {
+            echo.set_caption("lost");
+        } catch (OutOfMemoryError e) {
+        } finally {
+            nStopFailing();
+        }
+        checkEquals("kept", echo.get_caption(), "attribute after a failed set");
+
+        checkFailures("parameter and result", 1, 2, () -> echo.to_hex("a"));
+        checkFailures("struct", 3, 4, () -> echo.note_hex(note));
+        checkFailures("sequence", 2, 3, () -> echo.names_hex(names));
+        checkFailures("struct read back", 3, 6, () -> echo.copy_note(note, new Text.Strings.Note()));
+        checkFailures("sequence read back", 3, 5,
+                      () -> echo.copy_names(names, new ArrayList<>(Arrays.asList("old"))));
+        checkFailures("nested structs", 10, 20, () -> echo.copy_book(book, new Text.Strings.Book()));
+        checkFailures("sequence of structs", 9, 15,
+                      () -> echo.copy_notes(book.get_pages(), new ArrayList<>(Arrays.asList(note))));
+        checkFailures("mixed parameters", 8, 11,
+                      () -> echo.mixed_hex("h", note, names, "z", new ArrayList<>(Arrays.asList("old"))));
+
+        // The listener is neither called nor registered.
+        final int[] heard = { 0 };
+        Text.Strings.NoteListener listener = new Text.Strings.NoteListener() {
+            public void on_text(String text) { heard[0]++; }
+        };
+        nFailConversion(1);
+        int[] counts = null;
+        try {
+            echo.call_listener(listener, "a");
+        } catch (OutOfMemoryError e) {
+        } finally {
+            counts = nStopFailing();
+        }
+        check(counts[0] == 0 && counts[1] == 0 && heard[0] == 0, "a failed parameter beside a listener");
+        echo.call_listener(listener, "a");
+        checkEquals(1, heard[0], "the listener after a failed call");
+    }
+
     public static void main(String[] args) {
         System.out.println("Java JNI string integration test:");
         Text.Strings.Echo echo = new EchoImpl(nGetEcho());
         checkEveryPosition(echo);
         checkSpecial(echo);
+        checkOutOfMemory(echo);
         checkToNative(echo);
         checkFromNative(echo);
         System.out.println("All Java JNI string integration tests passed.");
