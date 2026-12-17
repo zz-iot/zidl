@@ -41,6 +41,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **Python nested-struct `@key` projection fix.** Generated Python structs now emit
   recursive `serialize_key_value` / `deserialize_key_value` codecs so key-only payloads
   exclude non-key members inside nested structs, matching Java, Rust, C, C++, and Zig.
+- **Java union discriminator width fixes.** Generated Java final and appendable unions
+  now serialize `char` and `wchar` discriminators as 1 and 2 bytes (instead of 4), and
+  read/write `@bit_bound(8)` and `@bit_bound(16)` enum discriminators at 1 and 2 bytes
+  (instead of 4), matching C, C++, Python, Rust, and Zig.
 - **Complete TypeObjects for every type, recursive types included.** A new backend-neutral
   module (`src/xtypes/`) builds minimal and complete XTypes 1.3 TypeObjects and identifiers
   for structs, unions, enums, bitmasks, bitsets and aliases, checked byte for byte against
