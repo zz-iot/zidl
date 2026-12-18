@@ -193,10 +193,7 @@ them in place through `ZIDL_CDR_VIEW_AS`, which checks both, and otherwise
 copy them with `zidl_cdr_view_copy`. Base types, `@optional` members (with the
 same `_present` bits) and all extensibilities are supported.
 
-With `--generate-zzdds-wrappers`, a typed reader also gets `take_view` and
-`return_view`, which take a sample on loan, so the view is valid until it is
-returned. A sample without valid data leaves the view zeroed; its key comes
-from `get_key_value`. Views are not generated under `--c-no-free`, because a
+Views are suppressed under `--c-no-free` because a
 view's owned members rely on the generated `_free` functions.
 
 ### Builder types
@@ -232,26 +229,6 @@ then serialize into a fixed buffer of that size, fill every element in host
 byte order, and commit, which puts them in the writer's byte order. Elements
 are not zeroed. An absent `@optional` member reserves nothing, and its
 reservation is zeroed.
-
-With `--generate-zzdds-wrappers`, a typed writer also gets
-`FooDataWriter_loan_builder`, `_publish_builder` and `_cancel_builder` over a
-`FooWriteLoan`. `loan_builder` hashes the key, counts the builder, takes a
-write loan of exactly that size and serializes into it; a bound exceeded
-before the loan is `DDS_RETCODE_BAD_PARAMETER`, and any failure after it
-returns the loan. Fill each reservation at `FooWriteLoan_data(&loan,
-&builder.member)`, then `publish_builder` commits and publishes the sample
-(`ALIVE`), ending the loan whatever it returns; `cancel_builder` ends it
-unpublished. `publish_builder_w_timestamp` publishes with a source timestamp.
-
-```c
-FooBuilder b = { .id = 7, .points = { .count = n } };
-FooWriteLoan loan;
-if (FooDataWriter_loan_builder(&writer, &b, &loan) == DDS_RETCODE_OK) {
-    float *pts = FooWriteLoan_data(&loan, &b.points);
-    fill_points(pts, n);   /* elements up to 4 bytes are aligned in a loan */
-    rc = FooDataWriter_publish_builder(&writer, &b, &loan);
-}
-```
 
 ---
 
@@ -405,8 +382,7 @@ unbounded), scalar aliases and enum/bitmask extensions. Ordinary mapped values
 include strings, arrays through typedefs, sequences, structs/unions and nested
 maps. Opaque/dynamic values and unsupported key families (including floating-point
 keys) still fail explicitly. Recursive named value types are checked without recursing forever.
-Map-bearing interface and middleware wrapper generation is a separate adapter
-slice and rejects with `UnsupportedCMapBindings` for now.
+Map-bearing interface generation rejects these types with `UnsupportedCMapBindings`.
 
 XTypes 1.3 rules (14) and (16) encode primitive maps as count + key/value pairs.
 [OMG DDSXTY14-72](https://issues.omg.org/issues/DDSXTY14-72) corrects rule (15): a non-primitive XCDR2 map uses DHEADER + count + pairs.

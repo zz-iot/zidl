@@ -114,7 +114,6 @@ Every backend receives the same `Options` struct:
 | `extern_c` | `bool` | Wrap header in `extern "C" {}` (C backend) — `--c-extern-c` |
 | `cpp_namespace` | `[]const u8` | C++: outer namespace wrapping all output |
 | `pl_cdr` | `bool` | Generate PL_CDR functions for `@mutable` types (Zig backend) — `--zig-pl-cdr` |
-| `generate_zzdds_wrappers` | `bool` | Emit typed zzdds topic wrappers for keyed, non-mutable topic structs — `--generate-zzdds-wrappers` |
 | `generate_views` | `bool` | Emit a zero-copy view type and a builder type per struct (C, C++ and Zig) — `--generate-views` |
 | `zig_generate_c_api` | `bool` | Emit Zig-backend C ABI exports for generated interface operations — `--zig-generate-c-api` |
 | `zig_generate_toml_config` | `bool` | Emit `applyToml(alloc, table: anytype) !void` per struct (Zig backend) — `--zig-generate-toml-config`. `table` is duck-typed; no compile-time dependency on any concrete TOML parser. See `docs/backend_zig.md` §TOML config application. |
@@ -200,8 +199,6 @@ to suppress features unavailable in XRCE (e.g. DHEADER emission, TypeObject).
 
 ## DDS Interfaces and zzdds Topic Wrappers
 
-`--generate-interfaces` and `--generate-zzdds-wrappers` are separate features.
-
 When `opts.generate_interfaces` is true, backends emit the language binding
 layer for IDL `interface` declarations. The full normative DDS interface IDL is
 in `docs/dcps_idl.md`. Interface declarations are emitted as Zig fat-pointer
@@ -209,20 +206,7 @@ vtable structs (see `src/backend/zig.zig`), Java interfaces plus JNI bridge
 classes, C++ abstract classes with C ABI-backed `Impl` classes, or C vtable
 structs.
 
-Typed DDS topic wrappers are opt-in via `--generate-zzdds-wrappers` and are
-implemented in the Zig, C, and C++ backends. They are generated for keyed,
-non-`@nested`, non-`@mutable` topic structs. The key DDS pattern, using the
-"implied IDL" from §2.2.2.3.9, is:
-
-For a struct `Foo`:
-- `FooTypeSupport` — registers the topic type with zzdds (C and C++ backends).
-- `FooDataWriter` — typed write/dispose/unregister operations.
-- `FooDataReader` — typed take/loaned-take operations.
-
-For Zig, the wrappers require a consuming build to provide a `dds` adapter
-module exposing a `DDS` namespace plus raw serialized write/take functions.
-This adapter targets the native DDS runtime, not the `--zig-generate-c-api`
-C export layer. C and C++ wrappers call the zzdds C ABI declared by `zzdds_c.h`.
+Typed topic wrappers are provided by [subprocess plugins](plugins.md), which receive the resolved IR alongside the backend options.
 
 When `generate_interfaces` is false, IDL `interface` declarations are emitted
 as comments/placeholders only.

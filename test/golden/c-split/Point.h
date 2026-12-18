@@ -23,6 +23,11 @@ int Point_deserialize(ZidlCdrReader *_r, Point *_v);
 int Point_skip(ZidlCdrReader *_r);
 /* Checked ordinary decode and hash; output is untouched on failure. */
 int Point_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);
+#define Point_KEY_FIELD_MASK ((uint64_t)(0))
+bool Point_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Point_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Point *_v);
+void Point_deinit_selected(Point *_v, uint64_t _want);
 
 /* XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the
  * TypeIdentifierTypeObjectPairSeq of the type and its dependencies,

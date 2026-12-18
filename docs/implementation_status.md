@@ -63,9 +63,7 @@ interface implementations.
 - Keyed structs emit C ABI helpers `Foo_serialize_key`, `Foo_deserialize_key`,
   and `Foo_compute_key_hash` using the same canonical PLAIN_CDR2 big-endian key
   hash rule as C.
-- `--generate-zzdds-wrappers` emits typed `FooTypeSupport`, `FooDataWriter`,
-  and `FooDataReader` wrappers for keyed, non-mutable topic structs. The wrappers call the
-  zzdds C ABI declared by `zzdds_c.h`.
+- The C++ backend emits selective decoding helpers for final and appendable topics.
 - `--generate-interfaces` emits abstract interface classes plus C ABI-backed
   `Impl` classes. Primitive and string operation signatures are adapted; richer
   signatures still need explicit adapter support.
@@ -108,11 +106,7 @@ interface implementations.
   this backend can't yet marshal (a bare `sequence<T>` param not inside a
   struct) generate a Java stub throwing `UnsupportedOperationException`
   instead of a native call.
-- `--generate-zzdds-wrappers`: per `@topic`-annotated struct, emits a typed
-  `<Type>DataWriter`/`<Type>DataReader` Java class (`write`/`take`/`read`)
-  over the type's own inline `serialize`/`deserialize`/`computeKeyHash`, plus
-  a `computeKeyHashFromCdr(byte[])` static helper mirroring the C backend's
-  `Foo_compute_key_hash_from_cdr`.
+- Both keyed and keyless final and appendable topics have `deserializeSelected`.
 - Package annotation: `package com.example;` header per file.
 
 **Tests:** 71 (`src/backend/java.zig`) plus a compiled-and-linked entity JNI
@@ -296,7 +290,7 @@ integration tests run as part of `zig build test`.
 
 | Feature | Status |
 |---|---|
-| C backend: `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback and `--generate-zzdds-wrappers` adapters remain explicitly rejected |
+| C backend: `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback adapters remain explicitly rejected |
 | C backend: `@optional` > 64 members | Returns `error.TooManyOptionalMembers` at codegen time |
 | C backend: `_set_` macro for array-backed `@optional` | Not emitted — use direct field assignment + manual `_present` bit update |
 | C backend: `@default` on non-optional member | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |

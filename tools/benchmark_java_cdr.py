@@ -60,9 +60,6 @@ def measure(zidl, directory, mode, flags, runtime=None):
     data = {'files': len(files), 'source_bytes': sum(p.stat().st_size for p in files),
             'helper_declarations': len(blocks),
             'helper_bytes': sum(len(body.encode()) for _, body in blocks)}
-    if '--generate-zzdds-wrappers' in flags:
-        data['classes'] = None
-        return data
     classes = generated / 'classes'
     classes.mkdir()
     runtime_cp = ['-cp', runtime] if runtime and '--no-typesupport' not in flags else []
@@ -116,9 +113,7 @@ def main():
                   'benchmark_sha256': hashlib.sha256((FIXTURE / 'Benchmark.java.in').read_bytes()).hexdigest()}
         modes = {'single': [], 'split': ['--split-files'],
                  'single_types': ['--no-typesupport'],
-                 'split_types': ['--split-files', '--no-typesupport'],
-                 'single_wrappers': ['--generate-zzdds-wrappers'],
-                 'split_wrappers': ['--split-files', '--generate-zzdds-wrappers']}
+                 'split_types': ['--split-files', '--no-typesupport']}
         for mode, flags in modes.items():
             report['sizes'][mode] = measure(zidl, directory, mode, flags, runtime)
         for fork in range(args.forks):

@@ -187,9 +187,6 @@ pub fn generateSplitFiles(
         if (!opts.no_typesupport or opts.pl_cdr or opts.zig_generate_authoring or opts.zig_generate_c_api or opts.zig_provider_module.len > 0 or itemsHaveCallbackInterfaceOperations(m.items) or gen.itemsNeedLifecycleRuntime(m.items)) {
             try gen.emitCdrImports();
         }
-        if (opts.generate_zzdds_wrappers and !opts.no_typesupport and itemsHaveTopicTypes(m.items)) {
-            try gen.write("const _zzdds = @import(\"zzdds\");\n");
-        }
         // Import each module imported by the IDL source file so that
         // cross-module type references (e.g. `DDS.SomeType`) resolve.
         for (spec.imports) |imp_name| {
@@ -243,9 +240,6 @@ pub fn generateSplitFiles(
         try gen.write("const std = @import(\"std\");\n");
         if (!opts.no_typesupport or opts.pl_cdr or opts.zig_generate_authoring or opts.zig_generate_c_api or opts.zig_provider_module.len > 0 or itemsHaveCallbackInterfaceOperations(non_module.items) or gen.itemsNeedLifecycleRuntime(non_module.items)) {
             try gen.emitCdrImports();
-        }
-        if (opts.generate_zzdds_wrappers and !opts.no_typesupport and itemsHaveTopicTypes(non_module.items)) {
-            try gen.write("const _zzdds = @import(\"zzdds\");\n");
         }
         try gen.write("\n");
         try gen.emitCApiMirrorPreamble();
@@ -398,9 +392,6 @@ const Generator = struct {
         try self.write("const std = @import(\"std\");\n");
         if (!self.opts.no_typesupport or self.opts.pl_cdr or self.opts.zig_generate_authoring or self.opts.zig_generate_c_api or self.opts.zig_provider_module.len > 0 or itemsHaveCallbackInterfaceOperations(spec.items) or self.itemsNeedLifecycleRuntime(spec.items)) {
             try self.emitCdrImports();
-        }
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveTopicTypes(spec.items)) {
-            try self.write("const _zzdds = @import(\"zzdds\");\n");
         }
         // Emit @import for each module imported via `import "file.idl";`.
         for (spec.imports) |name| {
@@ -666,9 +657,6 @@ const Generator = struct {
         }
         try self.ind();
         try self.print("}}; // {s}{s}\n\n", .{ pfx, s.name });
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and isZzddsTopicStruct(s)) {
-            try self.emitStructTypedWrapper(s);
-        }
         if (self.opts.zig_generate_c_api and (self.structNeedsCleanup(s) or structHasBinary128Sequence(s))) {
             try self.emitStructCApiFree(s);
         }
@@ -4869,68 +4857,6 @@ const Generator = struct {
         try self.print("{s}out.{s} = {s};\n", .{ indent, m.name, opt_var });
     }
 
-    /// The DataReader's `take_view` and the `ViewSample` it returns: a
-    /// sample taken on loan with a view of it, which `deinit` frees and ends.
-    fn emitReaderTakeView(self: *Generator, type_name: []const u8) !void {
-        try self.write("\n");
-        try self.ind();
-        try self.print("    /// A sample taken on loan with a view of it (`{s}.View`), valid until\n", .{type_name});
-        try self.ind();
-        try self.write("    /// `deinit`, which frees what the view owns and ends the loan.\n");
-        try self.ind();
-        try self.write("    pub const ViewSample = struct {\n");
-        try self.ind();
-        try self.print("        view: {s}.View = .{{}},\n", .{type_name});
-        try self.ind();
-        try self.write("        info: _zzdds.DDS.SampleInfo,\n");
-        try self.ind();
-        try self.write("        raw: _zzdds.OwnedRawSample,\n");
-        try self.ind();
-        try self.write("        alloc: std.mem.Allocator,\n\n");
-        try self.ind();
-        try self.write("        pub fn deinit(self: *@This()) void {\n");
-        try self.ind();
-        try self.write("            self.view.deinit(self.alloc);\n");
-        try self.ind();
-        try self.write("            self.raw.deinit();\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.write("    };\n\n");
-        try self.ind();
-        try self.write("    /// Takes one sample on loan and decodes a view of it, or null without one.\n");
-        try self.ind();
-        try self.write("    /// A sample without valid data has an empty view (its key: get_key_value).\n");
-        try self.ind();
-        try self.write("    /// A sample whose view does not decode is ended failed, for the reader's policy.\n");
-        try self.ind();
-        try self.write("    pub fn take_view(self: @This()) !?ViewSample {\n");
-        try self.ind();
-        try self.write("        var _raw = _zzdds.takeRaw(self._dr) orelse return null;\n");
-        try self.ind();
-        try self.write("        errdefer {\n");
-        try self.ind();
-        try self.write("            _raw.failed = true;\n");
-        try self.ind();
-        try self.write("            _raw.deinit();\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.write("        var _sample: ViewSample = .{ .info = _raw.info, .raw = _raw, .alloc = self._alloc };\n");
-        try self.ind();
-        try self.write("        if (_raw.info.valid_data) {\n");
-        try self.ind();
-        try self.write("            var _r = try zidl_cdr.CdrReader.init(_raw.data);\n");
-        try self.ind();
-        try self.print("            try {s}.deserializeView(&_sample.view, &_r, self._alloc);\n", .{type_name});
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.write("        return _sample;\n");
-        try self.ind();
-        try self.write("    }\n");
-    }
-
     /// Decode the exact optional payload type, including inherited fields.
     fn emitOptionalMemberDecode(self: *Generator, m: ir.StructMember, indent: []const u8) !void {
         const opt_var = try std.fmt.allocPrint(self.alloc, "_opt_{s}", .{m.name[if (std.mem.lastIndexOfScalar(u8, m.name, '.')) |i| i + 1 else 0..]});
@@ -5300,6 +5226,10 @@ const Generator = struct {
         const previous = self.wire_key;
         self.wire_key = projection;
         defer self.wire_key = previous;
+        if (wire_fields.len == 0) {
+            try self.write("        _ = value;\n");
+            if (!mutable and !appendable) try self.write("        _ = writer;\n");
+        }
         if (mutable) return self.emitMutableStructWrite(s, projection);
         if (appendable) {
             try self.ind();
@@ -5365,6 +5295,10 @@ const Generator = struct {
         const struct_has_deinit = self.structNeedsCleanup(s);
         try self.ind();
         try self.print("    pub fn {s}(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {{\n", .{if (projection) "deserializeKeyValueInto" else "deserializeInto"});
+        if (wire_fields.len == 0) {
+            try self.write("        out.* = .{};\n");
+            if (!mutable and !appendable) try self.write("        _ = reader;\n");
+        }
         if (struct_has_deinit and !projection) {
             // A mid-decode error leaves `out` self-cleaning instead of relying
             // on the caller's `defer out.deinit(alloc)` idiom — safe because
@@ -5498,6 +5432,7 @@ const Generator = struct {
         // skip (allocation-free fast-forward over one full serialized sample)
         try self.ind();
         try self.write("    /// Structural traversal only; success is not sample admission.\n    pub fn skip(reader: anytype) !void {\n");
+        if (!mutable and !appendable and s.members.len == 0 and s.base == null) try self.write("        _ = reader;\n");
         if (mutable) {
             try self.ind();
             try self.write("        const _end = try reader.readMutableDheader();\n");
@@ -5568,82 +5503,14 @@ const Generator = struct {
             try self.write("    }\n");
 
             self.wire_key = previous_wire_key;
-            if (self.opts.generate_zzdds_wrappers and isZzddsTopicStruct(s)) {
+            if (interface.supportsSelection(s)) {
                 try self.emitComputeKeyHashFromCdr(s);
                 try self.emitComputeKeyHashFromCdrKeyOnly(s);
-                try self.emitGetFieldFromCdr(s);
                 try self.emitSelectiveFns(s);
                 try self.emitKeyCdrFns(s);
             }
-        } else if (self.opts.generate_zzdds_wrappers and isZzddsTopicStruct(s)) {
-            // Keyless topic type but --generate-zzdds-wrappers was requested:
-            // emit trivial key helpers so emitStructTypedWrapper's
-            // register_instance/get_key_value/lookup_instance/computeKeyHash-
-            // based codegen works unchanged for keyless structs too, instead
-            // of forking that codegen on has_key. Per DDS 1.4 2.2.2.1 a
-            // keyless Topic is exactly one instance regardless of content, so
-            // the key-only wire payload is legitimately empty and the
-            // instance-identity hash is always the same constant value. This
-            // is a different, zzdds-internal hash from the optional RTPS
-            // PID_KEY_HASH wire hint (DDSI-RTPS 2.5 9.6.4.3/8.7.10, "a hint
-            // ... not the authoritative" identity), which zzdds is free to
-            // compute -- or skip -- independently of this one.
-            try self.write("\n");
-            try self.ind();
-            try self.write("    pub fn serializeKey(writer: anytype, value: @This()) !void {\n");
-            try self.ind();
-            try self.write("        _ = value;\n");
-            if (appendable) {
-                try self.ind();
-                try self.write("        const _dh = try writer.reserveDheaderMaybe();\n");
-                try self.ind();
-                try self.write("        try writer.patchDheaderMaybeChecked(_dh);\n");
-            } else {
-                // Non-appendable keyless struct: no DHEADER, so `writer` is
-                // genuinely unreferenced -- same "conditionally discard,
-                // don't assume" class of bug as emitGetFieldFromCdr's
-                // `field`/`scratch` fix (found by the compile-check in
-                // test/integration/zig_wrapper_contract, which actually
-                // compiles generated --generate-zzdds-wrappers output
-                // instead of only substring-matching it).
-                try self.ind();
-                try self.write("        _ = writer;\n");
-            }
-            try self.ind();
-            try self.write("    }\n");
-
-            try self.write("\n");
-            try self.ind();
-            try self.write("    pub fn deserializeKeyInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {\n");
-            try self.ind();
-            try self.write("        _ = out;\n");
-            try self.ind();
-            try self.write("        _ = allocator;\n");
-            if (appendable) {
-                try self.emitReaderWindow("        ", "if (reader.isXcdr2()) try reader.readMutableDheader() else null");
-            } else {
-                // See serializeKey's matching comment above.
-                try self.ind();
-                try self.write("        _ = reader;\n");
-            }
-            try self.ind();
-            try self.write("    }\n");
-
-            try self.write("\n");
-            try self.ind();
-            try self.write("    pub fn computeKeyHash(value: *const @This()) [16]u8 {\n");
-            try self.ind();
-            try self.write("        _ = value;\n");
-            try self.ind();
-            try self.write("        return std.mem.zeroes([16]u8);\n");
-            try self.ind();
-            try self.write("    }\n");
-
-            try self.emitComputeKeyHashFromCdr(s);
-            try self.emitComputeKeyHashFromCdrKeyOnly(s);
-            try self.emitGetFieldFromCdr(s);
+        } else if (interface.supportsSelection(s)) {
             try self.emitSelectiveFns(s);
-            try self.emitKeyCdrFns(s);
         }
 
         // PL_CDR functions (only for @mutable types when --zig-pl-cdr is set)
@@ -5900,11 +5767,7 @@ const Generator = struct {
     }
 
     /// Emit `computeKeyHashFromCdr`, the Zig-backend equivalent of the C/C++
-    /// backends' generated `{Type}_compute_key_hash_from_cdr` -- a function
-    /// matching zzdds's `TypeSupport.compute_key_hash` callback shape exactly
-    /// (`fn (ctx: *anyopaque, payload: []const u8) [16]u8`), so a struct's
-    /// zidl-generated code can be passed directly to `_zzdds.registerTypeSupport`
-    /// without the caller hand-writing the CDR-deserialize-then-hash glue.
+    /// backends' generated `{Type}_compute_key_hash_from_cdr`.
     ///
     /// Contract: `payload` is a **complete serialized sample** (an ALIVE
     /// write), not a key-only payload. Uses `deserializeSelected(KEY_FIELD_MASK)`
@@ -5954,12 +5817,7 @@ const Generator = struct {
         try self.write("    }\n");
     }
 
-    /// Emit `keyCdr`, a value's key-only CDR with its encapsulation header as
-    /// a dispose carries it (register_instance passes it to zzdds), and
-    /// `projectKeyFromCdr`, zzdds's key projection (`TypeSupport.key_projection`):
-    /// a complete sample's key members, decoded and encoded key-only in the
-    /// sample's XCDR version, so that an instance keeps its key rather than
-    /// its first sample.
+    /// Emit key-only CDR and project complete samples into the same XCDR version.
     fn emitKeyCdrFns(self: *Generator, s: *const ir.Struct) !void {
         const header = switch (s.annotations.extensibility) {
             .final => "writeEncapHeader",
@@ -6001,7 +5859,7 @@ const Generator = struct {
         try self.write("    }\n");
         try self.write("\n");
         try self.ind();
-        try self.write("    /// zzdds's key projection: a complete sample's key-only CDR, or null.\n");
+        try self.write("    /// A complete sample's key-only CDR, or null.\n");
         try self.ind();
         try self.write("    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {\n");
         try self.ind();
@@ -6052,132 +5910,6 @@ const Generator = struct {
         try self.write("    }\n");
     }
 
-    /// Emit `getFieldFromCdr`, the Zig-backend equivalent of the C/C++
-    /// backends' generated `{Type}_get_field_from_cdr` -- matches
-    /// `TypeSupport.get_field`'s callback shape exactly (`fn (ctx: *anyopaque,
-    /// payload: []const u8, field: []const u8, scratch: []u8)
-    /// ?zzdds.dcps.filter.FilterValue`), so this struct's generated code can
-    /// be registered directly and get real, automatic ContentFilteredTopic
-    /// filtering from zzdds's own reader-side `cft_filter` — no app-side
-    /// re-check needed (see zzdds/CHANGELOG.md, 2026-08-06, for why this is a
-    /// real fix, not a style preference: `TypeSupport.get_field` existed but no
-    /// binding ever populated it).
-    ///
-    /// This projects the requested field via `deserializeSelected`, structurally
-    /// skipping other fields. A returned filter value does not validate the full
-    /// sample and must not be used as an admission decision.
-    fn emitGetFieldFromCdr(self: *Generator, s: *const ir.Struct) !void {
-        const needs_cleanup = self.structNeedsCleanup(s);
-        try self.write("\n");
-        try self.ind();
-        try self.write("    /// Field extraction only; a returned value is not sample admission.\n    pub fn getFieldFromCdr(ctx: *anyopaque, payload: []const u8, field: []const u8, scratch: []u8) ?_zzdds.dcps.filter.FilterValue {\n");
-        // `field` is always used now (fieldIndex(field) below). `scratch` is
-        // referenced only by string_like members' scratch-copy -- a struct
-        // with no string_like member leaves it unreferenced, which Zig
-        // rejects as an unused parameter (a real bug found building
-        // zzdds-examples' `presence` example against a single-int struct),
-        // so pre-scan and discard it only when genuinely unused (Zig equally
-        // rejects `_ = x;` when x *is* used later).
-        var has_scratch_use = false;
-        for (s.members) |m| {
-            if (m.dimensions.len > 0) continue;
-            switch (classifyFilterFieldKind(m.type_ref)) {
-                .string_like, .wstring_like => has_scratch_use = true,
-                else => {},
-            }
-        }
-        if (!has_scratch_use) {
-            try self.ind();
-            try self.write("        _ = scratch;\n");
-        }
-        try self.ind();
-        try self.write("        const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));\n");
-        try self.ind();
-        try self.write("        var _reader = zidl_cdr.CdrReader.init(payload) catch return null;\n");
-        // Decode only the referenced field, skipping every other member (a
-        // filter never needs more than one field per getFieldFromCdr call).
-        try self.ind();
-        try self.write("        const _mask: FieldMask = if (@This().fieldIndex(field)) |_i| (@as(FieldMask, 1) << _i) else 0;\n");
-        try self.ind();
-        try self.write("        var _v: @This() = undefined;\n");
-        if (needs_cleanup) {
-            try self.ind();
-            try self.write("        defer _v.deinitSelected(_mask, allocator.*);\n");
-        }
-        try self.ind();
-        try self.write("        @This().deserializeSelected(&_reader, _mask, &_v, allocator.*) catch return null;\n");
-        for (s.members) |m| {
-            if (m.dimensions.len > 0) continue; // array member: not a simple filterable field
-            const access = if (m.annotations.is_optional) try std.fmt.allocPrint(self.alloc, "{s}.?", .{m.name}) else try self.alloc.dupe(u8, m.name);
-            defer self.alloc.free(access);
-            if (m.annotations.is_optional and classifyFilterFieldKind(m.type_ref) != .skip) {
-                try self.ind();
-                try self.print("        if (std.mem.eql(u8, field, \"{s}\") and _v.{s} == null) return null;\n", .{ m.name, m.name });
-            }
-            switch (classifyFilterFieldKind(m.type_ref)) {
-                .skip => continue,
-                .int_like => {
-                    const expr = try intFieldExpr(self.alloc, m.type_ref, access);
-                    defer self.alloc.free(expr);
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .int = {s} }};\n", .{ m.name, expr });
-                },
-                .uint_like => {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .uint = @intCast(_v.{s}) }};\n", .{ m.name, access });
-                },
-                .float32 => {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float32 = _v.{s} }};\n", .{ m.name, access });
-                },
-                .float64 => {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float = _v.{s} }};\n", .{ m.name, access });
-                },
-                .float128 => {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) return .{{ .float128 = _v.{s} }};\n", .{ m.name, access });
-                },
-                .string_like => |bound| {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) {{\n", .{m.name});
-                    try self.ind();
-                    if (bound != null) {
-                        try self.print("            const _s = _v.{s}.slice();\n", .{access});
-                    } else {
-                        try self.print("            const _s = _v.{s};\n", .{access});
-                    }
-                    try self.ind();
-                    try self.write("            if (_s.len > scratch.len) return null;\n");
-                    try self.ind();
-                    try self.write("            @memcpy(scratch[0.._s.len], _s);\n");
-                    try self.ind();
-                    try self.write("            return .{ .string = scratch[0.._s.len] };\n");
-                    try self.ind();
-                    try self.write("        }\n");
-                },
-                .wstring_like => |bound| {
-                    try self.ind();
-                    try self.print("        if (std.mem.eql(u8, field, \"{s}\")) {{\n", .{m.name});
-                    try self.ind();
-                    if (bound != null) {
-                        try self.print("            const _ws = _v.{s}.slice();\n", .{access});
-                    } else {
-                        try self.print("            const _ws = _v.{s};\n", .{access});
-                    }
-                    try self.ind();
-                    try self.write("            return .{ .string = zidl_cdr.utf16ToUtf8(_ws, scratch) orelse return null };\n");
-                    try self.ind();
-                    try self.write("        }\n");
-                },
-            }
-        }
-        try self.ind();
-        try self.write("        return null;\n");
-        try self.ind();
-        try self.write("    }\n");
-    }
-
     /// Emit the selective-parse family for a Topic struct:
     ///
     ///   pub const FieldMask = u64;                  // member index -> bit
@@ -6202,9 +5934,7 @@ const Generator = struct {
     fn emitSelectiveFns(self: *Generator, s: *const ir.Struct) !void {
         const ext = s.annotations.extensibility;
         const appendable = ext == .appendable;
-        const has_base = s.base != null;
-        const too_many = s.members.len > 64;
-        const fallback = has_base or too_many;
+        const fallback = !interface.usesFieldMask(s);
         const needs_cleanup = self.structNeedsCleanup(s);
         const needs_alloc = blk: {
             for (s.members) |m| if (typeRefNeedsAllocator(m.type_ref)) break :blk true;
@@ -6321,730 +6051,6 @@ const Generator = struct {
         }
         try self.ind();
         try self.write("    }\n");
-    }
-
-    /// The rest of a generated `get_key_value`, after `_kv` (an owned copy
-    /// of the key zzdds keeps: key-only CDR, or a complete sample for a type
-    /// without a key projection): decode its @key members into a temporary,
-    /// swap them into `key_holder` and free the temporary, which then holds
-    /// `key_holder`'s old key values. DDS 1.4 §2.2.2.4.2.9 fills only the key
-    /// fields; the others are left as they were, and a failed decode leaks
-    /// nothing. So `key_holder`'s key members must be ones the wrapper's
-    /// allocator may free: default (empty) or allocated by it, as anything
-    /// its `deinit` frees. A failed decode returns its own error, as the
-    /// other decoding operations do.
-    fn emitGetKeyValueDecode(self: *Generator, s: *const ir.Struct, type_name: []const u8) !void {
-        try self.ind();
-        try self.write("        defer self._alloc.free(_kv.payload);\n");
-        try self.ind();
-        try self.write("        var _r = try zidl_cdr.CdrReader.init(_kv.payload);\n");
-        try self.ind();
-        try self.print("        var _tmp: {s} = .{{}};\n", .{type_name});
-        // Any owning member, a string key included, is freed with it.
-        if (self.structNeedsCleanup(s)) {
-            try self.ind();
-            try self.write("        defer _tmp.deinit(self._alloc);\n");
-        }
-        try self.ind();
-        try self.print("        if (_kv.key_only) try {s}.deserializeKeyInto(&_tmp, &_r, self._alloc) else try {s}.deserializeSelected(&_r, {s}.KEY_FIELD_MASK, &_tmp, self._alloc);\n", .{ type_name, type_name, type_name });
-        if (try self.emitSwapKeyMembers(s, "") == 0) {
-            // A keyless type has no key fields to fill.
-            try self.ind();
-            try self.write("        _ = key_holder;\n");
-        }
-        try self.ind();
-        try self.write("    }\n");
-    }
-
-    /// Returns how many key members it swapped.
-    fn emitSwapKeyMembers(self: *Generator, s: *const ir.Struct, prefix: []const u8) !usize {
-        var n: usize = 0;
-        if (s.base) |base| switch (base) {
-            .struct_ => |b| {
-                const p = try std.fmt.allocPrint(self.alloc, "{s}_base.", .{prefix});
-                defer self.alloc.free(p);
-                n += try self.emitSwapKeyMembers(b, p);
-            },
-            else => {},
-        };
-        for (s.members) |m| {
-            if (!m.annotations.is_key) continue;
-            try self.ind();
-            try self.print("        std.mem.swap(@TypeOf(_tmp.{s}{s}), &key_holder.{s}{s}, &_tmp.{s}{s});\n", .{ prefix, m.name, prefix, m.name, prefix, m.name });
-            n += 1;
-        }
-        return n;
-    }
-
-    // ── Typed DataWriter / DataReader wrappers ────────────────────────────────
-
-    /// Emit `FooTypeSupport.register`, the Zig equivalent of the C and C++
-    /// backends' `{Type}TypeSupport_register`: it registers every generated
-    /// zzdds callback for `s` (key hash, key-only key hash, field getter,
-    /// key projection, `has_key`) under the type's IDL name, so that a Zig
-    /// application cannot leave one out by assembling the TypeSupport by
-    /// hand. The registration owns a copy of the caller's allocator as its
-    /// `ctx` (which `computeKeyHashFromCdr` decodes variable-length keys
-    /// with) and frees it in `deinit`. The projection's own `ctx` is unused
-    /// by `projectKeyFromCdr`, so it outlives the participant as zzdds
-    /// requires.
-    fn emitStructTypeSupport(self: *Generator, s: *const ir.Struct, type_name: []const u8) !void {
-        try self.ind();
-        try self.print("/// {s}'s zzdds type support: every generated callback, registered as\n", .{type_name});
-        try self.ind();
-        try self.print("/// C's `{s}TypeSupport_register` registers them.\n", .{type_name});
-        try self.ind();
-        try self.print("pub const {s}TypeSupport = struct {{\n", .{type_name});
-        try self.ind();
-        try self.print("    /// Registers the type under `type_name`, or its IDL name \"{s}\" when null.\n", .{s.qualified_name});
-        try self.ind();
-        try self.write("    /// `allocator` decodes variable-length key members; the registration keeps\n");
-        try self.ind();
-        try self.write("    /// a copy of it and releases the copy with itself. False when that copy\n");
-        try self.ind();
-        try self.write("    /// cannot be allocated or the participant refuses the registration.\n");
-        try self.ind();
-        try self.write("    pub fn register(participant: _zzdds.DDS.DomainParticipant, type_name: ?[]const u8, allocator: std.mem.Allocator) bool {\n");
-        try self.ind();
-        try self.write("        const ctx = allocator.create(std.mem.Allocator) catch return false;\n");
-        try self.ind();
-        try self.write("        ctx.* = allocator;\n");
-        try self.ind();
-        try self.print("        return _zzdds.registerTypeSupport(participant, type_name orelse \"{s}\", .{{\n", .{s.qualified_name});
-        try self.ind();
-        try self.write("            .ctx = ctx,\n");
-        try self.ind();
-        try self.print("            .compute_key_hash = {s}.computeKeyHashFromCdr,\n", .{type_name});
-        try self.ind();
-        try self.print("            .compute_key_hash_key_only = {s}.computeKeyHashFromCdrKeyOnly,\n", .{type_name});
-        try self.ind();
-        try self.print("            .has_key = {s}.has_key,\n", .{type_name});
-        try self.ind();
-        try self.print("            .get_field = {s}.getFieldFromCdr,\n", .{type_name});
-        try self.ind();
-        try self.write("            .deinit = release,\n");
-        try self.ind();
-        try self.write("            // A generated projection uses no context, so none need outlive the participant.\n");
-        try self.ind();
-        try self.print("            .key_projection = .{{ .ctx = undefined, .project = {s}.projectKeyFromCdr }},\n", .{type_name});
-        try self.ind();
-        try self.write("        });\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    fn release(ctx: *anyopaque) void {\n");
-        try self.ind();
-        try self.write("        const allocator: *std.mem.Allocator = @ptrCast(@alignCast(ctx));\n");
-        try self.ind();
-        try self.write("        allocator.*.destroy(allocator);\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.ind();
-        try self.write("};\n\n");
-    }
-
-    /// Emit `FooDataWriter` and `FooDataReader` structs for `s` when it is a
-    /// usable Topic type (see isZzddsTopicStruct — not @mutable, not nested;
-    /// keyed or keyless, both are spec-legitimate Topic types per DDS 1.4
-    /// 2.2.2.1). These are the generated equivalents of what the DDS-DCPS
-    /// spec (Annex A) calls `FooDataWriter` / `FooDataReader`. For a keyless
-    /// `s`, computeKeyHash/serializeKey/deserializeKeyInto are still emitted
-    /// (see emitStructSerializeFns' `--generate-zzdds-wrappers` branch) —
-    /// trivially, since there's no key data — so this function's codegen
-    /// doesn't need to fork on has_key at all.
-    ///
-    /// The `dds` module adapter contract (must be provided by the consuming build):
-    ///   - `_dds.DDS.DataWriter`, `_dds.DDS.DataReader`
-    ///   - `_dds.DDS.InstanceStateKind`, `_dds.DDS.InstanceHandle_t`
-    ///   - `_dds.WriteKind` enum: `.alive`, `.dispose`, `.unregister`
-    ///   - `_dds.loanRaw(dw, size) !WriteLoan` (its `data` to serialize into),
-    ///     `_dds.publishLoanRaw(dw, *loan, len, kind, key_hash: [16]u8) !void`,
-    ///     `_dds.publishLoanRawWithTimestamp(..., timestamp: _dds.DDS.Time_t)`
-    ///     and `_dds.returnLoanRaw(dw, *loan) void`
-    ///   - `_dds.takeRaw(dr) ?RawSample` — `.data`, `.instance_state`,
-    ///     `.instance_handle`, `.deinit() void`
-    ///   - `_dds.DDS.DomainParticipant`, `_dds.dcps.TypeSupport` and
-    ///     `_dds.registerTypeSupport(participant, type_name, ts) bool`, which
-    ///     consumes `ts` (calls its `deinit`) on failure as on success
-    fn emitStructTypedWrapper(self: *Generator, s: *const ir.Struct) !void {
-        const pfx = self.opts.type_prefix;
-        const type_name = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ pfx, s.name });
-        defer self.alloc.free(type_name);
-        const ext = s.annotations.extensibility;
-        const needs_deinit = structNeedsSeqDeinit(s);
-
-        try self.emitStructTypeSupport(s, type_name);
-
-        // ── DataWriter ────────────────────────────────────────────────────────
-        try self.ind();
-        try self.print("pub const {s}DataWriter = struct {{\n", .{type_name});
-        try self.ind();
-        try self.write("    _dw: _zzdds.DDS.DataWriter,\n");
-        try self.ind();
-        try self.write("    _alloc: std.mem.Allocator,\n");
-        try self.ind();
-        try self.write("    _xcdr2: bool,\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    pub fn init(dw: _zzdds.DDS.DataWriter, alloc: std.mem.Allocator) @This() {\n");
-        try self.ind();
-        try self.write("        return .{ ._dw = dw, ._alloc = alloc, ._xcdr2 = _zzdds.writerUsesXcdr2(dw) };\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    pub fn dataWriter(self: @This()) _zzdds.DDS.DataWriter {\n");
-        try self.ind();
-        try self.write("        return self._dw;\n");
-        try self.ind();
-        try self.write("    }\n");
-
-        // write / write_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "write", "instance_data", "alive", false, false);
-        try self.emitTypedWriterMethod(type_name, "write_w_timestamp", "instance_data", "alive", false, true);
-        // dispose / dispose_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "dispose", "instance_data", "dispose", true, false);
-        try self.emitTypedWriterMethod(type_name, "dispose_w_timestamp", "instance_data", "dispose", true, true);
-        // unregister_instance / unregister_instance_w_timestamp
-        try self.emitTypedWriterMethod(type_name, "unregister_instance", "instance_data", "unregister", true, false);
-        try self.emitTypedWriterMethod(type_name, "unregister_instance_w_timestamp", "instance_data", "unregister", true, true);
-        try self.emitWriterLoanedWrite(type_name, ext);
-        if (self.viewsEnabledZig()) try self.emitWriterLoanBuilder(type_name, ext);
-
-        // register_instance
-        try self.write("\n");
-        try self.ind();
-        // The DataWriter allocates its instance handles, so they are per writer.
-        try self.print("    pub fn register_instance(self: @This(), instance_data: {s}) _zzdds.DDS.InstanceHandle_t {{\n", .{type_name});
-        try self.ind();
-        try self.print("        const _hash = {s}.computeKeyHash(&instance_data);\n", .{type_name});
-        // The key-only CDR is the instance's key for get_key_value; if it
-        // cannot be encoded, the instance is registered without one.
-        try self.ind();
-        try self.write("        const _key = instance_data.keyCdr(self._xcdr2, self._alloc) catch return _zzdds.registerInstanceRaw(self._dw, _hash, &.{});\n");
-        try self.ind();
-        try self.write("        defer self._alloc.free(_key);\n");
-        try self.ind();
-        try self.write("        return _zzdds.registerInstanceRaw(self._dw, _hash, _key);\n");
-        try self.ind();
-        try self.write("    }\n");
-
-        // get_key_value
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn get_key_value(self: @This(), key_holder: *{s}, handle: _zzdds.DDS.InstanceHandle_t) !void {{\n", .{type_name});
-        try self.ind();
-        // zzdds copies the key it keeps for the instance (key-only CDR, or a
-        // complete sample for a type without a key projection) while it
-        // holds the writer, and returns error.AlreadyDeleted, NotEnabled or
-        // BadParameter, named for their DDS return codes.
-        try self.write("        const _kv = try _zzdds.getKeyValueWriter(self._dw, handle, self._alloc);\n");
-        try self.emitGetKeyValueDecode(s, type_name);
-
-        // lookup_instance
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn lookup_instance(self: @This(), instance_data: {s}) _zzdds.DDS.InstanceHandle_t {{\n", .{type_name});
-        try self.ind();
-        try self.print("        return _zzdds.lookupInstanceWriter(self._dw, {s}.computeKeyHash(&instance_data));\n", .{type_name});
-        try self.ind();
-        try self.write("    }\n");
-
-        try self.ind();
-        try self.print("}}; // {s}DataWriter\n\n", .{type_name});
-
-        // ── DataReader ────────────────────────────────────────────────────────
-        try self.ind();
-        try self.print("pub const {s}DataReader = struct {{\n", .{type_name});
-        try self.ind();
-        try self.write("    _dr: _zzdds.DDS.DataReader,\n");
-        try self.ind();
-        try self.write("    _alloc: std.mem.Allocator,\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    pub fn init(dr: _zzdds.DDS.DataReader, alloc: std.mem.Allocator) @This() {\n");
-        try self.ind();
-        try self.write("        return .{ ._dr = dr, ._alloc = alloc };\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    pub fn withAllocator(self: @This(), alloc: std.mem.Allocator) @This() {\n");
-        try self.ind();
-        try self.write("        return .{ ._dr = self._dr, ._alloc = alloc };\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        try self.ind();
-        try self.write("    pub fn dataReader(self: @This()) _zzdds.DDS.DataReader {\n");
-        try self.ind();
-        try self.write("        return self._dr;\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        // Use `SampledValue` rather than `Sample` to avoid shadowing an IDL
-        // type that happens to be named `Sample`.
-        try self.ind();
-        try self.write("    pub const SampledValue = struct {\n");
-        try self.ind();
-        try self.print("        value: {s},\n", .{type_name});
-        try self.ind();
-        try self.write("        info: _zzdds.DDS.SampleInfo,\n");
-        if (structNeedsSeqDeinit(s)) {
-            try self.write("\n");
-            try self.ind();
-            try self.write("        pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {\n");
-            try self.ind();
-            try self.write("            self.value.deinit(alloc);\n");
-            try self.ind();
-            try self.write("        }\n");
-        }
-        try self.ind();
-        try self.write("    };\n");
-        try self.emitReaderDecodeHelper(type_name, needs_deinit);
-        if (self.viewsEnabledZig()) try self.emitReaderTakeView(type_name);
-        try self.write("\n");
-
-        // take_next_sample
-        try self.emitReaderSingleMethod(type_name, "take_next_sample", false, false, needs_deinit);
-        // read_next_sample
-        try self.emitReaderSingleMethod(type_name, "read_next_sample", false, true, needs_deinit);
-        // take_next_instance
-        try self.emitReaderSingleMethod(type_name, "take_next_instance", true, false, needs_deinit);
-        // read_next_instance
-        try self.emitReaderSingleMethod(type_name, "read_next_instance", true, true, needs_deinit);
-        // take with masks
-        try self.emitReaderBatchMethod(type_name, "take", true, false, needs_deinit);
-        // read with masks
-        try self.emitReaderBatchMethod(type_name, "read", false, false, needs_deinit);
-        // take_instance
-        try self.emitReaderBatchMethod(type_name, "take_instance", true, true, needs_deinit);
-        // read_instance
-        try self.emitReaderBatchMethod(type_name, "read_instance", false, true, needs_deinit);
-        // take_w_condition
-        try self.emitReaderWConditionMethod(type_name, "take_w_condition", true, needs_deinit);
-        // read_w_condition
-        try self.emitReaderWConditionMethod(type_name, "read_w_condition", false, needs_deinit);
-        // take_next_instance_w_condition
-        try self.emitReaderNextInstanceWConditionMethod(type_name, "take_next_instance_w_condition", true, needs_deinit);
-        // read_next_instance_w_condition
-        try self.emitReaderNextInstanceWConditionMethod(type_name, "read_next_instance_w_condition", false, needs_deinit);
-
-        // get_key_value
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn get_key_value(self: @This(), key_holder: *{s}, handle: _zzdds.DDS.InstanceHandle_t) !void {{\n", .{type_name});
-        try self.ind();
-        // As the DataWriter's `get_key_value` above (§2.2.2.5.3.29).
-        try self.write("        const _kv = try _zzdds.getKeyValueReader(self._dr, handle, self._alloc);\n");
-        try self.emitGetKeyValueDecode(s, type_name);
-
-        // lookup_instance
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn lookup_instance(self: @This(), instance_data: {s}) ?_zzdds.DDS.InstanceHandle_t {{\n", .{type_name});
-        try self.ind();
-        try self.print("        return _zzdds.lookupInstanceReader(self._dr, {s}.computeKeyHash(&instance_data));\n", .{type_name});
-        try self.ind();
-        try self.write("    }\n");
-
-        try self.ind();
-        try self.print("}}; // {s}DataReader\n\n", .{type_name});
-    }
-
-    /// Emit a single-sample take/read method on the DataReader.
-    /// `with_instance` adds a `prev: DDS.InstanceHandle_t` parameter and calls
-    /// takeNextInstanceRaw / readNextInstanceRaw instead of takeRaw / readNextSampleRaw.
-    fn emitReaderSingleMethod(
-        self: *Generator,
-        type_name: []const u8,
-        method_name: []const u8,
-        with_instance: bool,
-        non_destructive: bool,
-        needs_deinit: bool,
-    ) !void {
-        const raw_fn = if (with_instance)
-            (if (non_destructive) "_zzdds.readNextInstanceRaw" else "_zzdds.takeNextInstanceRaw")
-        else
-            (if (non_destructive) "_zzdds.readNextSampleRaw" else "_zzdds.takeRaw");
-        const prev_param = if (with_instance) ", prev: _zzdds.DDS.InstanceHandle_t" else "";
-        const raw_arg = if (with_instance) "(self._dr, prev)" else "(self._dr)";
-        _ = needs_deinit;
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn {s}(self: @This(), data_value: *{s}, sample_info: *_zzdds.DDS.SampleInfo{s}) !bool {{\n", .{ method_name, type_name, prev_param });
-        try self.ind();
-        // A sample that does not decode is marked failed, so its loan's end
-        // gives it to the reader's policy (zzdds's two-step take): dropped,
-        // or kept undecodable.
-        try self.print("        var _raw = {s}{s} orelse return false;\n", .{ raw_fn, raw_arg });
-        try self.ind();
-        try self.write("        defer _raw.deinit();\n");
-        try self.ind();
-        try self.write("        errdefer _raw.failed = true;\n");
-        try self.ind();
-        try self.write("        sample_info.* = _raw.info;\n");
-        try self.ind();
-        try self.write("        try self._decode(data_value, _raw.data, _raw.info);\n");
-        try self.ind();
-        try self.write("        return true;\n");
-        try self.ind();
-        try self.write("    }\n");
-    }
-
-    /// Emit the DataReader's `_decode`, which every take and read uses:
-    /// decodes `data` into `value`, or its key alone for a sample without
-    /// valid data. A sample without valid data may carry its key hash alone,
-    /// with no serialized key, as RTPS allows (DDSI-RTPS 2.5 §9.6.4.3): it
-    /// decodes nothing, and its info's `instance_handle` names its instance.
-    fn emitReaderDecodeHelper(self: *Generator, type_name: []const u8, needs_deinit: bool) !void {
-        try self.write("\n");
-        try self.ind();
-        try self.print("    fn _decode(self: @This(), value: *{s}, data: []const u8, info: _zzdds.DDS.SampleInfo) !void {{\n", .{type_name});
-        try self.ind();
-        try self.write("        if (!info.valid_data and data.len == 0) return;\n");
-        try self.ind();
-        // One header check per sample, then a fast reader where there is one
-        // (docs/design/cdr-specialized-instances.md).
-        try self.write("        try zidl_cdr.readSample(_cdr_fast, void, data, _DecodeArgs{ .value = value, .alloc = self._alloc, .valid = info.valid_data }, _decodeWith);\n");
-        try self.ind();
-        try self.write("    }\n");
-        try self.write("\n");
-        try self.ind();
-        try self.print("    const _DecodeArgs = struct {{ value: *{s}, alloc: std.mem.Allocator, valid: bool }};\n", .{type_name});
-        try self.write("\n");
-        try self.ind();
-        try self.write("    fn _decodeWith(_r: anytype, a: _DecodeArgs) !void {\n");
-        try self.ind();
-        try self.write("        if (a.valid) {\n");
-        try self.ind();
-        try self.print("            try {s}.deserializeInto(a.value, _r, a.alloc);\n", .{type_name});
-        try self.ind();
-        try self.write("        } else {\n");
-        if (needs_deinit) {
-            try self.ind();
-            try self.print("            var _kv: {s} = .{{}};\n", .{type_name});
-            try self.ind();
-            try self.write("            errdefer _kv.deinit(a.alloc);\n");
-            try self.ind();
-            try self.print("            try {s}.deserializeKeyInto(&_kv, _r, a.alloc);\n", .{type_name});
-            try self.ind();
-            try self.write("            a.value.* = _kv;\n");
-        } else {
-            try self.ind();
-            try self.print("            try {s}.deserializeKeyInto(a.value, _r, a.alloc);\n", .{type_name});
-        }
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.write("    }\n");
-    }
-
-    /// Emit a multi-sample take/read method on the DataReader.
-    /// `with_instance` adds `handle: DDS.InstanceHandle_t` and passes it to the raw call.
-    fn emitReaderBatchMethod(
-        self: *Generator,
-        type_name: []const u8,
-        method_name: []const u8,
-        destructive: bool,
-        with_instance: bool,
-        needs_deinit: bool,
-    ) !void {
-        const raw_fn = if (destructive) "_zzdds.takeFilteredRaw" else "_zzdds.readFilteredRaw";
-        const ih_param = if (with_instance) ", handle: _zzdds.DDS.InstanceHandle_t" else "";
-        const ih_arg = if (with_instance) ", handle" else ", null";
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn {s}(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), max: i32, ss: _zzdds.DDS.SampleStateMask, vs: _zzdds.DDS.ViewStateMask, is: _zzdds.DDS.InstanceStateMask{s}) !bool {{\n", .{ method_name, ih_param });
-        try self.ind();
-        try self.write("        var _tmp: std.ArrayListUnmanaged(_zzdds.OwnedRawSample) = .empty;\n");
-        try self.ind();
-        try self.write("        defer {\n");
-        try self.ind();
-        try self.write("            for (_tmp.items) |*_s| _s.deinit();\n");
-        try self.ind();
-        try self.write("            _tmp.deinit(self._alloc);\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.print("        try {s}(self._dr, &_tmp, max, ss, vs, is{s}, self._alloc);\n", .{ raw_fn, ih_arg });
-        try self.emitReaderDecodeTmpTail(type_name, needs_deinit);
-    }
-
-    /// Emit a batch take/read method scoped to a ReadCondition (which may
-    /// itself be a QueryCondition upcast via as_ReadCondition()) -- the raw
-    /// path to what the OMG spec calls take_w_condition/read_w_condition.
-    /// State masks (and, for a QueryCondition, the query filter) come from
-    /// `cond` itself, unlike emitReaderBatchMethod's mask parameters.
-    fn emitReaderWConditionMethod(
-        self: *Generator,
-        type_name: []const u8,
-        method_name: []const u8,
-        destructive: bool,
-        needs_deinit: bool,
-    ) !void {
-        const raw_fn = if (destructive) "_zzdds.takeWithReadConditionRaw" else "_zzdds.readWithReadConditionRaw";
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn {s}(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, max: i32) !bool {{\n", .{method_name});
-        try self.ind();
-        try self.write("        var _tmp: std.ArrayListUnmanaged(_zzdds.OwnedRawSample) = .empty;\n");
-        try self.ind();
-        try self.write("        defer {\n");
-        try self.ind();
-        try self.write("            for (_tmp.items) |*_s| _s.deinit();\n");
-        try self.ind();
-        try self.write("            _tmp.deinit(self._alloc);\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.print("        try {s}(self._dr, cond, &_tmp, max, self._alloc);\n", .{raw_fn});
-        try self.emitReaderDecodeTmpTail(type_name, needs_deinit);
-    }
-
-    /// Emit a batch take/read method scoped to a ReadCondition AND the "next
-    /// instance" after `prev` -- the raw path to what the OMG spec calls
-    /// take_next_instance_w_condition/read_next_instance_w_condition.
-    fn emitReaderNextInstanceWConditionMethod(
-        self: *Generator,
-        type_name: []const u8,
-        method_name: []const u8,
-        destructive: bool,
-        needs_deinit: bool,
-    ) !void {
-        const raw_fn = if (destructive) "_zzdds.takeNextInstanceWithReadConditionRaw" else "_zzdds.readNextInstanceWithReadConditionRaw";
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn {s}(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, prev: _zzdds.DDS.InstanceHandle_t, max: i32) !bool {{\n", .{method_name});
-        try self.ind();
-        try self.write("        var _tmp: std.ArrayListUnmanaged(_zzdds.OwnedRawSample) = .empty;\n");
-        try self.ind();
-        try self.write("        defer {\n");
-        try self.ind();
-        try self.write("            for (_tmp.items) |*_s| _s.deinit();\n");
-        try self.ind();
-        try self.write("            _tmp.deinit(self._alloc);\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.print("        try {s}(self._dr, cond, prev, &_tmp, max, self._alloc);\n", .{raw_fn});
-        try self.emitReaderDecodeTmpTail(type_name, needs_deinit);
-    }
-
-    /// Shared tail for every batch reader method above: given `_tmp` (already
-    /// populated by the caller's own raw op call), decodes each sample into
-    /// `out`. The three emitReader*Method functions above only differ in
-    /// which raw op populates `_tmp` and that op's own parameter list.
-    fn emitReaderDecodeTmpTail(self: *Generator, type_name: []const u8, needs_deinit: bool) !void {
-        _ = needs_deinit;
-        // The samples that decode are appended, in order; one that does not
-        // is marked failed, so its loan's end gives it to the reader's
-        // policy (zzdds's two-step take). The first failure is returned only
-        // when none decoded.
-        try self.ind();
-        try self.write("        if (_tmp.items.len == 0) return false;\n");
-        try self.ind();
-        try self.write("        try out.ensureUnusedCapacity(self._alloc, _tmp.items.len);\n");
-        try self.ind();
-        try self.write("        const _base = out.items.len;\n");
-        try self.ind();
-        try self.write("        var _first: ?anyerror = null;\n");
-        try self.ind();
-        try self.write("        for (_tmp.items) |*_s| {\n");
-        try self.ind();
-        try self.print("            var _v: {s} = .{{}};\n", .{type_name});
-        try self.ind();
-        try self.write("            self._decode(&_v, _s.data, _s.info) catch |_e| {\n");
-        try self.ind();
-        try self.write("                _s.failed = true;\n");
-        try self.ind();
-        try self.write("                if (_first == null) _first = _e;\n");
-        try self.ind();
-        try self.write("                continue;\n");
-        try self.ind();
-        try self.write("            };\n");
-        try self.ind();
-        try self.write("            out.appendAssumeCapacity(.{ .value = _v, .info = _s.info });\n");
-        try self.ind();
-        try self.write("        }\n");
-        try self.ind();
-        try self.write("        if (out.items.len == _base) if (_first) |_e| return _e;\n");
-        try self.ind();
-        try self.write("        return true;\n");
-        try self.ind();
-        try self.write("    }\n");
-    }
-
-    /// The DataWriter's `BuilderLoan` and `loan_builder` (zzdds's
-    /// docs/design/loaned-builders.md): count the builder, loan exactly that
-    /// (`loanRaw`), write it into the loan, and publish or return the loan.
-    fn emitWriterLoanBuilder(self: *Generator, type_name: []const u8, ext: ir.Extensibility) !void {
-        const x2_header = switch (ext) {
-            .final => "writeEncapHeader",
-            .appendable => "writeEncapHeaderDelimited",
-            .mutable => "writeEncapHeaderMutable",
-        };
-        const lines = [_][]const u8{
-            "",
-            "    /// A builder serialized into a write loan (`loan_builder`). Fill its",
-            "    /// reservations through `builder`, then `publish`. `deinit` returns the",
-            "    /// loan unless it was published, so `defer loan.deinit()` is always safe.",
-            "    pub const BuilderLoan = struct {",
-            "        builder: {T}.Builder,",
-            "        _dw: _zzdds.DDS.DataWriter,",
-            "        _loan: _zzdds.WriteLoan,",
-            "        _len: usize = 0,",
-            "        _hash: [16]u8 = @splat(0),",
-            "        _active: bool = false,",
-            "",
-            "        /// Commits the reservations and publishes the sample (ALIVE). Ends the",
-            "        /// loan whatever it returns.",
-            "        pub fn publish(self: *BuilderLoan) !void {",
-            "            if (!self._active) return error.PreconditionNotMet;",
-            "            self._active = false;",
-            "            self.builder.commit();",
-            "            try _zzdds.publishLoanRaw(self._dw, &self._loan, self._len, .alive, self._hash);",
-            "        }",
-            "",
-            "        /// `publish`, with the sample's source timestamp.",
-            "        pub fn publishWithTimestamp(self: *BuilderLoan, timestamp: _zzdds.DDS.Time_t) !void {",
-            "            if (!self._active) return error.PreconditionNotMet;",
-            "            self._active = false;",
-            "            self.builder.commit();",
-            "            try _zzdds.publishLoanRawWithTimestamp(self._dw, &self._loan, self._len, .alive, self._hash, timestamp);",
-            "        }",
-            "",
-            "        /// Returns the loan unpublished, unless it has ended.",
-            "        pub fn deinit(self: *BuilderLoan) void {",
-            "            if (!self._active) return;",
-            "            self._active = false;",
-            "            _zzdds.returnLoanRaw(self._dw, &self._loan);",
-            "        }",
-            "    };",
-            "",
-            "    /// Takes a write loan of the builder's size and serializes the builder",
-            "    /// into it, leaving each reservation to fill. The key hash is taken from",
-            "    /// the builder now. On failure no loan is outstanding.",
-            "    pub fn loan_builder(self: @This(), builder: {T}.Builder) !BuilderLoan {",
-            "        var loan: BuilderLoan = .{ .builder = builder, ._dw = self._dw, ._loan = undefined };",
-            "        loan._hash = try loan.builder.computeKeyHash();",
-            "        if (self._xcdr2) try _loanBuilder(.xcdr2, &loan) else try _loanBuilder(.xcdr1, &loan);",
-            "        return loan;",
-            "    }",
-            "",
-            "    fn _loanBuilder(comptime version: zidl_cdr.XcdrVersion, loan: *BuilderLoan) !void {",
-            "        const _Enc = struct {",
-            "            fn write(w: anytype, b: *{T}.Builder) !void {",
-            "                if (version == .xcdr2) try w.{X2}() else try w.writeEncapHeader();",
-            "                try {T}.Builder.serialize(w, b);",
-            "            }",
-            "        };",
-            "        var _counter = zidl_cdr.WriterFor(_cdr_fast, version, .little, .counting).initCounting(version, .little);",
-            "        try _Enc.write(&_counter, &loan.builder);",
-            "        loan._loan = try _zzdds.loanRaw(loan._dw, _counter.len);",
-            "        loan._active = true;",
-            "        errdefer loan.deinit();",
-            "        var _w = zidl_cdr.WriterFor(_cdr_fast, version, .little, .fixed).initFixed(loan._loan.data[0.._counter.len], version, .little);",
-            "        try _Enc.write(&_w, &loan.builder);",
-            "        // A builder changed between the passes is an error, not a torn write.",
-            "        if (_w.len != _counter.len) return error.LengthMismatch;",
-            "        loan._len = _counter.len;",
-            "    }",
-        };
-        for (lines) |line| {
-            if (line.len == 0) {
-                try self.write("\n");
-                continue;
-            }
-            const with_type = try std.mem.replaceOwned(u8, self.alloc, line, "{T}", type_name);
-            defer self.alloc.free(with_type);
-            const text = try std.mem.replaceOwned(u8, self.alloc, with_type, "{X2}", x2_header);
-            defer self.alloc.free(text);
-            try self.ind();
-            try self.write(text);
-            try self.write("\n");
-        }
-    }
-
-    fn emitTypedWriterMethod(
-        self: *Generator,
-        type_name: []const u8,
-        method_name: []const u8,
-        param_name: []const u8,
-        kind_str: []const u8,
-        use_key: bool,
-        with_timestamp: bool,
-    ) !void {
-        const ts_param = if (with_timestamp) ", timestamp: _zzdds.DDS.Time_t" else "";
-        const ts_arg = if (with_timestamp) "timestamp" else "null";
-        try self.write("\n");
-        try self.ind();
-        try self.print("    pub fn {s}(self: @This(), {s}: {s}, _: _zzdds.DDS.InstanceHandle_t{s}) !void {{\n", .{ method_name, param_name, type_name, ts_param });
-        try self.ind();
-        try self.print("        try self._writeLoaned(.{s}, {s}, {s}, {s});\n", .{ kind_str, if (use_key) "true" else "false", param_name, ts_arg });
-        try self.ind();
-        try self.write("    }\n");
-    }
-
-    /// The typed writes' one path: counted, then serialized straight into a
-    /// write loan of exactly that size, which the writer's history keeps as
-    /// the sample's payload, with no other buffer and no copy.
-    fn emitWriterLoanedWrite(self: *Generator, type_name: []const u8, ext: ir.Extensibility) !void {
-        const x2_header = switch (ext) {
-            // XCDR2 representation id follows the top-level extensibility
-            // (CDR2 / D_CDR2 / PL_CDR2); peers reject a mismatched one.
-            .final => "writeEncapHeader",
-            .appendable => "writeEncapHeaderDelimited",
-            .mutable => "writeEncapHeaderMutable",
-        };
-        const lines = [_][]const u8{
-            "",
-            "    /// Counts `value` (its key members alone with `key_only`), takes a write",
-            "    /// loan of exactly that size, serializes into it and publishes it: the",
-            "    /// writer's history keeps the loan as the sample's payload, with no",
-            "    /// copy. A null `timestamp` is now.",
-            "    fn _writeLoaned(self: @This(), comptime kind: _zzdds.WriteKind, comptime key_only: bool, value: {T}, timestamp: ?_zzdds.DDS.Time_t) !void {",
-            "        const _hash = {T}.computeKeyHash(&value);",
-            "        if (self._xcdr2) try _writeLoanedAs(.xcdr2, self._dw, kind, key_only, value, _hash, timestamp) else try _writeLoanedAs(.xcdr1, self._dw, kind, key_only, value, _hash, timestamp);",
-            "    }",
-            "",
-            "    fn _writeLoanedAs(comptime version: zidl_cdr.XcdrVersion, dw: _zzdds.DDS.DataWriter, comptime kind: _zzdds.WriteKind, comptime key_only: bool, value: {T}, hash: [16]u8, timestamp: ?_zzdds.DDS.Time_t) !void {",
-            "        const _Enc = struct {",
-            "            fn write(w: anytype, v: {T}) !void {",
-            "                if (version == .xcdr2) try w.{X2}() else try w.writeEncapHeader();",
-            "                if (key_only) try {T}.serializeKey(w, v) else try {T}.serialize(w, v);",
-            "            }",
-            "        };",
-            "        var _counter = zidl_cdr.WriterFor(_cdr_fast, version, .little, .counting).initCounting(version, .little);",
-            "        try _Enc.write(&_counter, value);",
-            "        var _loan = try _zzdds.loanRaw(dw, _counter.len);",
-            "        var _w = zidl_cdr.WriterFor(_cdr_fast, version, .little, .fixed).initFixed(_loan.data[0.._counter.len], version, .little);",
-            "        _Enc.write(&_w, value) catch |err| {",
-            "            _zzdds.returnLoanRaw(dw, &_loan);",
-            "            return err;",
-            "        };",
-            "        // A sample changed between the passes is an error, not a torn write.",
-            "        if (_w.len != _counter.len) {",
-            "            _zzdds.returnLoanRaw(dw, &_loan);",
-            "            return error.LengthMismatch;",
-            "        }",
-            "        if (timestamp) |ts| try _zzdds.publishLoanRawWithTimestamp(dw, &_loan, _counter.len, kind, hash, ts) else try _zzdds.publishLoanRaw(dw, &_loan, _counter.len, kind, hash);",
-            "    }",
-        };
-        for (lines) |line| {
-            if (line.len == 0) {
-                try self.write("\n");
-                continue;
-            }
-            const with_type = try std.mem.replaceOwned(u8, self.alloc, line, "{T}", type_name);
-            defer self.alloc.free(with_type);
-            const text = try std.mem.replaceOwned(u8, self.alloc, with_type, "{X2}", x2_header);
-            defer self.alloc.free(text);
-            try self.ind();
-            try self.write(text);
-            try self.write("\n");
-        }
     }
 
     /// Give each borrowed default one stable identity without introducing a
@@ -9737,63 +8743,6 @@ fn baseWriteMethod(b: ast.BaseTypeSpec) []const u8 {
     };
 }
 
-/// How `emitGetFieldFromCdr` treats one struct member: as a filterable
-/// scalar (int/float), a filterable string (with its bound, so the caller
-/// knows whether to call `.slice()` on a `BoundedArray` or use the member
-/// directly), or `.skip` (nested struct/sequence/map/union/fixed_pt/array —
-/// not a simple value the DDS filter-expression grammar can compare).
-const FilterFieldKind = union(enum) {
-    skip,
-    int_like,
-    uint_like,
-    float32,
-    float64,
-    float128,
-    string_like: ?u64,
-    wstring_like: ?u64,
-};
-
-fn classifyFilterFieldKind(tr: ir.TypeRef) FilterFieldKind {
-    return switch (tr) {
-        .base => |b| switch (b) {
-            .boolean, .int8, .short, .int16, .long, .int32, .long_long, .int64 => .int_like,
-            .octet, .uint8, .char, .wchar, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .uint_like,
-            .float => .float32,
-            .double => .float64,
-            .long_double => .float128,
-            .any, .object, .value_base => .skip,
-        },
-        .string => |bound| .{ .string_like = bound },
-        .wstring => |bound| .{ .wstring_like = bound },
-        .sequence, .map, .fixed_pt => .skip,
-        .named => |td| switch (td) {
-            .enum_ => .int_like,
-            .bitmask => .uint_like,
-            .typedef => |t| if (t.dimensions.len > 0) .skip else classifyFilterFieldKind(t.type_ref),
-            .struct_, .union_, .bitset, .exception, .native, .interface => .skip,
-        },
-    };
-}
-
-/// Emits the Zig expression converting `_v.{name}` (already known, by
-/// `classifyFilterFieldKind`, to be `.int_like`) to an `i64` for
-/// `FilterValue.int`. Resolves through any typedef chain to find the real
-/// base/enum kind.
-fn intFieldExpr(alloc: std.mem.Allocator, tr: ir.TypeRef, name: []const u8) ![]u8 {
-    return switch (tr) {
-        .base => |b| switch (b) {
-            .boolean => std.fmt.allocPrint(alloc, "@intFromBool(_v.{s})", .{name}),
-            else => std.fmt.allocPrint(alloc, "@intCast(_v.{s})", .{name}),
-        },
-        .named => |td| switch (td) {
-            .enum_ => std.fmt.allocPrint(alloc, "@intCast(@backingInt(_v.{s}))", .{name}),
-            .typedef => |t| intFieldExpr(alloc, t.type_ref, name),
-            else => unreachable, // classifyFilterFieldKind only returns .int_like for the cases above
-        },
-        else => unreachable,
-    };
-}
-
 /// Fixed wire size (bytes) of a base type, or null for variable-size /
 /// unsupported. Used to turn a per-element skip loop into one `skipPrimitives`
 /// advance.
@@ -10265,22 +9214,6 @@ fn structKeyNeedsAllocator(s: *const ir.Struct) bool {
     return false;
 }
 
-/// Returns true when `items` (or any nested module) contains at least one
-/// struct that will get a typed DataWriter/DataReader wrapper.
-fn itemsHaveTopicTypes(items: []const ir.ModuleItem) bool {
-    for (items) |item| {
-        switch (item) {
-            .type_decl => |td| switch (td) {
-                .struct_ => |s| if (isZzddsTopicStruct(s)) return true,
-                else => {},
-            },
-            .module => |m| if (itemsHaveTopicTypes(m.items)) return true,
-            else => {},
-        }
-    }
-    return false;
-}
-
 /// True if `iface` (a `@callback interface`) has at least one operation, own
 /// or inherited. Mirrors `collectInterfaceMembers`'s recursion without needing
 /// an allocator — this is only ever used for a non-emptiness check.
@@ -10315,20 +9248,6 @@ fn itemsHaveCallbackInterfaceOperations(items: []const ir.ModuleItem) bool {
     return false;
 }
 
-/// A struct is a usable zzdds Topic type -- keyed or not. DDS-XTypes 1.3
-/// leaves @key fully opt-in (7.3.1.2.1.3: "By default, members ... are not
-/// considered part of their containing type's key"), and the DDS spec treats
-/// a keyless Topic as first-class ("If no key is provided, the data set
-/// associated with the Topic is restricted to a single instance", DDS 1.4
-/// 2.2.2.1) -- RTPS even gives keyless writers/readers their own entityKind
-/// (DDSI-RTPS 2.5 Table 9.1: "Writer (no Key)"/"Reader (no Key)" are distinct
-/// from the keyed kinds). So this predicate only excludes what genuinely
-/// can't be a topic: nested-only types and @mutable (see emitStructTypedWrapper's
-/// doc comment on why @mutable is excluded).
-fn isZzddsTopicStruct(s: *const ir.Struct) bool {
-    return !s.annotations.is_nested and s.annotations.extensibility != .mutable;
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -10347,7 +9266,6 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra_opts: struct {
     generate_interfaces: bool = false,
     type_prefix: []const u8 = "",
     pl_cdr: bool = false,
-    generate_zzdds_wrappers: bool = false,
     zig_generate_c_api: bool = false,
     zig_generate_c_api_cdr_allocator: bool = false,
     zig_provider_module: []const u8 = "",
@@ -10384,7 +9302,6 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra_opts: struct {
         .type_prefix = extra_opts.type_prefix,
         .pl_cdr = extra_opts.pl_cdr,
         .generate_views = extra_opts.generate_views,
-        .generate_zzdds_wrappers = extra_opts.generate_zzdds_wrappers,
         .zig_generate_c_api = extra_opts.zig_generate_c_api,
         .zig_generate_c_api_cdr_allocator = extra_opts.zig_generate_c_api_cdr_allocator,
         .zig_provider_module = extra_opts.zig_provider_module,
@@ -12153,42 +11070,6 @@ test "zig_backend split: non-module items go in root file" {
     try testing.expect(!has(root_content, ".zig\");"));
 }
 
-test "zig_backend split: every file with zzdds wrappers declares its fast CDR set" {
-    const alloc = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const tmp_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    defer alloc.free(tmp_path);
-    var ast_arena = std.heap.ArenaAllocator.init(alloc);
-    defer ast_arena.deinit();
-    var p = parser_mod.Parser.init(
-        \\struct Top { @key long id; };
-        \\module App { struct Msg { @key long id; }; };
-    , ast_arena.allocator());
-    const spec = try p.parseSpecification();
-    var az = try semantic_mod.Analyzer.init(alloc);
-    defer az.deinit();
-    try az.analyze(&spec);
-    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
-    defer ir_spec.deinit();
-    try generateSplitFiles(alloc, io, &ir_spec, .{
-        .input_stem = "wrapped",
-        .output_dir = tmp_path,
-        .generate_zzdds_wrappers = true,
-        .no_typeobject_support = true,
-        .cdr_fast_xcdr1 = false,
-    });
-    for ([_][]const u8{ "wrapped.zig", "App.zig" }) |name| {
-        const path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/{s}", .{ tmp.sub_path, name });
-        defer alloc.free(path);
-        const content = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, std.Io.Limit.limited(1 << 20));
-        defer alloc.free(content);
-        try testing.expect(has(content, "zidl_cdr.readSample(_cdr_fast,"));
-        try testing.expect(has(content, "const _cdr_fast: zidl_cdr.FastSet = .{ .xcdr1_le = false, .xcdr2_le = true };"));
-    }
-}
-
 test "zig_backend split: imported module names re-exported in root and imported in module files" {
     const alloc = testing.allocator;
     const io = testing.io;
@@ -12610,152 +11491,14 @@ test "zig_backend: no typed DataWriter/DataReader by default for keyed struct" {
     try testing.expect(has(s, "pub fn serialize"));
 }
 
-test "zig_backend: typed DataWriter/DataReader for keyed @appendable struct" {
-    var out = try testGenOpts(
-        \\@appendable struct ShapeType { @key string<128> color; long x; long y; long shapesize; };
-    , "shape", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    // zzdds import emitted
-    try testing.expect(has(s, "const _zzdds = @import(\"zzdds\");"));
-    // DataWriter struct
-    try testing.expect(has(s, "pub const ShapeTypeDataWriter = struct {"));
-    try testing.expect(has(s, "_dw: _zzdds.DDS.DataWriter,"));
-    try testing.expect(has(s, "_alloc: std.mem.Allocator,"));
-    try testing.expect(has(s, "_xcdr2: bool,"));
-    try testing.expect(has(s, "pub fn init(dw: _zzdds.DDS.DataWriter, alloc: std.mem.Allocator) @This() {"));
-    // write() — every write goes through a write loan; @appendable uses
-    // writeEncapHeaderDelimited for xcdr2
-    try testing.expect(has(s, "pub fn write(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "        try self._writeLoaned(.alive, false, instance_data, null);"));
-    try testing.expect(has(s, "        try self._writeLoaned(.alive, false, instance_data, timestamp);"));
-    try testing.expect(has(s, "                if (version == .xcdr2) try w.writeEncapHeaderDelimited() else try w.writeEncapHeader();\n"));
-    try testing.expect(has(s, "                if (key_only) try ShapeType.serializeKey(w, v) else try ShapeType.serialize(w, v);\n"));
-    try testing.expect(has(s, "        var _loan = try _zzdds.loanRaw(dw, _counter.len);"));
-    try testing.expect(has(s, "        if (timestamp) |ts| try _zzdds.publishLoanRawWithTimestamp(dw, &_loan, _counter.len, kind, hash, ts) else try _zzdds.publishLoanRaw(dw, &_loan, _counter.len, kind, hash);"));
-    try testing.expect(!has(s, "serializeAlloc(_cdr_fast, .xcdr2, .little, self._alloc"));
-    try testing.expect(!has(s, "_zzdds.writeRaw("));
-    // dispose()
-    try testing.expect(has(s, "pub fn dispose(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "        try self._writeLoaned(.dispose, true, instance_data, null);"));
-    // unregister_instance()
-    try testing.expect(has(s, "pub fn unregister_instance(self: @This(), instance_data: ShapeType, _: _zzdds.DDS.InstanceHandle_t) !void {"));
-    try testing.expect(has(s, "        try self._writeLoaned(.unregister, true, instance_data, null);"));
-    // DataReader struct
-    try testing.expect(has(s, "pub const ShapeTypeDataReader = struct {"));
-    try testing.expect(has(s, "_dr: _zzdds.DDS.DataReader,"));
-    try testing.expect(has(s, "pub fn init(dr: _zzdds.DDS.DataReader, alloc: std.mem.Allocator) @This() {"));
-    try testing.expect(has(s, "pub const SampledValue = struct {"));
-    try testing.expect(has(s, "value: ShapeType,"));
-    try testing.expect(has(s, "info: _zzdds.DDS.SampleInfo,"));
-    try testing.expect(has(s, "pub fn take_next_sample(self: @This(), data_value: *ShapeType, sample_info: *_zzdds.DDS.SampleInfo) !bool {"));
-    try testing.expect(has(s, "_zzdds.takeRaw(self._dr)"));
-    try testing.expect(has(s, "try zidl_cdr.readSample(_cdr_fast, void, data, _DecodeArgs{ .value = value, .alloc = self._alloc, .valid = info.valid_data }, _decodeWith);"));
-    try testing.expect(has(s, "ShapeType.deserializeInto(a.value, _r, a.alloc)"));
-    // A sample that does not decode is ended failed (zzdds's two-step take).
-    try testing.expect(has(s, "errdefer _raw.failed = true;"));
-    try testing.expect(has(s, "try self._decode(data_value, _raw.data, _raw.info);"));
-    // no SampledValue.deinit — ShapeType has no unbounded sequences
-    try testing.expect(!has(s, "pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {"));
-}
-
-test "zig_backend: typed DataReader gets take_w_condition/read_w_condition and take_next_instance_w_condition/read_next_instance_w_condition" {
-    var out = try testGenOpts(
-        \\@appendable struct ShapeType { @key string<128> color; long x; long y; long shapesize; };
-    , "shape", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-
-    // take_w_condition/read_w_condition: state masks (and, for a
-    // QueryCondition, the query filter) come from `cond` itself -- no mask
-    // parameters, unlike take()/read()/take_instance()/read_instance().
-    try testing.expect(has(s, "pub fn take_w_condition(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, max: i32) !bool {"));
-    try testing.expect(has(s, "_zzdds.takeWithReadConditionRaw(self._dr, cond, &_tmp, max, self._alloc);"));
-    try testing.expect(has(s, "pub fn read_w_condition(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, max: i32) !bool {"));
-    try testing.expect(has(s, "_zzdds.readWithReadConditionRaw(self._dr, cond, &_tmp, max, self._alloc);"));
-
-    // take_next_instance_w_condition/read_next_instance_w_condition: also
-    // scoped to the "next instance" after `prev`.
-    try testing.expect(has(s, "pub fn take_next_instance_w_condition(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, prev: _zzdds.DDS.InstanceHandle_t, max: i32) !bool {"));
-    try testing.expect(has(s, "_zzdds.takeNextInstanceWithReadConditionRaw(self._dr, cond, prev, &_tmp, max, self._alloc);"));
-    try testing.expect(has(s, "pub fn read_next_instance_w_condition(self: @This(), out: *std.ArrayListUnmanaged(SampledValue), cond: _zzdds.DDS.ReadCondition, prev: _zzdds.DDS.InstanceHandle_t, max: i32) !bool {"));
-    try testing.expect(has(s, "_zzdds.readNextInstanceWithReadConditionRaw(self._dr, cond, prev, &_tmp, max, self._alloc);"));
-
-    // Shared decode tail must still fire for the new methods too (proves the
-    // emitReaderDecodeTmpTail extraction didn't drop anything): a sample that
-    // does not decode is marked failed and the rest kept.
-    try testing.expect(has(s, "self._decode(&_v, _s.data, _s.info) catch |_e| {"));
-    try testing.expect(has(s, "_s.failed = true;"));
-    try testing.expect(has(s, "if (out.items.len == _base) if (_first) |_e| return _e;"));
-}
-
-test "zig_backend: typed DataWriter uses writeEncapHeader for @final struct" {
-    var out = try testGenOpts(
-        \\@final struct SensorData { @key long id; double value; };
-    , "sensor", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub const SensorDataDataWriter = struct {"));
-    // @final: no writeEncapHeaderDelimited anywhere
-    try testing.expect(!has(s, "writeEncapHeaderDelimited"));
-    // both xcdr1 and xcdr2 branches use plain writeEncapHeader
-    try testing.expect(has(s, "                try w.writeEncapHeader();\n"));
-}
-
-test "zig_backend: DataWriter/DataReader still emitted for a keyless struct" {
-    // A keyless Topic is spec-legitimate (DDS 1.4 2.2.2.1: "restricted to a
-    // single instance"), so --generate-zzdds-wrappers must not skip it.
-    var out = try testGenOpts("struct NoKey { long x; long y; };", "nk", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub const NoKeyDataWriter = struct {"));
-    try testing.expect(has(s, "pub const NoKeyDataReader = struct {"));
-    try testing.expect(has(s, "const _zzdds ="));
-    // has_key stays accurately false -- only the wrapper-support helpers
-    // below are added, not a fake key.
-    try testing.expect(has(s, "pub const has_key = false;"));
-}
-
-test "zig_backend: keyless struct gets trivial key helpers under --generate-zzdds-wrappers" {
-    var out = try testGenOpts("struct NoKey { long x; long y; };", "nk", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub fn computeKeyHash(value: *const @This()) [16]u8 {"));
-    try testing.expect(has(s, "return std.mem.zeroes([16]u8);"));
-    try testing.expect(has(s, "pub fn serializeKey(writer: anytype, value: @This()) !void {"));
-    // Out-param only -- no value-returning deserializeKey.
-    try testing.expect(!has(s, "pub fn deserializeKey(reader"));
-    try testing.expect(has(s, "pub fn deserializeKeyInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {"));
-}
-
-test "zig_backend: get_key_value frees a string key's old value, with no sequence in the type" {
-    var out = try testGenOpts(
-        \\@appendable struct Named {
-        \\    @key string name;
-        \\    long value;
-        \\};
-    , "named", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    const gkv = std.mem.indexOf(u8, s, "const _kv = try _zzdds.getKeyValueWriter(self._dw, handle, self._alloc);").?;
-    const gkv_end = std.mem.indexOfPos(u8, s, gkv, "\n    }\n").?;
-    try testing.expect(has(s[gkv..gkv_end], "defer _tmp.deinit(self._alloc);"));
-    try testing.expect(has(s[gkv..gkv_end], "std.mem.swap(@TypeOf(_tmp.name), &key_holder.name, &_tmp.name);"));
-}
-
-test "zig_backend: get_key_value / selective parse for a non-leading key" {
-    // zzdds stores the whole last-alive sample keyed by instance handle, so
-    // get_key_value runs `deserializeSelected(KEY_FIELD_MASK)` -- decodes the
-    // @key members, *skips* the rest (a full `deserializeInto` would misread
-    // nothing here but pays for `label`/`payload`; the key-only
-    // `deserializeKeyInto` would misread `id` since it isn't first).
+test "zig_backend: selective parse for a non-leading key" {
     var out = try testGenOpts(
         \\@appendable struct Msg {
         \\    string<64> label;
         \\    @key long id;
         \\    sequence<octet> payload;
         \\};
-    , "msg", .{ .generate_zzdds_wrappers = true });
+    , "msg", .{});
     defer out.deinit(testing.allocator);
     const s = out.items;
     // selective-parse family
@@ -12766,183 +11509,12 @@ test "zig_backend: get_key_value / selective parse for a non-leading key" {
     try testing.expect(has(s, "if (want & (1 << 0) != 0) {"));
     // key-only helpers still emitted (the disposed-sample take path needs them)
     try testing.expect(has(s, "pub fn deserializeKeyInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {"));
-    // get_key_value on both sides drives deserializeSelected with the key mask
-    const gkv_w = std.mem.indexOf(u8, s, "const _kv = try _zzdds.getKeyValueWriter(self._dw, handle, self._alloc);").?;
-    const gkv_w_end = std.mem.indexOfPos(u8, s, gkv_w, "\n    }\n").?;
-    try testing.expect(has(s[gkv_w..gkv_w_end], "Msg.deserializeSelected(&_r, Msg.KEY_FIELD_MASK, &_tmp, self._alloc)"));
-    // A key-only key decodes with deserializeKeyInto, a complete sample with
-    // deserializeSelected; never the full decoder.
-    try testing.expect(!has(s[gkv_w..gkv_w_end], "deserializeInto"));
-    const gkv_r = std.mem.indexOf(u8, s, "const _kv = try _zzdds.getKeyValueReader(self._dr, handle, self._alloc);").?;
-    const gkv_r_end = std.mem.indexOfPos(u8, s, gkv_r, "\n    }\n").?;
-    try testing.expect(has(s[gkv_r..gkv_r_end], "Msg.deserializeSelected(&_r, Msg.KEY_FIELD_MASK, &_tmp, self._alloc)"));
-    try testing.expect(has(s[gkv_r..gkv_r_end], "if (_kv.key_only) try Msg.deserializeKeyInto(&_tmp, &_r, self._alloc) else try Msg.deserializeSelected(&_r, Msg.KEY_FIELD_MASK, &_tmp, self._alloc);"));
-    // register_instance passes the key-only CDR; the type has the key
-    // projection a caller registers with it.
-    try testing.expect(has(s, "const _key = instance_data.keyCdr(self._xcdr2, self._alloc) catch return _zzdds.registerInstanceRaw(self._dw, _hash, &.{});"));
     try testing.expect(has(s, "pub fn keyCdr(value: *const @This(), xcdr2: bool, allocator: std.mem.Allocator) ![]u8 {"));
     try testing.expect(has(s, "pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {"));
     try testing.expect(has(s, "return _key_value.keyCdr(_reader.isXcdr2(), allocator) catch null;"));
-    // Only the key members reach key_holder; the decoded temporary is freed.
-    try testing.expect(has(s[gkv_r..gkv_r_end], "std.mem.swap(@TypeOf(_tmp."));
-    try testing.expect(has(s[gkv_r..gkv_r_end], "defer _tmp.deinit(self._alloc);"));
 }
 
-// ── getFieldFromCdr tests ──────────────────────────────────────────────────
-
-test "zig_backend: getFieldFromCdr matches int/string members, skips complex ones" {
-    var out = try testGenOpts(
-        \\struct Inner { long z; };
-        \\@appendable struct ShapeType {
-        \\    @key string<128> color;
-        \\    long x;
-        \\    long y;
-        \\    string note;
-        \\    Inner nested;
-        \\    sequence<long> values;
-        \\};
-    , "shape", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub fn getFieldFromCdr(ctx: *anyopaque, payload: []const u8, field: []const u8, scratch: []u8) ?_zzdds.dcps.filter.FilterValue {"));
-    try testing.expect(has(s, "const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));"));
-    try testing.expect(has(s, "var _reader = zidl_cdr.CdrReader.init(payload) catch return null;"));
-    try testing.expect(has(s, "const _mask: FieldMask = if (@This().fieldIndex(field)) |_i| (@as(FieldMask, 1) << _i) else 0;"));
-    try testing.expect(has(s, "@This().deserializeSelected(&_reader, _mask, &_v, allocator.*) catch return null;"));
-    try testing.expect(!has(s, "@This().deserialize(&_reader"));
-    // bounded @key string: uses .slice(), copies into scratch
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"color\")) {"));
-    try testing.expect(has(s, "const _s = _v.color.slice();"));
-    try testing.expect(has(s, "if (_s.len > scratch.len) return null;"));
-    try testing.expect(has(s, "@memcpy(scratch[0.._s.len], _s);"));
-    try testing.expect(has(s, "return .{ .string = scratch[0.._s.len] };"));
-    // plain int members
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"x\")) return .{ .int = @intCast(_v.x) };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"y\")) return .{ .int = @intCast(_v.y) };"));
-    // unbounded string: member used directly, no .slice()
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"note\")) {"));
-    try testing.expect(has(s, "const _s = _v.note;"));
-    // nested struct and sequence members are not filterable -- getFieldFromCdr
-    // never compares `field` against them (fieldIndex still maps every member
-    // name, which is fine -- those bits just never get set in a filter mask).
-    try testing.expect(!has(s, "std.mem.eql(u8, field, \"nested\")"));
-    try testing.expect(!has(s, "std.mem.eql(u8, field, \"values\")"));
-    // falls through to null when nothing matched
-    try testing.expect(has(s, "        return null;\n    }\n"));
-}
-
-test "zig_backend: getFieldFromCdr converts bool/enum/uint/float/f128/wstring members correctly" {
-    var out = try testGenOpts(
-        \\enum Color { RED, GREEN, BLUE };
-        \\@appendable struct Widget {
-        \\    @key long id;
-        \\    boolean active;
-        \\    unsigned long long u64;
-        \\    Color color;
-        \\    float f32;
-        \\    double ratio;
-        \\    long double wide;
-        \\    wstring label;
-        \\    wstring<16> bounded_label;
-        \\};
-    , "widget", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"active\")) return .{ .int = @intFromBool(_v.active) };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"u64\")) return .{ .uint = @intCast(_v.u64) };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"color\")) return .{ .int = @intCast(@backingInt(_v.color)) };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"f32\")) return .{ .float32 = _v.f32 };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"ratio\")) return .{ .float = _v.ratio };"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"wide\")) return .{ .float128 = _v.wide };"));
-    try testing.expect(has(s, "return .{ .string = zidl_cdr.utf16ToUtf8(_ws, scratch) orelse return null };"));
-    try testing.expect(has(s, "const _ws = _v.bounded_label.slice();"));
-}
-
-test "zig_backend: TypeSupport.register registers every generated callback under the IDL name" {
-    var out = try testGenOpts(
-        \\module sensors { @appendable struct Reading { @key long id; long value; }; };
-    , "reading", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub const ReadingTypeSupport = struct {"));
-    try testing.expect(has(s, "pub fn register(participant: _zzdds.DDS.DomainParticipant, type_name: ?[]const u8, allocator: std.mem.Allocator) bool {"));
-    try testing.expect(has(s, "return _zzdds.registerTypeSupport(participant, type_name orelse \"sensors::Reading\", .{"));
-    try testing.expect(has(s, ".compute_key_hash = Reading.computeKeyHashFromCdr,"));
-    try testing.expect(has(s, ".compute_key_hash_key_only = Reading.computeKeyHashFromCdrKeyOnly,"));
-    try testing.expect(has(s, ".has_key = Reading.has_key,"));
-    try testing.expect(has(s, ".get_field = Reading.getFieldFromCdr,"));
-    try testing.expect(has(s, ".deinit = release,"));
-    try testing.expect(has(s, ".key_projection = .{ .ctx = undefined, .project = Reading.projectKeyFromCdr },"));
-
-    var plain = try testGenOpts("struct Reading { @key long id; };", "reading", .{});
-    defer plain.deinit(testing.allocator);
-    try testing.expect(!has(plain.items, "ReadingTypeSupport"));
-}
-
-test "zig_backend: getFieldFromCdr follows a typedef to an enum member" {
-    var out = try testGenOpts(
-        \\enum Color { RED, GREEN, BLUE };
-        \\typedef Color Shade;
-        \\struct Swatch { @key long id; Shade shade; };
-    , "swatch", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    try testing.expect(has(out.items, "if (std.mem.eql(u8, field, \"shade\")) return .{ .int = @intCast(@backingInt(_v.shade)) };"));
-}
-
-test "zig_backend: getFieldFromCdr emitted for keyless struct too" {
-    var out = try testGenOpts("struct NoKey { long x; long y; };", "nk", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub fn getFieldFromCdr(ctx: *anyopaque, payload: []const u8, field: []const u8, scratch: []u8) ?_zzdds.dcps.filter.FilterValue {"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"x\")) return .{ .int = @intCast(_v.x) };"));
-}
-
-test "zig_backend: getFieldFromCdr discards scratch when no string member exists" {
-    // Regression test: a struct with zero string_like members left `scratch`
-    // completely unreferenced in the generated body (it's only used inside
-    // the string_like branch), which Zig's compiler rejects as an unused
-    // function parameter -- a real, live bug found building zzdds-examples'
-    // `presence` example against a single-int-field struct, not caught by
-    // this file's other getFieldFromCdr tests since none of them actually
-    // compile the generated output (see the fix commit for the full trail).
-    // `field` itself IS used here (there's an int_like member), so it must
-    // NOT be discarded -- Zig equally rejects a discard of something that's
-    // genuinely used later ("pointless discard").
-    var out = try testGenOpts(
-        \\@appendable struct IntOnly { long seq_num; };
-    , "intonly", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub fn getFieldFromCdr(ctx: *anyopaque, payload: []const u8, field: []const u8, scratch: []u8) ?_zzdds.dcps.filter.FilterValue {"));
-    try testing.expect(has(s, "_ = scratch;"));
-    try testing.expect(!has(s, "_ = field;"));
-    try testing.expect(has(s, "if (std.mem.eql(u8, field, \"seq_num\")) return .{ .int = @intCast(_v.seq_num) };"));
-    // no string_like member -- scratch is never actually written into
-    try testing.expect(!has(s, "scratch[0.."));
-}
-
-test "zig_backend: getFieldFromCdr discards scratch when no string_like member exists" {
-    // `field` is always used now (fieldIndex(field)); only `scratch` can go
-    // unreferenced -- a struct with only array/complex members has no
-    // string_like member to write it.
-    var out = try testGenOpts(
-        \\struct Inner { long z; };
-        \\@appendable struct OnlyComplex { sequence<long> values; Inner nested; };
-    , "onlycomplex", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "_ = field;"));
-    try testing.expect(has(s, "_ = scratch;"));
-}
-
-test "zig_backend: no getFieldFromCdr without --generate-zzdds-wrappers" {
-    var out = try testGen("@appendable struct ShapeType { @key string<128> color; long x; };", "shape");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "getFieldFromCdr"));
-}
-
-test "zig_backend: keyless struct without --generate-zzdds-wrappers still emits no key helpers" {
+test "zig_backend: keyless struct has no standalone key helpers" {
     // Nested key-value projection does not add a key to a keyless topic.
     var out = try testGen("struct NoKey { long x; long y; };", "nk");
     defer out.deinit(testing.allocator);
@@ -12950,57 +11522,6 @@ test "zig_backend: keyless struct without --generate-zzdds-wrappers still emits 
     try testing.expect(!has(s, "computeKeyHash"));
     try testing.expect(!has(s, "pub fn serializeKey("));
     try testing.expect(!has(s, "pub fn deserializeKeyInto("));
-}
-
-test "zig_backend: no_typesupport suppresses DataWriter/DataReader" {
-    var out = try testGenOpts(
-        "@appendable struct ShapeType { @key string<128> color; long x; };",
-        "shape",
-        .{ .no_typesupport = true, .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "DataWriter"));
-    try testing.expect(!has(s, "DataReader"));
-    try testing.expect(!has(s, "const _zzdds ="));
-}
-
-test "zig_backend: no DataWriter/DataReader for @mutable keyed struct" {
-    var out = try testGenOpts(
-        "@mutable struct MutableTopic { @key long id; string data; };",
-        "mt",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "DataWriter"));
-    try testing.expect(!has(s, "DataReader"));
-}
-
-test "zig_backend: no DataWriter/DataReader or zzdds import for @nested keyed struct" {
-    var out = try testGenOpts(
-        "@nested struct NestedKey { @key long id; string data; };",
-        "nk",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "DataWriter"));
-    try testing.expect(!has(s, "DataReader"));
-    try testing.expect(!has(s, "const _zzdds ="));
-}
-
-test "zig_backend: Sample.deinit emitted when struct has unbounded sequence" {
-    var out = try testGenOpts(
-        \\@appendable struct BagTopic { @key long id; sequence<long> items; };
-    , "bag", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "pub const BagTopicDataReader = struct {"));
-    // BagTopic has unbounded sequence → deinit on SampledValue
-    try testing.expect(has(s, "pub const SampledValue = struct {"));
-    try testing.expect(has(s, "pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {"));
-    try testing.expect(has(s, "self.value.deinit(alloc);"));
 }
 
 test "zig_backend: plain unbounded string field gets deinit/clone, general case" {
@@ -13059,33 +11580,6 @@ test "zig_backend: non-empty @default string field is freed unless still its def
     try testing.expect(has(s, "pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {"));
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, s, "if (self.label.len != 0 and self.label.ptr != _zidl_default_0.ptr) alloc.free(self.label);"));
     try testing.expect(!has(s, "_toml_applied"));
-}
-
-test "zig_backend: DataWriter/DataReader inside module" {
-    var out = try testGenOpts(
-        \\module DDS { @appendable struct Shape { @key string<64> color; long x; }; };
-    , "dds", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    // _zzdds import at file level (prefixed to avoid clash with any IDL module named "dds")
-    try testing.expect(has(s, "const _zzdds = @import(\"zzdds\");"));
-    // wrappers inside module struct
-    try testing.expect(has(s, "pub const ShapeDataWriter = struct {"));
-    try testing.expect(has(s, "pub const ShapeDataReader = struct {"));
-}
-
-test "zig_backend: module named 'dds' does not produce duplicate const dds" {
-    // IDL module named 'dds' — using '_zzdds' import makes any name clash with
-    // IDL module identifiers structurally impossible (IDL names cannot start with '_').
-    var out = try testGenOpts(
-        \\module dds { @appendable struct Topic { @key long id; }; };
-    , "types", .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "const _zzdds = @import(\"zzdds\");"));
-    try testing.expect(!has(s, "const zzdds = @import(\"zzdds\");"));
-    try testing.expect(has(s, "pub const TopicDataWriter = struct {"));
-    try testing.expect(has(s, "_dw: _zzdds.DDS.DataWriter,"));
 }
 
 test "zig_backend: @default on non-optional field sets initializer" {
@@ -14463,7 +12957,7 @@ test "zig: --zig-provider-module rejects a static or constructor named like a me
 // ── View types (--generate-views) ─────────────────────────────────────────────
 
 test "zig_backend: no view types without --generate-views" {
-    var out = try testGenOpts("struct S { sequence<long> v; };", "s", .{ .generate_zzdds_wrappers = true });
+    var out = try testGenOpts("struct S { sequence<long> v; };", "s", .{});
     defer out.deinit(testing.allocator);
     try testing.expect(!has(out.items, "pub const View"));
     try testing.expect(!has(out.items, "take_view"));
@@ -14475,13 +12969,13 @@ test "zig_backend: no view types without typesupport" {
     try testing.expect(!has(out.items, "pub const View"));
 }
 
-test "zig_backend: view members by kind, with deserializeView and take_view" {
+test "zig_backend: view members by kind, with deserializeView" {
     var out = try testGenOpts(
         \\struct Inner { long id; };
         \\struct Base { string id; };
         \\struct S : Base { sequence<double, 4> v; short grid[2][3]; string<5> name; Inner nested;
         \\  sequence<boolean> flags; @optional sequence<octet> extra; @optional Inner maybe; };
-    , "s", .{ .generate_views = true, .generate_zzdds_wrappers = true });
+    , "s", .{ .generate_views = true });
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "_base: Base.View = .{},"));
@@ -14500,8 +12994,6 @@ test "zig_backend: view members by kind, with deserializeView and take_view" {
     try testing.expect(has(s, "if (self.maybe) |*_nested| _nested.deinit(alloc);"));
     try testing.expect(has(s, "out._base.id = try reader.readStringZeroCopy();"));
     try testing.expect(has(s, "pub fn deserializeView(out: *View, reader: anytype, allocator: std.mem.Allocator) !void {"));
-    try testing.expect(has(s, "pub fn take_view(self: @This()) !?ViewSample {"));
-    try testing.expect(has(s, "try S.deserializeView(&_sample.view, &_r, self._alloc);"));
 }
 
 test "zig_backend: a view keeps string defaults; an absent final optional is null" {
@@ -14539,7 +13031,7 @@ test "zig_backend: a view frees a wstring member only when it no longer holds it
 }
 
 test "zig_backend: deinitSelected leaves a static default alone, as deinit does" {
-    var out = try testGenOpts("struct S { @key @default(L\"x\") wstring wide; @key @default(\"s\") string text; long n; };", "s", .{ .generate_zzdds_wrappers = true });
+    var out = try testGenOpts("struct S { @key @default(L\"x\") wstring wide; @key @default(\"s\") string text; long n; };", "s", .{});
     defer out.deinit(testing.allocator);
     const s = out.items;
     const selected = s[std.mem.indexOf(u8, s, "pub fn deinitSelected").?..];
@@ -14618,24 +13110,6 @@ test "zig_backend: a mutable builder binds an optional reservation in place" {
     const builder = out.items[std.mem.indexOf(u8, out.items, "pub const Builder = struct {").?..];
     try testing.expect(has(builder, "if (value.b) |*_opt_b| {"));
     try testing.expect(has(builder, "_opt_b.*.bind(writer.reservedBytes(_res), _res);"));
-}
-
-test "zig_backend: the typed writer's loan_builder and BuilderLoan" {
-    var out = try testGenOpts("@appendable struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_views = true, .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "    pub const BuilderLoan = struct {\n        builder: Frame.Builder,"));
-    try testing.expect(has(s, "            self.builder.commit();\n            try _zzdds.publishLoanRaw(self._dw, &self._loan, self._len, .alive, self._hash);"));
-    try testing.expect(has(s, "            _zzdds.returnLoanRaw(self._dw, &self._loan);"));
-    try testing.expect(has(s, "    pub fn loan_builder(self: @This(), builder: Frame.Builder) !BuilderLoan {"));
-    try testing.expect(has(s, "        loan._hash = try loan.builder.computeKeyHash();"));
-    try testing.expect(has(s, "                if (version == .xcdr2) try w.writeEncapHeaderDelimited() else try w.writeEncapHeader();"));
-    try testing.expect(has(s, "        loan._loan = try _zzdds.loanRaw(loan._dw, _counter.len);"));
-    try testing.expect(has(s, "        errdefer loan.deinit();"));
-    try testing.expect(has(s, "        if (_w.len != _counter.len) return error.LengthMismatch;"));
-    var plain = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_zzdds_wrappers = true });
-    defer plain.deinit(testing.allocator);
-    try testing.expect(!has(plain.items, "loan_builder"));
 }
 
 // ── Wide strings and static string defaults ──────────────────────────────────

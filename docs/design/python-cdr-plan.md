@@ -142,7 +142,6 @@ Every generated struct/union exposes a middleware-neutral CDR surface:
 - Keyed types: `serialize_key(self, writer)`, `@classmethod deserialize_key(cls, reader) -> Self`, `compute_key_hash(self) -> bytes`, `@classmethod compute_key_hash_from_cdr(cls, payload) -> bytes`, `@classmethod compute_key_hash_from_cdr_key_only(cls, payload) -> bytes`, `@classmethod project_key_from_cdr(cls, payload) -> bytes`
 - Selective / checked helpers (matching C/C++/Java/Zig parity):
   - `@classmethod deserialize_selected(cls, reader, field_mask: int) -> Self`
-  - `@classmethod get_field_from_cdr(cls, payload, field_name: str) -> int | float | str | None`
   - `@classmethod process_sample_from_cdr(cls, payload, key_only: bool) -> bytes` (decodes and validates complete ALIVE or key-only payload before computing and returning the key hash, matching [`checked-sample-processing.md`](checked-sample-processing.md))
 
 No TypeObject / TypeIdentifier emission is planned for Python initially.
@@ -197,10 +196,7 @@ modes:
   register alongside the generated interface module inside one shared extension
   library.
 
-Middleware-specific typed topic wrappers (`--generate-zzdds-wrappers`) follow the
-zzdds runtime contract described in `zzdds/docs/design/python-bindings-plan.md`
-(and remain a candidate for the future plugin architecture noted in
-[`../roadmap.md`](../roadmap.md)).
+The [zzdds plugin](../plugins.md#zzdds-migration) provides typed topic wrappers and field lookup.
 
 ---
 
@@ -219,7 +215,7 @@ zzdds runtime contract described in `zzdds/docs/design/python-bindings-plan.md`
 3. **Full CDR feature parity & cross-backend wire interop.**
    Add `@appendable`/`@mutable`, bounded/unbounded sequences/arrays/maps,
    `@optional`, `wstring`, `fixed<D,S>`, `@key` / `compute_key_hash*` /
-   `project_key_from_cdr`, `deserialize_selected` / `get_field_from_cdr`, and
+   `project_key_from_cdr`, `deserialize_selected`, and
    `process_sample_from_cdr`. Verify byte-for-byte wire agreement against
    `zidl-cdr` (C/Zig) and `zidl-cdr-java` in `zig build integration-test`.
 4. **Packaging modes (`--split-files`, `--python-package`, `--python-import-package`).**

@@ -770,6 +770,22 @@ pub fn build(b: *std.Build) void {
                 run.addArg("WideDefaultsTest");
                 java_validation_step.dependOn(&run.step);
             }
+            // javac requires the split filename to match the prefixed public class.
+            for ([_]bool{ false, true }) |split| {
+                const gen = gens.run();
+                gen.addArgs(&.{ "-b", "java", "--type-prefix", "Pfx" });
+                if (split) gen.addArg("--split-files");
+                gen.addArg("-o");
+                const generated = gen.addOutputDirectoryArg("java-prefix");
+                gen.addFileArg(b.path("test/integration/java_cdr_validation/prefix.idl"));
+                const compile_java = javaCommand(b, &.{ javac, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+                _ = compile_java.addOutputDirectoryArg("classes");
+                if (split) {
+                    compile_java.addFileArg(generated.path(b, "PrefixCdrUtils.java"));
+                    compile_java.addFileArg(generated.path(b, "PfxMsg.java"));
+                } else compile_java.addFileArg(generated.path(b, "Prefix.java"));
+                java_validation_step.dependOn(&compile_java.step);
+            }
             for (0..3) |mode| {
                 const split = mode != 0;
                 const prefix: []const u8 = switch (mode) {
@@ -936,53 +952,35 @@ pub fn build(b: *std.Build) void {
     const run_zig_integration = b.addRunArtifact(zig_integration_tests);
     test_step.dependOn(&run_zig_integration.step);
 
-    // ── Zig "dds module adapter contract" compile check ────────────────────────
-    // getFieldFromCdr and the FooDataWriter/FooDataReader wrappers are only
-    // emitted with --generate-zzdds-wrappers, which no golden output above
-    // uses; their own regression tests (in src/backend/zig.zig) only
-    // substring-match generated source text, so they could pass even if Zig
-    // rejected the generated code outright (see zidl PR #40 review). This
-    // section actually compiles fresh --generate-zzdds-wrappers output
-    // against fake_middleware.zig's synthetic contract implementation (see
-    // that file's doc comment for why it isn't a zzdds mirror) so a codegen
-    // regression here is a real `zig build test` failure, not just a
-    // stale-looking substring match.
     {
-        const gen_wrapper_fixture = gens.run();
-        gen_wrapper_fixture.addArgs(&.{ "-b", "zig", "--generate-zzdds-wrappers", "-o" });
-        const wrapper_fixture_dir = gen_wrapper_fixture.addOutputDirectoryArg("zig-wrapper-contract-gen");
-        gen_wrapper_fixture.addFileArg(b.path("test/integration/zig_wrapper_contract/fixture.idl"));
+        const gen_selection_fixture = gens.run();
+        gen_selection_fixture.addArgs(&.{ "-b", "zig", "-o" });
+        const selection_fixture_dir = gen_selection_fixture.addOutputDirectoryArg("zig-selection-gen");
+        gen_selection_fixture.addFileArg(b.path("test/integration/zig_selection/fixture.idl"));
 
-        const fake_middleware_mod = b.createModule(.{
-            .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"),
-            .target = target,
-            .sanitize_thread = sanitize_thread,
-        });
-
-        const wrapper_fixture_mod = b.createModule(.{
-            .root_source_file = wrapper_fixture_dir.path(b, "fixture.zig"),
+        const selection_fixture_mod = b.createModule(.{
+            .root_source_file = selection_fixture_dir.path(b, "fixture.zig"),
             .target = target,
             .sanitize_thread = sanitize_thread,
             .imports = &.{
-                .{ .name = "zidl_cdr", .module = runtimes.codec },   .{ .name = "zidl_bindings", .module = runtimes.bindings },
-                .{ .name = "zzdds", .module = fake_middleware_mod },
+                .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings },
             },
         });
 
-        const wrapper_contract_tests = b.addTest(.{
-            .name = "zidl-wrapper-contract",
+        const selection_tests = b.addTest(.{
+            .name = "zidl-selection",
             .root_module = b.createModule(.{
-                .root_source_file = b.path("test/integration/zig_wrapper_contract/test.zig"),
+                .root_source_file = b.path("test/integration/zig_selection/test.zig"),
                 .target = target,
                 .sanitize_thread = sanitize_thread,
                 .imports = &.{
-                    .{ .name = "zidl_cdr", .module = runtimes.codec },     .{ .name = "zidl_bindings", .module = runtimes.bindings },
-                    .{ .name = "fixture", .module = wrapper_fixture_mod }, .{ .name = "zzdds", .module = fake_middleware_mod },
+                    .{ .name = "zidl_cdr", .module = runtimes.codec },       .{ .name = "zidl_bindings", .module = runtimes.bindings },
+                    .{ .name = "fixture", .module = selection_fixture_mod },
                 },
             }),
         });
-        const run_wrapper_contract = b.addRunArtifact(wrapper_contract_tests);
-        test_step.dependOn(&run_wrapper_contract.step);
+        const run_selection = b.addRunArtifact(selection_tests);
+        test_step.dependOn(&run_selection.step);
     }
 
     // Compile and run the full C++ condition hierarchy and raw-op adapters.
@@ -1000,12 +998,12 @@ pub fn build(b: *std.Build) void {
         const cpp_dir = gen_cpp.addOutputDirectoryArg("cpp-conditions-cpp");
         gen_cpp.addFileArg(b.path("test/integration/cpp_conditions/dcps.idl"));
         const gen_topic = gens.run();
-        gen_topic.addArgs(&.{ "-b", "cpp", "--generate-zzdds-wrappers", "--generate-views", "-o" });
+        gen_topic.addArgs(&.{ "-b", "cpp", "--generate-views", "-o" });
         const topic_dir = gen_topic.addOutputDirectoryArg("cpp-conditions-topic");
         gen_topic.addFileArg(b.path("test/integration/cpp_conditions/topic.idl"));
-        // get_key_value with std::pmr containers (see keyed.idl).
+        // Compile the keyed codec with std::pmr containers too.
         const gen_keyed = gens.run();
-        gen_keyed.addArgs(&.{ "-b", "cpp", "--generate-zzdds-wrappers", "--cpp-pmr-containers", "-o" });
+        gen_keyed.addArgs(&.{ "-b", "cpp", "--cpp-pmr-containers", "-o" });
         const keyed_dir = gen_keyed.addOutputDirectoryArg("cpp-conditions-keyed");
         gen_keyed.addFileArg(b.path("test/integration/cpp_conditions/keyed.idl"));
         // Built twice: as usual, and without RTTI or exceptions, which the
@@ -1832,43 +1830,40 @@ pub fn build(b: *std.Build) void {
         const step = b.step("test-zig-wide-strings", "Check generated Zig structs own, clone and free wide strings");
         test_step.dependOn(step);
         const gen = gens.run();
-        gen.addArgs(&.{ "-b", "zig", "--generate-views", "--generate-zzdds-wrappers", "-o" });
+        gen.addArgs(&.{ "-b", "zig", "--generate-views", "-o" });
         const out = gen.addOutputDirectoryArg("zig-wide-strings");
         gen.addFileArg(b.path("test/integration/zig_wide_strings/wide.idl"));
-        const middleware = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"), .target = target });
-        const fixture = b.createModule(.{ .root_source_file = out.path(b, "wide.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "zzdds", .module = middleware } } });
+        const fixture = b.createModule(.{ .root_source_file = out.path(b, "wide.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
         const tests = b.addTest(.{ .name = "zig-wide-strings", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wide_strings/test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "fixture", .module = fixture } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
     }
 
     {
-        const step = b.step("test-zig-views", "Check generated Zig view types decode in place, and take_view ends its loan");
+        const step = b.step("test-zig-views", "Check generated Zig view types decode in place");
         test_step.dependOn(step);
         const gen = gens.run();
-        gen.addArgs(&.{ "-b", "zig", "--generate-views", "--generate-zzdds-wrappers", "-o" });
+        gen.addArgs(&.{ "-b", "zig", "--generate-views", "-o" });
         const out = gen.addOutputDirectoryArg("zig-views");
         gen.addFileArg(b.path("test/integration/c_views/views.idl"));
-        const middleware = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"), .target = target });
-        const fixture = b.createModule(.{ .root_source_file = out.path(b, "views.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "zzdds", .module = middleware } } });
-        const tests = b.addTest(.{ .name = "zig-views", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_views/test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zzdds", .module = middleware }, .{ .name = "fixture", .module = fixture } } }) });
+        const fixture = b.createModule(.{ .root_source_file = out.path(b, "views.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
+        const tests = b.addTest(.{ .name = "zig-views", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_views/test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "fixture", .module = fixture } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
     }
 
     {
-        const step = b.step("test-zig-builders", "Check generated Zig builder types write the struct's bytes, and loan_builder ends its loan");
+        const step = b.step("test-zig-builders", "Check generated Zig builder types write the struct's bytes");
         test_step.dependOn(step);
-        const middleware = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"), .target = target });
         const gen_views = gens.run();
         gen_views.addArgs(&.{ "-b", "zig", "--generate-views", "-o" });
         const views_out = gen_views.addOutputDirectoryArg("zig-builders-views");
         gen_views.addFileArg(b.path("test/integration/c_views/views.idl"));
         const views = b.createModule(.{ .root_source_file = views_out.path(b, "views.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
         const gen = gens.run();
-        gen.addArgs(&.{ "-b", "zig", "--generate-views", "--generate-zzdds-wrappers", "-o" });
+        gen.addArgs(&.{ "-b", "zig", "--generate-views", "-o" });
         const out = gen.addOutputDirectoryArg("zig-builders");
         gen.addFileArg(b.path("test/integration/c_builders/builders.idl"));
-        const builders = b.createModule(.{ .root_source_file = out.path(b, "builders.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "zzdds", .module = middleware } } });
-        const tests = b.addTest(.{ .name = "zig-builders", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_builders/test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zzdds", .module = middleware }, .{ .name = "views", .module = views }, .{ .name = "builders", .module = builders } } }) });
+        const builders = b.createModule(.{ .root_source_file = out.path(b, "builders.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
+        const tests = b.addTest(.{ .name = "zig-builders", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_builders/test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "views", .module = views }, .{ .name = "builders", .module = builders } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
     }
 
@@ -1877,11 +1872,10 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(step);
         const dir = "test/integration/skip_admission/";
         const gen = gens.run();
-        gen.addArgs(&.{ "-b", "zig", "--generate-zzdds-wrappers", "-o" });
+        gen.addArgs(&.{ "-b", "zig", "-o" });
         const out = gen.addOutputDirectoryArg("skip-admission-zig");
         gen.addFileArg(b.path(dir ++ "shapes.idl"));
-        const middleware = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"), .target = target });
-        const fixture = b.createModule(.{ .root_source_file = out.path(b, "shapes.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "zzdds", .module = middleware } } });
+        const fixture = b.createModule(.{ .root_source_file = out.path(b, "shapes.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
         const tests = b.addTest(.{ .name = "skip-admission", .root_module = b.createModule(.{ .root_source_file = b.path(dir ++ "test.zig"), .target = target, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "fixture", .module = fixture } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
         for ([_][]const u8{ "c", "cpp" }) |lang| {
@@ -2114,14 +2108,13 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(projection_step);
         const dir = "test/integration/optional_wire/";
         const gen_zig = gens.run();
-        gen_zig.addArgs(&.{ "-b", "zig", "--generate-zzdds-wrappers", "-o" });
+        gen_zig.addArgs(&.{ "-b", "zig", "-o" });
         const zig_dir = gen_zig.addOutputDirectoryArg("optional-wire-zig");
         gen_zig.addFileArg(b.path(dir ++ "shapes.idl"));
-        const middleware = b.createModule(.{ .root_source_file = b.path("test/integration/zig_wrapper_contract/fake_middleware.zig"), .target = target });
         const fixture = b.createModule(.{
             .root_source_file = zig_dir.path(b, "shapes.zig"),
             .target = target,
-            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "zzdds", .module = middleware } },
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
         });
         const tests = b.addTest(.{ .name = "zidl-optional-wire", .root_module = b.createModule(.{
             .root_source_file = b.path(dir ++ "test.zig"),
@@ -2153,7 +2146,7 @@ pub fn build(b: *std.Build) void {
         if (maybe_javac != null and maybe_java != null) {
             for ([_]bool{ false, true }) |split| {
                 const gen = gens.run();
-                gen.addArgs(&.{ "-b", "java", "--generate-zzdds-wrappers" });
+                gen.addArgs(&.{ "-b", "java" });
                 if (split) gen.addArgs(&.{ "--split-files", "--java-package", "optionalwire" });
                 gen.addArg("-o");
                 const generated = gen.addOutputDirectoryArg(if (split) "optional-wire-java-split" else "optional-wire-java");

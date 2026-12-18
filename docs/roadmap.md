@@ -95,7 +95,7 @@ Features*.
 
 - **Binary128 follow-ups** — the lossless `long double` mapping uses Zig
   `f128` and portable IEEE 754 bit representations in the other standalone
-  bindings and `--generate-zzdds-wrappers` topic wrappers, with bulk codecs
+  bindings and plugin-generated topic wrappers, with bulk codecs
   and content-filter field extraction across all six generators.
   Add binary128 support in Java JNI (`--generate-interfaces`) and remaining Zig
   C ABI interface positions.
@@ -309,7 +309,7 @@ Status: implemented per the [Python CDR & backend design plan](design/python-cdr
 `packages/zidl-cdr-python/` (`zidl_cdr`, API level 1, stdlib-only `py3-none-any` wheel/sdist),
 `src/backend/python.zig` (Python 3.10+ dataclasses/enums/unions/bitmasks/bitsets, XCDR1/XCDR2
 codecs, exact `decimal.Decimal` `fixed<D,S>`, `--split-files`, `--python-package`,
-`--python-import-package`, `--generate-zzdds-wrappers`), and `src/backend/python_capi.zig`
+`--python-import-package`), and `src/backend/python_capi.zig`
 (`--generate-interfaces` emitting `Py_LIMITED_API 0x030A0000` `abi3` C extensions with
 GIL-free handle retirement and foreign-thread callback trampolines) are built and tested in
 `zig build test` (`test-python-runtime`, `test-python-cdr`, `test-python-interfaces`).
@@ -346,7 +346,7 @@ Pure-Rust, zero-dependency, `#![forbid(unsafe_code)]`, `no_std + alloc`-capable 
 crate (`packages/zidl-cdr-rust/`) with generic output targets (`Vec<u8>`, fixed `&mut [u8]`,
 zero-allocation `CountingOutput`, and streaming `KeyHashWriter`) paired with `-b rust`
 (`src/backend/rust.zig`, `src/backend/rust_capi.zig`) generating owned Rust values, XCDR1/XCDR2
-codecs, `--split-files`, `--no-typesupport`, `--generate-zzdds-wrappers`, and
+codecs, `--split-files`, `--no-typesupport`, and
 `--generate-interfaces` C-ABI FFI + safe wrappers (panic-safe listener trampolines, refcounted
 listener registrations, handle retirement, and compiled C-vs-Rust layout probes). Verified in
 `zig build test` (`test-rust-runtime`, `test-rust-cdr`, `test-rust-interfaces`).
@@ -369,60 +369,23 @@ instances with a `zidl-hs` Hackage package.
 
 DDS 1.4 defines the typed `FooDataWriter`/`FooDataReader` (and `FooTypeSupport`) as
 "implied IDL": a template, commented out in `dds_dcps.idl`, with `Data` standing for each
-topic type. No backend gets these from its IDL language mapping. `--generate-zzdds-wrappers`
-hand-writes them per backend instead, and they have drifted from the IDL in different ways
-in each:
-
-- C: `unregister` rather than `unregister_instance`; `int` rather than `DDS_ReturnCode_t`
-  returns.
-- C++: `write`, `dispose` and `unregister_instance` drop the handle (with `_w_handle`
-  variants that take it); the `_w_timestamp` variants have no handle at all; `int` returns.
-- Java: `unregister`; `Time_t` split into `int sec, int nanosec`; `take()`/`read()` return
-  a `Sample` or null with no return code, and `take(int maxSampleSize)` ignores its
-  argument.
-- Zig: `write`, `dispose` and `unregister_instance` take the handle and ignore it; the
-  reader's `lookup_instance` returns null rather than `HANDLE_NIL`.
-
-`get_key_value` had drifted furthest: Java returned the key or null, and C and C++ took
-their parameters in the opposite order to the IDL's `(inout Data key_holder, in
-InstanceHandle_t handle)`. Both are fixed.
+topic type. The [zzdds plugin](plugins.md#zzdds-migration) currently generates these wrappers.
 
 Investigate generating these from the implied IDL itself: instantiate it per topic type
 (`Data` → `Foo`, `DataSeq` → `FooSeq`), run it through each backend's normal interface
 mapping for the declarations, and write only the bodies (CDR encoding and the raw-op calls
 into the middleware) by hand. The signatures would then follow each language's IDL mapping,
-and drift like the above could not happen. Questions to answer:
+reducing the risk of signature drift. Questions to answer:
 
 - How the hand-written bodies attach to mapping-generated declarations in each backend
   (C function definitions, C++ and Java classes implementing a generated interface, Zig).
 - How the instantiated IDL handles `DataSeq` and loans, which the raw ops already cover.
-- Whether this is better done as the first implementation-owned plugin (see Plugin
-  architecture below) than inside zidl core.
 - What existing generated callers (zzdds's examples, bindings and tests) have to change.
 
-### Plugin architecture — feasibility + design
+### Subprocess plugins
 
-zidl has a growing set of flags that exist only for "what zzdds needs from its impl
-generation" (`--cpp-generate-impl`'s override mechanism, `--generate-zzdds-wrappers`). Each
-bakes a specific DDS implementation's opinions into zidl core, whose stated audience is "any
-DDS implementation, or none." The direction: pull the implementation-specific policy layer
-(which concrete class backs an abstract interface, wrapper/listener-bridging conventions)
-out of zidl core into implementation-owned plugins (one per binding, in the consumer's
-repo). zzdds, and zzdds's own users, should be able to use such domain-specific plugins
-without zidl's other users carrying DDS or zzdds concepts in their generated code or in
-zidl core. This matters more once zidl has another user or use case. The typed
-DataWriter/DataReader generation below is the largest piece of zzdds-specific knowledge in
-zidl today, and a natural first plugin.
-
-**Feasibility is the first question.** Zig's build/link model is compile-time and
-whole-program — there is no runtime plugin loading. Any mechanism here is more likely
-build-time composition (zidl core as a Zig package a downstream build step extends, or a
-codegen-callback interface a downstream `build.zig` wires in), and it is unclear how cleanly
-that expresses "supply the policy layer" without a plugin effectively vendoring large parts
-of a backend. Until this exists, implementation-specific needs land as blind, mechanism-only
-flags (see `decisions.md`).
-
----
+[Protocol v1](plugins.md) passes resolved IR to implementation-owned generators.
+The zzdds repository maintains typed topic wrappers for all six backends.
 
 ## Native runtime retirement complete
 

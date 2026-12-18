@@ -16,8 +16,6 @@ fn boundary(comptime T: type, bytes: []const u8) !void {
     try t.expectEqual(@as(i32, 7), selected.id);
     const expected = [_]u8{ 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     try t.expectEqualSlices(u8, &expected, &T.computeKeyHashFromCdr(@ptrCast(&alloc), bytes));
-    var scratch: [8]u8 = undefined;
-    try t.expectEqual(@as(i64, 7), T.getFieldFromCdr(@ptrCast(&alloc), bytes, "id", &scratch).?.int);
     r = try cdr.CdrReader.init(bytes);
     var out: T = .{};
     if (T.deserializeInto(&out, &r, alloc)) |_| return error.AdmittedMalformedSample else |_| {}

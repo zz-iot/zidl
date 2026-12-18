@@ -96,16 +96,6 @@ fn check(comptime T: type, present: bool, version: u8, order: u8, full: []const 
                 try testing.expectEqual(bytes.len, r.pos);
                 if (mask != 0 or T == P.Derived) try testing.expectEqual(v.tail, selected.tail);
             }
-            if (T == P.Values) {
-                var allocator = testing.allocator;
-                var scratch: [64]u8 = undefined;
-                const tail = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "tail", &scratch);
-                try testing.expectEqual(v.tail, tail.?.uint);
-                const number = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "number", &scratch);
-                if (present) try testing.expectEqual(@as(u64, 0x0102030405060708), number.?.uint) else try testing.expect(number == null);
-                const text = T.getFieldFromCdr(@ptrCast(&allocator), bytes, "text", &scratch);
-                if (present) try testing.expectEqualSlices(u8, "", text.?.string) else try testing.expect(text == null);
-            }
             for (4..bytes.len) |n| {
                 r = try zidl_cdr.CdrReader.init(bytes[0..n]);
                 var partial: T = .{};
@@ -136,15 +126,4 @@ test "generated optional values match independent long and compact headers" {
         count += 1;
     }
     try testing.expectEqual(@as(usize, 16), count);
-}
-
-test "optional field getter releases a decoded string when a later member is truncated" {
-    const hex = "0001000000000000003f090005000000626c756500000000017f0800013f0000000000001f000000000000008877665544332211";
-    var storage: [80]u8 = undefined;
-    const bytes = try std.fmt.hexToBytes(&storage, hex);
-    var allocator = testing.allocator;
-    var scratch: [32]u8 = undefined;
-    const field = P.Values.getFieldFromCdr(@ptrCast(&allocator), bytes, "text", &scratch);
-    try testing.expectEqualSlices(u8, "blue", field.?.string);
-    for (4..bytes.len) |n| try testing.expect(P.Values.getFieldFromCdr(@ptrCast(&allocator), bytes[0..n], "text", &scratch) == null);
 }

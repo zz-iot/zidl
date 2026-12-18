@@ -66,3 +66,23 @@ precision in JSON parsers.
 - File paths must be strictly relative with forward slashes (no leading `/`, no `..`, no drive letters, no backslashes, no duplicate paths).
 - A plugin cannot overwrite a core generated file or a file emitted by an earlier plugin.
 - A non-zero exit code or non-null `error` fails the `zidl` invocation.
+
+## zzdds migration
+
+Install the zzdds SDK and invoke its compiler with the plugin enabled.
+For example, `zidl -b cpp --plugin zzdds -o generated sensor.idl` emits
+the normal C++ codec and a pair of wrapper files. If you use a separate
+compiler, add `--plugin-path zzdds=/path/to/zidl-gen-zzdds`.
+
+| Backend | Consuming a topic defined in `sensor.idl` |
+|---|---|
+| C / C++ | Include `sensor_zzdds.h` or `sensor_zzdds.hpp` and compile the corresponding `_zzdds.c` or `_zzdds.cpp` alongside the codec. |
+| Zig | Use `sensor_zzdds.zig` as the topic module root. It re-exports the core types. |
+| Java | Compile the generated TypeSupport, DataWriter and DataReader files alongside the topic classes. |
+| Python | Import data types from `sensor` and wrappers from `sensor_zzdds`. |
+| Rust | Declare both `sensor` and `sensor_zzdds` modules and import wrappers from the latter. |
+
+The plugin owns middleware field lookup. Core codecs still provide key
+hashing and serialization. C, C++, Zig and Java also emit selective decoding
+for final and appendable topics. Decoding a projection can skip fields and
+does not validate the whole sample.

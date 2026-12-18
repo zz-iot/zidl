@@ -78,6 +78,34 @@ pub const Point = extern struct {
         _ = try reader.readI32();
     }
 
+    pub const FieldMask = u64;
+    pub const KEY_FIELD_MASK: FieldMask = 0;
+    pub fn fieldIndex(name: []const u8) ?u6 {
+        if (std.mem.eql(u8, name, "x")) return 0;
+        if (std.mem.eql(u8, name, "y")) return 1;
+        return null;
+    }
+    /// Field projection only; skipped content is not validated.
+    pub fn deserializeSelected(reader: anytype, want: FieldMask, out: *@This(), allocator: std.mem.Allocator) !void {
+        _ = allocator;
+        out.* = .{};
+        if (want & (1 << 0) != 0) {
+            out.x = try reader.readI32();
+        } else {
+            _ = try reader.readI32();
+        }
+        if (want & (1 << 1) != 0) {
+            out.y = try reader.readI32();
+        } else {
+            _ = try reader.readI32();
+        }
+    }
+    pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {
+        _ = self;
+        _ = want;
+        _ = alloc;
+    }
+
     pub const type_information: []const u8 = &[_]u8{ 0x60, 0x00, 0x00, 0x00, 0x01, 0x10, 0x00, 0x40, 0x28, 0x00, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0xF1, 0x0C, 0x38, 0x0B, 0xDA, 0x28, 0xDA, 0xB0, 0x25, 0x0D, 0xB2, 0x4A, 0xE2, 0x3C, 0x16, 0x00, 0x37, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x10, 0x00, 0x40, 0x28, 0x00, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0xF2, 0x30, 0xCC, 0xD9, 0xD5, 0xDC, 0xAC, 0x52, 0xC9, 0x57, 0x35, 0xCB, 0x16, 0xC0, 0xD3, 0x00, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
     pub const type_objects: []const u8 = &[_]u8{ 0xA8, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0xF1, 0x0C, 0x38, 0x0B, 0xDA, 0x28, 0xDA, 0xB0, 0x25, 0x0D, 0xB2, 0x4A, 0xE2, 0x3C, 0x16, 0x00, 0x33, 0x00, 0x00, 0x00, 0xF1, 0x51, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x9D, 0xD4, 0xE4, 0x61, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x41, 0x52, 0x90, 0x76, 0xF2, 0x30, 0xCC, 0xD9, 0xD5, 0xDC, 0xAC, 0x52, 0xC9, 0x57, 0x35, 0xCB, 0x16, 0xC0, 0xD3, 0x00, 0x00, 0x48, 0x00, 0x00, 0x00, 0xF2, 0x51, 0x01, 0x00, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x50, 0x6F, 0x69, 0x6E, 0x74, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x78, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x79, 0x00, 0x00, 0x00 };
     pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00, 0xF1, 0x51, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x9D, 0xD4, 0xE4, 0x61, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x41, 0x52, 0x90, 0x76 };
@@ -244,6 +272,195 @@ pub const Sample = struct {
         return _khw.finalForType(KEY_HASH_FORCE_MD5);
     }
 
+    /// Key extraction only; a returned hash is not sample admission.
+    pub fn computeKeyHashFromCdr(ctx: *anyopaque, payload: []const u8) [16]u8 {
+        const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));
+        var _reader = zidl_cdr.CdrReader.init(payload) catch return std.mem.zeroes([16]u8);
+        var _key_value: @This() = .{};
+        defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator.*);
+        @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator.*) catch return std.mem.zeroes([16]u8);
+        return @This().computeKeyHash(&_key_value);
+    }
+
+    pub fn computeKeyHashFromCdrKeyOnly(ctx: *anyopaque, payload: []const u8) [16]u8 {
+        const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));
+        var _reader = zidl_cdr.CdrReader.init(payload) catch return std.mem.zeroes([16]u8);
+        var _key_value: @This() = .{};
+        defer _key_value.deinit(allocator.*);
+        @This().deserializeKeyInto(&_key_value, &_reader, allocator.*) catch return std.mem.zeroes([16]u8);
+        return @This().computeKeyHash(&_key_value);
+    }
+
+    pub const FieldMask = u64;
+    pub const KEY_FIELD_MASK: FieldMask = (1 << 0);
+    pub fn fieldIndex(name: []const u8) ?u6 {
+        if (std.mem.eql(u8, name, "id")) return 0;
+        if (std.mem.eql(u8, name, "b")) return 1;
+        if (std.mem.eql(u8, name, "u8_val")) return 2;
+        if (std.mem.eql(u8, name, "s16_val")) return 3;
+        if (std.mem.eql(u8, name, "u16_val")) return 4;
+        if (std.mem.eql(u8, name, "s32_val")) return 5;
+        if (std.mem.eql(u8, name, "u32_val")) return 6;
+        if (std.mem.eql(u8, name, "s64_val")) return 7;
+        if (std.mem.eql(u8, name, "u64_val")) return 8;
+        if (std.mem.eql(u8, name, "f32_val")) return 9;
+        if (std.mem.eql(u8, name, "f64_val")) return 10;
+        if (std.mem.eql(u8, name, "str")) return 11;
+        if (std.mem.eql(u8, name, "bstr")) return 12;
+        if (std.mem.eql(u8, name, "nums")) return 13;
+        if (std.mem.eql(u8, name, "arr")) return 14;
+        if (std.mem.eql(u8, name, "clr")) return 15;
+        if (std.mem.eql(u8, name, "nested")) return 16;
+        return null;
+    }
+    /// Field projection only; skipped content is not validated.
+    pub fn deserializeSelected(reader: anytype, want: FieldMask, out: *@This(), allocator: std.mem.Allocator) !void {
+        out.* = .{};
+        if (want & (1 << 0) != 0) {
+            out.id = try reader.readU32();
+        } else {
+            _ = try reader.readU32();
+        }
+        if (want & (1 << 1) != 0) {
+            out.b = try reader.readBool();
+        } else {
+            _ = try reader.readBool();
+        }
+        if (want & (1 << 2) != 0) {
+            out.u8_val = try reader.readU8();
+        } else {
+            _ = try reader.readU8();
+        }
+        if (want & (1 << 3) != 0) {
+            out.s16_val = try reader.readI16();
+        } else {
+            _ = try reader.readI16();
+        }
+        if (want & (1 << 4) != 0) {
+            out.u16_val = try reader.readU16();
+        } else {
+            _ = try reader.readU16();
+        }
+        if (want & (1 << 5) != 0) {
+            out.s32_val = try reader.readI32();
+        } else {
+            _ = try reader.readI32();
+        }
+        if (want & (1 << 6) != 0) {
+            out.u32_val = try reader.readU32();
+        } else {
+            _ = try reader.readU32();
+        }
+        if (want & (1 << 7) != 0) {
+            out.s64_val = try reader.readI64();
+        } else {
+            _ = try reader.readI64();
+        }
+        if (want & (1 << 8) != 0) {
+            out.u64_val = try reader.readU64();
+        } else {
+            _ = try reader.readU64();
+        }
+        if (want & (1 << 9) != 0) {
+            out.f32_val = try reader.readF32();
+        } else {
+            _ = try reader.readF32();
+        }
+        if (want & (1 << 10) != 0) {
+            out.f64_val = try reader.readF64();
+        } else {
+            _ = try reader.readF64();
+        }
+        if (want & (1 << 11) != 0) {
+            out.str = try reader.readString(allocator);
+        } else {
+            try reader.skipString();
+        }
+        if (want & (1 << 12) != 0) {
+            {
+                const _s = try reader.readStringZeroCopy();
+                if (_s.len > 32) return error.StringTooLong;
+                out.bstr = zidl_cdr.BoundedArray(u8, 32).fromSlice(_s) catch unreachable;
+            }
+        } else {
+            try reader.skipString();
+        }
+        if (want & (1 << 13) != 0) {
+            {
+                const _n = try reader.readU32();
+                var _bulk_probe = reader.*;
+                try _bulk_probe.skipPrimitives(_n, 4);
+                if (_n > 0) {
+                    const _buf = try allocator.alloc(i32, _n);
+                    errdefer allocator.free(_buf);
+                    try reader.readPrimitiveArray(i32, _buf);
+                    out.nums = .{ ._length = _n, ._maximum = _n, ._buffer = _buf.ptr, ._release = true };
+                } else out.nums = .{};
+            }
+        } else {
+            {
+                const _n = try reader.readU32();
+                try reader.skipPrimitives(_n, 4);
+            }
+        }
+        if (want & (1 << 14) != 0) {
+            try reader.readPrimitiveArray(i32, out.arr[0..]);
+        } else {
+            try reader.skipPrimitives(3, 4);
+        }
+        if (want & (1 << 15) != 0) {
+            out.clr = @fromBackingInt(@intCast(try reader.readU32()));
+        } else {
+            _ = try reader.readU32();
+        }
+        if (want & (1 << 16) != 0) {
+            try Point.deserializeInto(&out.nested, reader, allocator);
+        } else {
+            try Point.skip(reader);
+        }
+    }
+    pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {
+        if (want & (1 << 11) != 0) {
+            if (self.str.len != 0) alloc.free(self.str);
+            self.str = "";
+        }
+        if (want & (1 << 13) != 0) {
+            if (self.nums._release) {
+                if (self.nums._buffer) |_buf| {
+                    alloc.free(_buf[0..self.nums._maximum]);
+                }
+                self.nums = .{};
+            }
+        }
+    }
+
+    /// This value's key-only CDR with its encapsulation header.
+    pub fn keyCdr(value: *const @This(), xcdr2: bool, allocator: std.mem.Allocator) ![]u8 {
+        const _Self = @This();
+        const _Enc = struct {
+            fn x2(w: anytype, v: *const _Self) !void {
+                try w.writeEncapHeader();
+                try _Self.serializeKey(w, v.*);
+            }
+            fn x1(w: anytype, v: *const _Self) !void {
+                try w.writeEncapHeader();
+                try _Self.serializeKey(w, v.*);
+            }
+        };
+        if (xcdr2) return zidl_cdr.serializeAlloc(_cdr_fast, .xcdr2, .little, allocator, value, _Enc.x2);
+        return zidl_cdr.serializeAlloc(_cdr_fast, .xcdr1, .little, allocator, value, _Enc.x1);
+    }
+
+    /// A complete sample's key-only CDR, or null.
+    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+        _ = ctx;
+        var _reader = zidl_cdr.CdrReader.init(sample) catch return null;
+        var _key_value: @This() = .{};
+        defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator);
+        @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator) catch return null;
+        return _key_value.keyCdr(_reader.isXcdr2(), allocator) catch null;
+    }
+
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
         if (self.str.len != 0) alloc.free(self.str);
         self.str = "";
@@ -348,6 +565,37 @@ pub const Frame = struct {
         try reader.skipString();
     }
 
+    pub const FieldMask = u64;
+    pub const KEY_FIELD_MASK: FieldMask = 0;
+    pub fn fieldIndex(name: []const u8) ?u6 {
+        if (std.mem.eql(u8, name, "seq_num")) return 0;
+        if (std.mem.eql(u8, name, "topic")) return 1;
+        return null;
+    }
+    /// Field projection only; skipped content is not validated.
+    pub fn deserializeSelected(reader: anytype, want: FieldMask, out: *@This(), allocator: std.mem.Allocator) !void {
+        out.* = .{};
+        var _read_window_2: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
+        defer if (_read_window_2) |*_window| _window.close();
+        errdefer if (_read_window_2) |*_window| _window.cancel();
+        if (want & (1 << 0) != 0) {
+            out.seq_num = try reader.readU32();
+        } else {
+            _ = try reader.readU32();
+        }
+        if (want & (1 << 1) != 0) {
+            out.topic = try reader.readString(allocator);
+        } else {
+            try reader.skipString();
+        }
+    }
+    pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {
+        if (want & (1 << 1) != 0) {
+            if (self.topic.len != 0) alloc.free(self.topic);
+            self.topic = "";
+        }
+    }
+
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
         if (self.topic.len != 0) alloc.free(self.topic);
         self.topic = "";
@@ -399,9 +647,9 @@ pub const Beacon = struct {
 
     pub fn deserializeInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {
         errdefer out.deinit(allocator);
-        var _read_window_2: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
-        defer if (_read_window_2) |*_window| _window.close();
-        errdefer if (_read_window_2) |*_window| _window.cancel();
+        var _read_window_3: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
+        defer if (_read_window_3) |*_window| _window.close();
+        errdefer if (_read_window_3) |*_window| _window.cancel();
         out.id = try reader.readU32();
         out.payload = try reader.readString(allocator);
     }
@@ -414,9 +662,9 @@ pub const Beacon = struct {
 
     pub fn deserializeKeyValueInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {
         _ = allocator;
-        var _read_window_3: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
-        defer if (_read_window_3) |*_window| _window.close();
-        errdefer if (_read_window_3) |*_window| _window.cancel();
+        var _read_window_4: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
+        defer if (_read_window_4) |*_window| _window.close();
+        errdefer if (_read_window_4) |*_window| _window.cancel();
         out.id = try reader.readU32();
     }
 
@@ -447,6 +695,83 @@ pub const Beacon = struct {
         var _khw = zidl_cdr.KeyHashWriter.init();
         try @This().serializeKeyHolder(&_khw, value.*);
         return _khw.finalForType(KEY_HASH_FORCE_MD5);
+    }
+
+    /// Key extraction only; a returned hash is not sample admission.
+    pub fn computeKeyHashFromCdr(ctx: *anyopaque, payload: []const u8) [16]u8 {
+        const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));
+        var _reader = zidl_cdr.CdrReader.init(payload) catch return std.mem.zeroes([16]u8);
+        var _key_value: @This() = .{};
+        defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator.*);
+        @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator.*) catch return std.mem.zeroes([16]u8);
+        return @This().computeKeyHash(&_key_value);
+    }
+
+    pub fn computeKeyHashFromCdrKeyOnly(ctx: *anyopaque, payload: []const u8) [16]u8 {
+        const allocator: *const std.mem.Allocator = @ptrCast(@alignCast(ctx));
+        var _reader = zidl_cdr.CdrReader.init(payload) catch return std.mem.zeroes([16]u8);
+        var _key_value: @This() = .{};
+        defer _key_value.deinit(allocator.*);
+        @This().deserializeKeyInto(&_key_value, &_reader, allocator.*) catch return std.mem.zeroes([16]u8);
+        return @This().computeKeyHash(&_key_value);
+    }
+
+    pub const FieldMask = u64;
+    pub const KEY_FIELD_MASK: FieldMask = (1 << 0);
+    pub fn fieldIndex(name: []const u8) ?u6 {
+        if (std.mem.eql(u8, name, "id")) return 0;
+        if (std.mem.eql(u8, name, "payload")) return 1;
+        return null;
+    }
+    /// Field projection only; skipped content is not validated.
+    pub fn deserializeSelected(reader: anytype, want: FieldMask, out: *@This(), allocator: std.mem.Allocator) !void {
+        out.* = .{};
+        var _read_window_5: ?@TypeOf(reader.*).Window = if (@as(?usize, if (reader.isXcdr2()) try reader.readMutableDheader() else null)) |_limit| try reader.window(_limit) else null;
+        defer if (_read_window_5) |*_window| _window.close();
+        errdefer if (_read_window_5) |*_window| _window.cancel();
+        if (want & (1 << 0) != 0) {
+            out.id = try reader.readU32();
+        } else {
+            _ = try reader.readU32();
+        }
+        if (want & (1 << 1) != 0) {
+            out.payload = try reader.readString(allocator);
+        } else {
+            try reader.skipString();
+        }
+    }
+    pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {
+        if (want & (1 << 1) != 0) {
+            if (self.payload.len != 0) alloc.free(self.payload);
+            self.payload = "";
+        }
+    }
+
+    /// This value's key-only CDR with its encapsulation header.
+    pub fn keyCdr(value: *const @This(), xcdr2: bool, allocator: std.mem.Allocator) ![]u8 {
+        const _Self = @This();
+        const _Enc = struct {
+            fn x2(w: anytype, v: *const _Self) !void {
+                try w.writeEncapHeaderDelimited();
+                try _Self.serializeKey(w, v.*);
+            }
+            fn x1(w: anytype, v: *const _Self) !void {
+                try w.writeEncapHeader();
+                try _Self.serializeKey(w, v.*);
+            }
+        };
+        if (xcdr2) return zidl_cdr.serializeAlloc(_cdr_fast, .xcdr2, .little, allocator, value, _Enc.x2);
+        return zidl_cdr.serializeAlloc(_cdr_fast, .xcdr1, .little, allocator, value, _Enc.x1);
+    }
+
+    /// A complete sample's key-only CDR, or null.
+    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+        _ = ctx;
+        var _reader = zidl_cdr.CdrReader.init(sample) catch return null;
+        var _key_value: @This() = .{};
+        defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator);
+        @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator) catch return null;
+        return _key_value.keyCdr(_reader.isXcdr2(), allocator) catch null;
     }
 
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {

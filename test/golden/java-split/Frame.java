@@ -102,6 +102,36 @@ public class Frame implements java.io.Serializable {
             _cdrSkipString(_buf, _cdrBase);
         }
     }
+
+    public static final long KEY_FIELD_MASK = 0L;
+    public static int fieldIndex(String _name) {
+        switch (_name) {
+            case "seq_num": return 0;
+            case "topic": return 1;
+            default: return -1;
+        }
+    }
+
+    public static Frame deserializeSelected(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion, long _want) {
+        _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        Frame _out = new Frame();
+        int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
+        if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
+        try {
+        if ((_want & (1L << 0)) != 0) {
+            _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+        } else {
+            _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+        }
+        if ((_want & (1L << 1)) != 0) {
+            _out.topic = _cdrReadString(_buf, _cdrBase);
+        } else {
+            _cdrSkipString(_buf, _cdrBase);
+        }
+        } finally { _buf.limit(_frameLimit); }
+        if (_xcdrVersion == 2) _buf.position(_frameEnd);
+        return _out;
+    }
     public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
         _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_seq_num());
         { String _keyString = this.get_topic();

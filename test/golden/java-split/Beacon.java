@@ -139,20 +139,35 @@ public class Beacon implements java.io.Serializable {
         return _obj.computeKeyHash();
     }
 
-    public static Object getFieldFromCdr(byte[] _payload, String _field) {
-        java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        int _xcdrVersion = _cdrDetectXcdr(_payload);
-        _buf.position(4);
-        int _fi = fieldIndex(_field);
-        Beacon _obj = deserializeSelected(_buf, 4, _xcdrVersion, _fi < 0 ? 0L : (1L << _fi));
-        switch (_field) {
-            case "id": return Integer.toUnsignedLong(_obj.id);
-            case "payload": return _obj.payload;
-            default: return null;
-        }
+    public static final long KEY_FIELD_MASK = (1L << 0);
+
+    public void copyKeyFieldsFrom(Beacon _src) {
+        set_id(_src.get_id());
     }
 
-    public static final long KEY_FIELD_MASK = (1L << 0);
+    public static byte[] projectKeyFromCdr(byte[] _sample) {
+        try {
+            io.zidl.cdr.Cdr.requireApi(2);
+            int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
+            java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            _in.position(4);
+            Beacon _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
+            for (int _cap = 64; ; _cap *= 2) {
+                java.nio.ByteBuffer _out = java.nio.ByteBuffer.allocate(_cap).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                try {
+                    _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : 0x09)); _out.put((byte)0x00); _out.put((byte)0x00);
+                    _key.serializeKey(_out, 4, _xcdrVersion);
+                    byte[] _bytes = new byte[_out.position()];
+                    _out.rewind(); _out.get(_bytes);
+                    return _bytes;
+                } catch (java.nio.BufferOverflowException _e) {
+                    // Larger: try again.
+                }
+            }
+        } catch (RuntimeException _e) {
+            return null;
+        }
+    }
     public static int fieldIndex(String _name) {
         switch (_name) {
             case "id": return 0;

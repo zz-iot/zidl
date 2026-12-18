@@ -151,7 +151,6 @@ Every generated struct/union exposes a middleware-neutral CDR surface:
   `project_key_from_cdr(payload: &[u8]) -> Result<Vec<u8>, CdrError>`
 - Selective / checked helpers (matching C/C++/Java/Zig/Python parity):
   - `deserialize_selected(r: &mut CdrReader<'_>, field_mask: u64) -> Result<Self, CdrError>`
-  - `get_field_from_cdr(payload: &[u8], field_name: &str) -> Result<Option<FilterFieldValue>, CdrError>`
   - `process_sample_from_cdr(payload: &[u8], key_only: bool) -> Result<[u8; 16], CdrError>`
 
 No TypeObject / TypeIdentifier emission is planned for Rust initially.
@@ -180,9 +179,7 @@ When `--generate-interfaces` is passed, `zidl -b rust` generates:
    - Explicit `ReturnCode` error preservation (never folding `ALREADY_DELETED` or
      `ERROR` into `Option::None`).
 
-Middleware-specific typed topic wrappers (`--generate-zzdds-wrappers`) follow
-`zzdds/docs/design/rust-bindings-plan.md` (and remain a candidate for the future
-plugin architecture noted in [`../roadmap.md`](../roadmap.md)).
+The [zzdds plugin](../plugins.md#zzdds-migration) provides typed topic wrappers and field lookup.
 
 ---
 
@@ -203,7 +200,7 @@ plugin architecture noted in [`../roadmap.md`](../roadmap.md)).
 3. **Full CDR feature parity & cross-backend wire interop.**
    Add `@appendable`/`@mutable`, bounded/unbounded sequences/arrays/`BTreeMap`
    maps, `@optional`, `wstring`, `fixed<D,S>`, `@key` / `compute_key_hash*` /
-   `project_key_from_cdr`, `deserialize_selected` / `get_field_from_cdr`, and
+   `project_key_from_cdr`, `deserialize_selected`, and
    `process_sample_from_cdr`. Verify byte-for-byte wire agreement against
    `zidl-cdr` (C/Zig), `zidl-cdr-java`, and `zidl-cdr-python` in
    `zig build test` / `integration-test`.

@@ -52,11 +52,6 @@ const encapKindC = cdr_skip.encapKindC;
 const interface = @import("interface.zig");
 const xtypes = @import("../xtypes/root.zig");
 
-// Stack buffer size for get_key_value's first read; a larger stored sample is
-// read again into an allocated buffer. Exposed in generated C++ as
-// ZZDDS_KEY_VALUE_BUF_SIZE.
-const key_value_buf_size: u32 = 4096;
-
 // ── Public backend struct ─────────────────────────────────────────────────────
 
 pub const CppBackend = struct {
@@ -305,12 +300,6 @@ const Generator = struct {
             try self.write("#include \"zidl_cdr.h\"\n");
         }
         if (viewsEnabledCpp(self.opts)) try self.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructCpp(spec.items)) {
-            try self.write("#include \"zzdds_c.h\"\n");
-            try self.write("#include \"dcps.hpp\"\n");
-            if (!self.opts.generate_interfaces) try self.write("#include <memory>\n");
-            try self.write("#include <type_traits>\n#include <unordered_map>\n#include <utility>\n");
-        }
         if (spec.import_files.len != 0) {
             for (spec.import_files) |stem| {
                 try self.print("#include \"{s}.hpp\"\n", .{stem});
@@ -344,10 +333,6 @@ const Generator = struct {
         }
 
         try self.emitItems(spec.items);
-
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport) {
-            try self.emitAllZzddsWrapperDecls(spec.items);
-        }
 
         // CDR protos are suppressed when the C header ({stem}.h) is included by
         // this file.  The C header is the authoritative source for C ABI function
@@ -499,7 +484,7 @@ const Generator = struct {
         // requested -- see the matching `else if` in the CDR generator's
         // struct-fns emission, which emits trivial (constant-zero-hash)
         // bodies for them.
-        if (has_key or (self.opts.generate_zzdds_wrappers and isZzddsTopicStructCpp(s))) {
+        if (has_key) {
             try self.print("{s}{s}int {s}_serialize_key(ZidlCdrWriter *_w, const {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
             try self.print("{s}{s}int {s}_deserialize_key(ZidlCdrReader *_r, {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
             try self.print("{s}{s}int {s}_compute_key_hash(const {s} *_v, uint8_t _hash[16]);\n", .{ em, sp, c_name, cpp_qname });
@@ -514,17 +499,12 @@ const Generator = struct {
             // above for the narrower key-only case.
             try self.print("{s}{s}int {s}_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);\n", .{ em, sp, c_name });
         }
-        // Unlike _compute_key_hash_from_cdr above (generic C types only, so
-        // it's emitted whenever has_key), this one's signature depends on
-        // zzdds_c.h's zzdds_filter_value -- only emit it when that header is
-        // actually included (--generate-zzdds-wrappers).
-        if (self.opts.generate_zzdds_wrappers and isZzddsTopicStructCpp(s)) {
-            try self.print("{s}{s}bool {s}_get_field_from_cdr(const uint8_t *_payload, size_t _payload_len, const char *_field, size_t _field_len, zzdds_filter_value *_out, uint8_t *_scratch, size_t _scratch_len);\n", .{ em, sp, c_name });
+        if (interface.supportsSelection(s)) {
             // Selective-parse family (no _deinit_selected: RAII).
             try self.print("#define {s}_KEY_FIELD_MASK ((uint64_t)(", .{c_name});
             var first_k = true;
             for (s.members, 0..) |m, idx| {
-                if (!m.annotations.is_key or s.base != null or s.members.len > 64) continue;
+                if (!m.annotations.is_key or !interface.usesFieldMask(s)) continue;
                 if (!first_k) try self.write(" | ");
                 try self.print("(1ull << {d})", .{idx});
                 first_k = false;
@@ -536,213 +516,6 @@ const Generator = struct {
             try self.print("{s}{s}int {s}_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
         }
         try self.write("\n");
-    }
-
-    fn emitAllZzddsWrapperDecls(self: *Generator, items: []const ir.ModuleItem) anyerror!void {
-        for (items) |item| {
-            switch (item) {
-                .module => |m| try self.emitAllZzddsWrapperDecls(m.items),
-                .type_decl => |td| switch (td) {
-                    .struct_ => |s| {
-                        if (isZzddsTopicStructCpp(s)) {
-                            const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{s.qualified_name});
-                            defer self.alloc.free(cpp_qname);
-                            try self.emitStructZzddsWrapperDecls(s, cpp_qname);
-                        }
-                    },
-                    else => {},
-                },
-                else => {},
-            }
-        }
-    }
-
-    fn emitStructZzddsWrapperDecls(self: *Generator, s: *const ir.Struct, cpp_qname: []const u8) !void {
-        const class_name = s.name;
-        const ns = moduleNsOf(s.qualified_name, s.name);
-
-        // A2: open namespace if the struct lives inside an IDL module
-        if (ns.len > 0) {
-            var it = std.mem.splitSequence(u8, ns, "::");
-            while (it.next()) |seg| try self.print("namespace {s} {{\n", .{seg});
-            try self.write("\n");
-        }
-
-        try self.print("class {s}TypeSupport {{\n", .{class_name});
-        try self.write("public:\n");
-        // A1: default type_name uses the IDL-scoped name (e.g. "ovidds::Frame")
-        try self.print("    static int register_type(DDS_DomainParticipant participant, const char *type_name = \"{s}\");\n", .{s.qualified_name});
-        try self.print("    static int register_type(const std::shared_ptr<::DDS::DomainParticipant>& participant, const char *type_name = \"{s}\");\n", .{s.qualified_name});
-        try self.write("};\n\n");
-
-        try self.print("class {s}DataWriter {{\n", .{class_name});
-        try self.write("public:\n");
-        try self.print("    {s}DataWriter(DDS_DataWriter writer, int xcdr_version = ZIDL_XCDR1) : writer_(writer), xcdr_version_(xcdr_version) {{}}\n", .{class_name});
-        try self.print("    explicit {s}DataWriter(std::shared_ptr<::DDS::DataWriter> writer, int xcdr_version = ZIDL_XCDR1) : writer_object_(std::move(writer)), xcdr_version_(xcdr_version) {{}}\n", .{class_name});
-        try self.print("    DDS_InstanceHandle_t register_instance(const {s}& key);\n", .{cpp_qname});
-        try self.print("    DDS_InstanceHandle_t register_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp);\n", .{cpp_qname});
-        try self.print("    int write(const {s}& value);\n", .{cpp_qname});
-        try self.print("    int write_w_timestamp(const {s}& value, DDS_Time_t timestamp);\n", .{cpp_qname});
-        try self.print("    int dispose(const {s}& key);\n", .{cpp_qname});
-        try self.print("    int dispose_w_timestamp(const {s}& key, DDS_Time_t timestamp);\n", .{cpp_qname});
-        try self.print("    int unregister_instance(const {s}& key);\n", .{cpp_qname});
-        try self.print("    int unregister_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp);\n", .{cpp_qname});
-        try self.print("    DDS_ReturnCode_t get_key_value({s}& key_holder, DDS_InstanceHandle_t handle);\n", .{cpp_qname});
-        try self.print("    DDS_InstanceHandle_t lookup_instance(const {s}& key);\n", .{cpp_qname});
-        try self.print("    int write_w_handle(const {s}& value, DDS_InstanceHandle_t handle);\n", .{cpp_qname});
-        try self.print("    int dispose_w_handle(const {s}& key, DDS_InstanceHandle_t handle);\n", .{cpp_qname});
-        try self.print("    int unregister_instance_w_handle(const {s}& key, DDS_InstanceHandle_t handle);\n", .{cpp_qname});
-        if (viewsEnabledCpp(self.opts)) {
-            // A builder and the write loan it is serialized into: the
-            // reservations point into the loan while it is active, which
-            // publish_builder or cancel_builder ends, and destruction or
-            // reset() cancels.
-            try self.write("    class BuilderLoan {\n");
-            try self.write("    public:\n");
-            try self.write("        BuilderLoan() = default;\n");
-            try self.write("        BuilderLoan(const BuilderLoan&) = delete;\n");
-            try self.write("        BuilderLoan& operator=(const BuilderLoan&) = delete;\n");
-            try self.print("        BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}Builder>::value) : writer_(other.writer_), writer_object_(other.writer_object_), builder_(std::move(other.builder_)), payload_(other.payload_), w_(other.w_), hash_(other.hash_), active_(other.active_) {{ other.active_ = false; }}\n", .{cpp_qname});
-            try self.print("        BuilderLoan& operator=(BuilderLoan&& other) noexcept(std::is_nothrow_move_assignable<{s}Builder>::value) {{ if (this != &other) {{ reset(); writer_ = other.writer_; builder_ = std::move(other.builder_); writer_object_ = other.writer_object_; payload_ = other.payload_; w_ = other.w_; hash_ = other.hash_; active_ = other.active_; other.active_ = false; }} return *this; }}\n", .{cpp_qname});
-            try self.write("        ~BuilderLoan() { reset(); }\n");
-            try self.write("        /* The builder: fill its reservations while active(). */\n");
-            try self.print("        {s}Builder& builder() {{ return builder_; }}\n", .{cpp_qname});
-            try self.print("        const {s}Builder& builder() const {{ return builder_; }}\n", .{cpp_qname});
-            try self.write("        bool active() const { return active_; }\n");
-            try self.write("        /* Cancels an active loan: returns it unpublished. */\n");
-            try self.write("        void reset() noexcept;\n");
-            try self.write("    private:\n");
-            try self.print("        friend class {s}DataWriter;\n", .{class_name});
-            try self.write("        DDS_DataWriter writer_{};\n");
-            try self.write("        std::weak_ptr<::DDS::DataWriter> writer_object_;\n");
-            try self.print("        {s}Builder builder_{{}};\n", .{cpp_qname});
-            try self.write("        DDS_OctetSeq payload_{};\n");
-            try self.write("        ZidlCdrWriter w_{};\n");
-            try self.write("        std::array<uint8_t, 16> hash_{};\n");
-            try self.write("        bool active_ = false;\n");
-            try self.write("    };\n");
-            try self.write("    /* Takes a write loan of the builder's size and serializes the builder into\n");
-            try self.write("       it, in out (reset first): fill its reservations through out.builder(),\n");
-            try self.write("       then publish_builder. The key hash is taken from the builder now. A bound\n");
-            try self.write("       exceeded is BAD_PARAMETER; on any failure out is inactive. */\n");
-            try self.print("    DDS_ReturnCode_t loan_builder({s}Builder builder, BuilderLoan& out);\n", .{cpp_qname});
-            try self.write("    /* Commits the reservations and publishes the sample (ALIVE). Ends the loan\n");
-            try self.write("       whatever it returns; PRECONDITION_NOT_MET if this writer has no such loan. */\n");
-            try self.write("    DDS_ReturnCode_t publish_builder(BuilderLoan& loan);\n");
-            try self.write("    /* publish_builder, with the sample's source timestamp. */\n");
-            try self.write("    DDS_ReturnCode_t publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp);\n");
-            try self.write("    /* Ends the loan unpublished. */\n");
-            try self.write("    DDS_ReturnCode_t cancel_builder(BuilderLoan& loan);\n");
-        }
-        try self.write("private:\n");
-        try self.write("    DDS_DataWriter writerHandle() const noexcept { return writer_object_ ? writer_object_->_zidl_handle_DDS_DataWriter() : writer_; }\n");
-        try self.write("    DDS_DataWriter writer_ = nullptr;\n");
-        try self.write("    std::shared_ptr<::DDS::DataWriter> writer_object_;\n");
-        try self.write("    int xcdr_version_;\n");
-        try self.write("    std::unordered_map<DDS_InstanceHandle_t, std::array<uint8_t, 16>> instance_handles_;\n");
-        try self.write("};\n\n");
-
-        try self.print("class {s}DataReader {{\n", .{class_name});
-        try self.write("public:\n");
-        try self.print("    struct Sample {{ {s} value; DDS_SampleInfo info; }};\n", .{cpp_qname});
-        try self.write("    class Loan {\n");
-        try self.write("    public:\n");
-        try self.write("        Loan() = default;\n");
-        // take_loaned/return_loan's own signature deliberately changed here:
-        // the Loan now owns a DDS_OctetSeqSeq/DDS_SampleInfoSeq pair
-        // (zero-initialized via {} at the member declarations below) instead
-        // of the old hand-written zzdds_loaned_sample -- it's what carries
-        // the open loan between take_loaned() and reset(), matching the raw
-        // ops' own caller-owned-storage convention instead of a separate ad
-        // hoc type.
-        try self.print("        Loan({s}DataReader *reader, DDS_OctetSeqSeq loan_payloads, DDS_SampleInfoSeq loan_infos, Sample sample) : Loan(reader ? reader->readerHandle() : nullptr, sample, loan_payloads, loan_infos) {{}}\n", .{class_name});
-        try self.write("        Loan(const Loan&) = delete;\n");
-        try self.write("        Loan& operator=(const Loan&) = delete;\n");
-        try self.write("        Loan(Loan&& other) noexcept(std::is_nothrow_move_constructible<Sample>::value) : reader_(other.reader_), loan_payloads_(other.loan_payloads_), loan_infos_(other.loan_infos_), sample_(std::move(other.sample_)), active_(other.active_) { other.active_ = false; }\n");
-        try self.write("        Loan& operator=(Loan&& other) noexcept(std::is_nothrow_move_assignable<Sample>::value) { if (this != &other) { reset(); sample_ = std::move(other.sample_); reader_ = other.reader_; loan_payloads_ = other.loan_payloads_; loan_infos_ = other.loan_infos_; active_ = other.active_; other.active_ = false; } return *this; }\n");
-        try self.write("        ~Loan() { reset(); }\n");
-        try self.write("        const Sample& sample() const { return sample_; }\n");
-        try self.write("        void reset();\n");
-        try self.write("    private:\n");
-        try self.print("        friend class {s}DataReader;\n", .{class_name});
-        try self.write("        Loan(DDS_DataReader reader, const Sample& sample, DDS_OctetSeqSeq payloads, DDS_SampleInfoSeq infos) : reader_(reader), loan_payloads_(payloads), loan_infos_(infos), sample_(sample), active_(true) {}\n");
-        try self.write("        DDS_DataReader reader_ = nullptr;\n");
-        try self.write("        DDS_OctetSeqSeq loan_payloads_{};\n");
-        try self.write("        DDS_SampleInfoSeq loan_infos_{};\n");
-        try self.write("        Sample sample_{};\n");
-        try self.write("        bool active_ = false;\n");
-        try self.write("    };\n");
-        try self.print("    explicit {s}DataReader(DDS_DataReader reader) : reader_(reader) {{}}\n", .{class_name});
-        try self.print("    explicit {s}DataReader(std::shared_ptr<::DDS::DataReader> reader) : reader_object_(std::move(reader)) {{}}\n", .{class_name});
-        try self.write("    DDS_ReturnCode_t take(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
-        try self.write("    DDS_ReturnCode_t read(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
-        try self.write("    DDS_ReturnCode_t take_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
-        try self.write("    DDS_ReturnCode_t read_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out);\n");
-        try self.print("    DDS_ReturnCode_t get_key_value({s}& key_holder, DDS_InstanceHandle_t handle);\n", .{cpp_qname});
-        try self.print("    DDS_InstanceHandle_t lookup_instance(const {s}& key);\n", .{cpp_qname});
-        try self.print("    int take_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);\n", .{cpp_qname});
-        try self.print("    int read_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);\n", .{cpp_qname});
-        try self.print("    int take_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);\n", .{cpp_qname});
-        try self.print("    int read_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);\n", .{cpp_qname});
-        try self.print("    int take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max);\n", .{cpp_qname});
-        try self.print("    int read_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max);\n", .{cpp_qname});
-        try self.print("    int take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max);\n", .{cpp_qname});
-        try self.print("    int read_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max);\n", .{cpp_qname});
-        try self.write("    DDS_ReturnCode_t take_loaned(Loan& out);\n");
-        if (viewsEnabledCpp(self.opts)) {
-            // A sample taken on loan with a view of it: the view is valid
-            // while the ViewLoan holds the loan, which reset() or destruction
-            // returns. The view is held in a std::optional so that dropping
-            // it only destroys it: a fresh view may allocate (an owned
-            // member's @default string), and reset() runs in the destructor.
-            try self.write("    class ViewLoan {\n");
-            try self.write("    public:\n");
-            try self.write("        ViewLoan() = default;\n");
-            try self.write("        ViewLoan(const ViewLoan&) = delete;\n");
-            try self.write("        ViewLoan& operator=(const ViewLoan&) = delete;\n");
-            try self.print("        ViewLoan(ViewLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}View>::value) : reader_(other.reader_), loan_payloads_(other.loan_payloads_), loan_infos_(other.loan_infos_), view_(std::move(other.view_)), info_(other.info_), active_(other.active_) {{ other.active_ = false; other.view_.reset(); }}\n", .{cpp_qname});
-            try self.print("        ViewLoan& operator=(ViewLoan&& other) noexcept(std::is_nothrow_move_constructible<{s}View>::value && std::is_nothrow_move_assignable<{s}View>::value) {{ if (this != &other) {{ reset(); reader_ = other.reader_; loan_payloads_ = other.loan_payloads_; loan_infos_ = other.loan_infos_; view_ = std::move(other.view_); info_ = other.info_; active_ = other.active_; other.active_ = false; other.view_.reset(); }} return *this; }}\n", .{ cpp_qname, cpp_qname });
-            try self.write("        ~ViewLoan() { reset(); }\n");
-            try self.write("        /* The view, while active(). */\n");
-            try self.print("        const {s}View& view() const {{ return *view_; }}\n", .{cpp_qname});
-            try self.write("        const DDS_SampleInfo& info() const { return info_; }\n");
-            try self.write("        bool active() const { return active_; }\n");
-            try self.write("        /* Drops the view and returns the loan; never allocates. */\n");
-            try self.write("        void reset() noexcept;\n");
-            try self.write("    private:\n");
-            try self.print("        friend class {s}DataReader;\n", .{class_name});
-            try self.write("        DDS_DataReader reader_ = nullptr;\n");
-            try self.write("        DDS_OctetSeqSeq loan_payloads_{};\n");
-            try self.write("        DDS_SampleInfoSeq loan_infos_{};\n");
-            try self.print("        std::optional<{s}View> view_{{}};\n", .{cpp_qname});
-            try self.write("        DDS_SampleInfo info_{};\n");
-            try self.write("        bool active_ = false;\n");
-            try self.write("    };\n");
-            try self.write("    /* Takes one sample on loan into out (reset first) with a view of it. A\n");
-            try self.write("       sample without valid data has an empty view (its key: get_key_value);\n");
-            try self.write("       one whose view does not decode is returned failed. OUT_OF_RESOURCES\n");
-            try self.write("       if an empty view cannot be allocated. */\n");
-            try self.write("    DDS_ReturnCode_t take_view(ViewLoan& out);\n");
-        }
-        try self.write("private:\n");
-        try self.write("    DDS_DataReader readerHandle() const noexcept { return reader_object_ ? reader_object_->_zidl_handle_DDS_DataReader() : reader_; }\n");
-        try self.write("    DDS_DataReader reader_ = nullptr;\n");
-        try self.write("    std::shared_ptr<::DDS::DataReader> reader_object_;\n");
-        try self.write("};\n\n");
-
-        // A2: close namespace opened above
-        if (ns.len > 0) {
-            var segs: std.ArrayListUnmanaged([]const u8) = .empty;
-            defer segs.deinit(self.alloc);
-            var it2 = std.mem.splitSequence(u8, ns, "::");
-            while (it2.next()) |seg| try segs.append(self.alloc, seg);
-            var i = segs.items.len;
-            while (i > 0) {
-                i -= 1;
-                try self.print("}} // namespace {s}\n", .{segs.items[i]});
-            }
-            try self.write("\n");
-        }
     }
 
     fn emitExceptionCdrProtos(self: *Generator, e: *const ir.Exception) !void {
@@ -1440,10 +1213,7 @@ const Generator = struct {
     ///
     /// Fix: these ops' identity-bearing `inout` params use the raw C ABI
     /// struct type (`DDS_OctetSeq`/`DDS_OctetSeqSeq`/`DDS_SampleInfoSeq`)
-    /// directly instead of the generated `std::vector`-based C++ type --
-    /// exactly the shape `--generate-zzdds-wrappers`' typed
-    /// `{Type}DataReader::Loan` already uses successfully for the read-loan
-    /// convenience wrapper (see `emitReaderLoanClass`). Every other
+    /// directly. Every other
     /// parameter on these ops (size, key_hash as an `in` value, handle,
     /// kind, instance_handle/previous_handle, a_condition, the state masks,
     /// max_samples) keeps its normal generated type -- only the
@@ -1853,34 +1623,6 @@ fn mapTypeName(opts: interface.Options) []const u8 {
     return if (opts.cpp_pmr_containers) "std::pmr::map" else "std::map";
 }
 
-/// How `emitGetFieldFromCdr` treats one struct member -- mirrors c.zig's
-/// `CFilterFieldKind`/`classifyFilterFieldKindC` (see there for the full
-/// rationale); duplicated rather than shared since the two backends'
-/// generators are separate types with no common base.
-const CppFilterFieldKind = enum { skip, int_like, uint_like, float32, float64, float128, string_like, wstring_like };
-
-fn classifyFilterFieldKindCpp(tr: ir.TypeRef) CppFilterFieldKind {
-    return switch (tr) {
-        .base => |b| switch (b) {
-            .boolean, .int8, .short, .int16, .long, .int32, .long_long, .int64 => .int_like,
-            .octet, .uint8, .char, .wchar, .unsigned_short, .uint16, .unsigned_long, .uint32, .unsigned_long_long, .uint64 => .uint_like,
-            .float => .float32,
-            .double => .float64,
-            .long_double => .float128,
-            .any, .object, .value_base => .skip,
-        },
-        .string => .string_like,
-        .wstring => .wstring_like,
-        .sequence, .map, .fixed_pt => .skip,
-        .named => |td| switch (td) {
-            .enum_ => .int_like,
-            .bitmask => .uint_like,
-            .typedef => |t| if (t.dimensions.len > 0) .skip else classifyFilterFieldKindCpp(t.type_ref),
-            .struct_, .union_, .bitset, .exception, .native, .interface => .skip,
-        },
-    };
-}
-
 fn baseToCppType(b: ast.BaseTypeSpec) []const u8 {
     return switch (b) {
         .float => "float",
@@ -2061,14 +1803,7 @@ const CdrGenerator = struct {
         );
         try self.print("#include \"{s}.hpp\"\n", .{self.opts.input_stem});
         try self.write("#include \"zidl_cdr.h\"\n");
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructCpp(spec.items)) {
-            try self.write("#include \"zzdds_c.h\"\n");
-            try self.write("#include \"dcps_impl.hpp\"\n");
-        }
         try self.write("#include <cstring>\n");
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and itemsHaveZzddsTopicStructCpp(spec.items)) {
-            try self.print("#define ZZDDS_KEY_VALUE_BUF_SIZE {d}\n", .{key_value_buf_size});
-        }
         try self.write("\n");
         try self.emitItems(spec.items);
     }
@@ -2808,66 +2543,9 @@ const CdrGenerator = struct {
             try self.printI("return {s}_compute_key_hash(&_v_data, _hash);\n", .{c_name});
             try self.emitAllocationCatch();
             try self.write("}\n\n");
-        } else if (self.opts.generate_zzdds_wrappers and isZzddsTopicStructCpp(s)) {
-            // Keyless topic type but --generate-zzdds-wrappers was requested:
-            // emit trivial key functions -- see the matching `else if` in
-            // c.zig's emitStructFns for the full rationale (DDS 1.4 2.2.2.1:
-            // a keyless Topic is exactly one instance regardless of content).
-            try self.print("int {s}_serialize_key(ZidlCdrWriter *_w, const {s} *_v) {{\n", .{ c_name, cpp_qname });
-            try self.writeI("(void)_v;\n");
-            if (appendable) {
-                try self.writeI("size_t _dh;\n");
-                try self.writeI("int _rc = zidl_cdr_reserve_dheader_maybe(_w, &_dh);\n");
-                try self.writeI("if (_rc) return _rc;\n");
-                try self.writeI("if (_dh != (size_t)-1) { _rc = zidl_cdr_patch_dheader_checked(_w, _dh); if (_rc) return _rc; }\n");
-            }
-            try self.writeI("return ZIDL_CDR_OK;\n");
-            try self.write("}\n\n");
-
-            {
-                const name = try std.fmt.allocPrint(self.alloc, "{s}_deserialize_key", .{c_name});
-                defer self.alloc.free(name);
-                try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
-            }
-            try self.writeI("(void)_v;\n");
-            if (appendable) {
-                try self.writeI("if (_r->xcdr_version == ZIDL_XCDR2) {\n");
-                self.indent_depth += 1;
-                try self.writeI("size_t _key_end;\n");
-                try self.writeI("int _rc = zidl_cdr_read_mutable_dheader(_r, &_key_end);\n");
-                try self.writeI("if (_rc) return _rc;\n");
-                try cdr_skip.limitReader(self, "_key_end");
-                self.indent_depth -= 1;
-                try self.writeI("}\n");
-            }
-            try self.writeI("return ZIDL_CDR_OK;\n");
-            try self.write("}\n\n");
-
-            try self.print("int {s}_compute_key_hash(const {s} *_v, uint8_t _hash[16]) {{\n", .{ c_name, cpp_qname });
-            try self.writeI("(void)_v;\n");
-            try self.writeI("memset(_hash, 0, 16);\n");
-            try self.writeI("return ZIDL_CDR_OK;\n");
-            try self.write("}\n\n");
-
-            try self.print("int {s}_compute_key_hash_from_cdr_key_only(const uint8_t *_payload, size_t _len, uint8_t _hash[16]) {{\n", .{c_name});
-            try self.writeI("(void)_payload;\n");
-            try self.writeI("(void)_len;\n");
-            try self.writeI("memset(_hash, 0, 16);\n");
-            try self.writeI("return ZIDL_CDR_OK;\n");
-            try self.write("}\n\n");
-
-            try self.print("int {s}_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]) {{\n", .{c_name});
-            try self.writeI("(void)_payload;\n");
-            try self.writeI("(void)_len;\n");
-            try self.writeI("memset(_hash, 0, 16);\n");
-            try self.writeI("return ZIDL_CDR_OK;\n");
-            try self.write("}\n\n");
         }
-        if (self.opts.generate_zzdds_wrappers and isZzddsTopicStructCpp(s)) {
+        if (interface.supportsSelection(s)) {
             try self.emitSelectiveFnsCpp(s, c_name, cpp_qname, appendable);
-        }
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport and isZzddsTopicStructCpp(s)) {
-            try self.emitStructZzddsWrappers(s, c_name, cpp_qname);
         }
     }
 
@@ -2884,7 +2562,7 @@ const CdrGenerator = struct {
         cpp_qname: []const u8,
         appendable: bool,
     ) !void {
-        const fallback = s.base != null or s.members.len > 64;
+        const fallback = !interface.usesFieldMask(s);
 
         // _field_index
         try self.print("bool {s}_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {{\n", .{c_name});
@@ -2934,960 +2612,6 @@ const CdrGenerator = struct {
             try self.writeI("return ZIDL_CDR_OK;\n");
         }
         try self.write("}\n\n");
-    }
-
-    /// Emit `{c_name}_get_field_from_cdr` -- a free function using the flat
-    /// C-ABI name (`c_name`), NOT namespace-scoped like the rest of this
-    /// struct's `--generate-zzdds-wrappers` output, since it's passed
-    /// directly to `zzdds_register_type_support` as a plain function
-    /// pointer. See c.zig's `emitGetFieldFromCdr` for the full rationale
-    /// (full deserialize rather than a partial parse, `_scratch`'s
-    /// dangling-pointer-avoidance contract) -- identical here except C++'s
-    /// `_v` needs no manual free (its `std::string`/vector members clean
-    /// themselves up via RAII when `_v` goes out of scope, unlike C's
-    /// malloc'd `char *`/`_buffer` fields).
-    fn emitGetFieldFromCdr(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8) !void {
-        try self.print("bool {s}_get_field_from_cdr(const uint8_t *_payload, size_t _payload_len, const char *_field, size_t _field_len, zzdds_filter_value *_out, uint8_t *_scratch, size_t _scratch_len) {{\n", .{c_name});
-        try self.writeI("ZidlCdrReader _r_data;\n");
-        try self.writeI("int _rc = zidl_cdr_reader_init(&_r_data, _payload, _payload_len);\n");
-        try self.writeI("if (_rc) return false;\n");
-        try self.writeI("ZidlCdrReader *_r = &_r_data;\n");
-        try self.printI("{s} _v;\n", .{cpp_qname});
-        // Decode only the referenced field, skipping every other member.
-        try self.writeI("uint32_t _fidx;\n");
-        try self.printI("uint64_t _fmask = {s}_field_index(_field, _field_len, &_fidx) ? (1ull << _fidx) : 0;\n", .{c_name});
-        try self.printI("_rc = {s}_deserialize_selected(_r, _fmask, &_v);\n", .{c_name});
-        try self.writeI("if (_rc) return false;\n");
-        try self.writeI("bool _matched = false;\n");
-        var first = true;
-        for (s.members) |m| {
-            if (m.dimensions.len > 0) continue; // array member: not a simple filterable field
-            const kind = classifyFilterFieldKindCpp(m.type_ref);
-            if (kind == .skip) continue;
-            try self.printI("{s} (_field_len == sizeof(\"{s}\") - 1 && memcmp(_field, \"{s}\", _field_len) == 0) {{\n", .{ if (first) "if" else "} else if", m.name, m.name });
-            first = false;
-            self.indent_depth += 1;
-            const access = if (m.annotations.is_optional) try std.fmt.allocPrint(self.alloc, "{s}.value()", .{m.name}) else try self.alloc.dupe(u8, m.name);
-            defer self.alloc.free(access);
-            if (m.annotations.is_optional) try self.printI("if (!_v.{s}.has_value()) return false;\n", .{m.name});
-            switch (kind) {
-                .skip => unreachable,
-                .int_like => {
-                    try self.writeI("_out->kind = 1;\n");
-                    try self.printI("_out->i = static_cast<int64_t>(_v.{s});\n", .{access});
-                    try self.writeI("_matched = true;\n");
-                },
-                .uint_like => {
-                    const resolved_u = cdr_skip.resolveAlias(m.type_ref);
-                    const is_char = resolved_u == .base and resolved_u.base == .char;
-                    try self.writeI("_out->kind = 2;\n");
-                    if (is_char) {
-                        try self.printI("_out->u = static_cast<uint64_t>(static_cast<unsigned char>(_v.{s}));\n", .{access});
-                    } else {
-                        try self.printI("_out->u = static_cast<uint64_t>(_v.{s});\n", .{access});
-                    }
-                    try self.writeI("_matched = true;\n");
-                },
-                .float32, .float64 => {
-                    const value_kind: u8 = if (kind == .float32) 3 else 4;
-                    try self.printI("_out->kind = {d};\n", .{value_kind});
-                    try self.printI("_out->f = static_cast<double>(_v.{s});\n", .{access});
-                    try self.writeI("_matched = true;\n");
-                },
-                .float128 => {
-                    try self.writeI("_out->kind = 5;\n");
-                    try self.printI("memcpy(_out->f128_bytes, _v.{s}.bytes, 16);\n", .{access});
-                    try self.writeI("_matched = true;\n");
-                },
-                .string_like => {
-                    try self.printI("size_t _s_len = _v.{s}.size();\n", .{access});
-                    try self.writeI("if (_s_len <= _scratch_len) {\n");
-                    self.indent_depth += 1;
-                    try self.printI("if (_s_len > 0) memcpy(_scratch, _v.{s}.data(), _s_len);\n", .{access});
-                    try self.writeI("_out->kind = 0;\n");
-                    try self.writeI("_out->s_ptr = _scratch;\n");
-                    try self.writeI("_out->s_len = _s_len;\n");
-                    try self.writeI("_matched = true;\n");
-                    self.indent_depth -= 1;
-                    try self.writeI("}\n");
-                },
-                .wstring_like => {
-                    try self.writeI("size_t _s_len = 0;\n");
-                    try self.printI("if (zidl_cdr_wchar_to_utf8(_v.{s}.data(), _v.{s}.size(), _scratch, _scratch_len, &_s_len) == ZIDL_CDR_OK) {{\n", .{ access, access });
-                    self.indent_depth += 1;
-                    try self.writeI("_out->kind = 0;\n");
-                    try self.writeI("_out->s_ptr = _scratch;\n");
-                    try self.writeI("_out->s_len = _s_len;\n");
-                    try self.writeI("_matched = true;\n");
-                    self.indent_depth -= 1;
-                    try self.writeI("}\n");
-                },
-            }
-            self.indent_depth -= 1;
-        }
-        if (!first) try self.writeI("}\n");
-        try self.writeI("return _matched;\n");
-        try self.write("}\n\n");
-    }
-
-    /// The @key members of `s` and its base types, move-assigned from
-    /// `_tmp` into `key_holder`. Assignment, not a swap: `key_holder`'s
-    /// containers keep their own allocator, which a swap with `_tmp`'s would
-    /// not when they differ (`--cpp-pmr-containers`), and they free their
-    /// old key values through it.
-    fn emitAssignKeyMembers(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8) !void {
-        if (s.base) |base| switch (base) {
-            .struct_ => |b| try self.emitAssignKeyMembers(b, c_name),
-            else => {},
-        };
-        for (s.members) |m| {
-            if (!m.annotations.is_key) continue;
-            try self.printI("        {s}_assign_key_member(key_holder.{s}, _tmp.{s});\n", .{ c_name, m.name, m.name });
-        }
-    }
-
-    /// `{T}_assign_key_member(dst, src)`: `dst = std::move(src)`, element by
-    /// element for raw arrays, which cannot be assigned whole.
-    fn emitAssignKeyMemberHelper(self: *CdrGenerator, c_name: []const u8) !void {
-        try self.print("template <class T> static void {s}_assign_key_member(T& _dst, T& _src) {{ _dst = std::move(_src); }}\n", .{c_name});
-        try self.print("template <class T, std::size_t N> static void {s}_assign_key_member(T (&_dst)[N], T (&_src)[N]) {{\n", .{c_name});
-        try self.print("    for (std::size_t _i = 0; _i < N; ++_i) {s}_assign_key_member(_dst[_i], _src[_i]);\n", .{c_name});
-        try self.write("}\n\n");
-    }
-
-    /// The body of a generated C++ `get_key_value`, as c.zig's
-    /// `emitGetKeyValueBody`: decodes the key zzdds keeps (key-only CDR, or a
-    /// complete sample, as `_key_only` says) into a temporary and assigns its
-    /// @key members to `key_holder`. An allocation failure building or
-    /// filling the temporary is OUT_OF_RESOURCES, not an exception, and the
-    /// retry buffer is freed either way.
-    /// Releases a single-sample typed read's or take's loan. A sample that
-    /// failed to decode (`_rc` nonzero) is named to
-    /// DDS_DataReader_return_loan_raw_failed, whose reader drops or keeps it
-    /// (zzdds's two-step take); otherwise DDS_DataReader_return_loan_raw.
-    fn emitReturnLoanOne(self: *CdrGenerator, reader: []const u8, payloads: []const u8, hashes: []const u8, infos: []const u8) !void {
-        try self.writeI("_guard.reader = nullptr;\n");
-        try self.writeI("if (_rc) {\n");
-        self.indent_depth += 1;
-        try self.writeI("uint8_t _flag = 1;\n");
-        try self.writeI("DDS_OctetSeq _failed = { 1, 1, &_flag, false };\n");
-        try self.printI("DDS_DataReader_return_loan_raw_failed({s}, {s}, {s}, {s}, &_failed);\n", .{ reader, payloads, hashes, infos });
-        self.indent_depth -= 1;
-        try self.writeI("} else {\n");
-        self.indent_depth += 1;
-        try self.printI("DDS_DataReader_return_loan_raw({s}, {s}, {s}, {s});\n", .{ reader, payloads, hashes, infos });
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-    }
-
-    fn emitGetKeyValueBody(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8, get_fn: []const u8, entity: []const u8) !void {
-        try self.writeI("uint8_t _stack[ZZDDS_KEY_VALUE_BUF_SIZE];\n");
-        try self.writeI("uint8_t *_buf = _stack;\n");
-        try self.writeI("size_t _cap = sizeof(_stack);\n");
-        try self.writeI("size_t _len = 0;\n");
-        try self.writeI("int _key_only = 0;\n");
-        try self.printI("DDS_ReturnCode_t _rc = {s}({s}, handle, _buf, _cap, &_len, &_key_only);\n", .{ get_fn, entity });
-        try self.writeI("while (_rc == DDS_RETCODE_PRECONDITION_NOT_MET) {\n");
-        // zzdds reports a size larger than the buffer it refused; anything
-        // else would loop for ever.
-        try self.writeI("    if (_len <= _cap) { _rc = DDS_RETCODE_ERROR; break; }\n");
-        try self.writeI("    if (_buf != _stack) zidl_cdr_free(_buf, _cap);\n");
-        try self.writeI("    _cap = _len;\n");
-        try self.writeI("    _buf = (uint8_t *)zidl_cdr_alloc(_cap);\n");
-        try self.writeI("    if (!_buf) return DDS_RETCODE_OUT_OF_RESOURCES;\n");
-        try self.printI("    _rc = {s}({s}, handle, _buf, _cap, &_len, &_key_only);\n", .{ get_fn, entity });
-        try self.writeI("}\n");
-        try self.writeI("if (_rc == DDS_RETCODE_OK) {\n");
-        self.indent_depth += 1;
-        try self.emitAllocationTry();
-        try self.printI("{s} _tmp{{}};\n", .{cpp_qname});
-        try self.writeI("ZidlCdrReader _r;\n");
-        try self.printI("if (zidl_cdr_reader_init(&_r, _buf, _len) != 0 || (_key_only ? {s}_deserialize_key(&_r, &_tmp) : {s}_deserialize_selected(&_r, {s}_KEY_FIELD_MASK, &_tmp)) != 0) {{\n", .{ c_name, c_name, c_name });
-        try self.writeI("    _rc = DDS_RETCODE_ERROR;\n");
-        try self.writeI("} else {\n");
-        self.indent_depth -= 1;
-        try self.emitAssignKeyMembers(s, c_name);
-        self.indent_depth += 1;
-        try self.writeI("}\n");
-        try self.emitRetcodeCatch("_rc = DDS_RETCODE_OUT_OF_RESOURCES;", "_rc = DDS_RETCODE_ERROR;");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("if (_buf != _stack) zidl_cdr_free(_buf, _cap);\n");
-        try self.writeI("return _rc;\n");
-    }
-
-    /// Closes `emitAllocationTry` for code returning a DDS return code:
-    /// `on_alloc` for an allocation failure, `on_other` for any other
-    /// exception, which must not escape into zzdds's C frames.
-    fn emitRetcodeCatch(self: *CdrGenerator, on_alloc: []const u8, on_other: []const u8) !void {
-        self.indent_depth -= 1;
-        try self.write("#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)\n");
-        for ([_][]const u8{ "const std::bad_alloc&", "const std::length_error&", "..." }, [_][]const u8{ on_alloc, on_alloc, on_other }) |caught, action| {
-            try self.printI("}} catch ({s}) {{\n", .{caught});
-            self.indent_depth += 1;
-            try self.printI("{s}\n", .{action});
-            self.indent_depth -= 1;
-        }
-        try self.writeI("}\n");
-        try self.write("#endif\n");
-    }
-
-    /// `loan_builder`, `publish_builder` and `cancel_builder`
-    /// (zzdds's docs/design/loaned-builders.md): count the builder, loan
-    /// exactly that, write it into the loan, and publish or return the loan.
-    fn emitBuilderLoanOwnerCheck(self: *CdrGenerator) !void {
-        try self.writeI("if (!loan.active_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-        try self.writeI("if (!_writer) {\n");
-        self.indent_depth += 1;
-        try self.writeI("if (!writer_object_ || loan.writer_object_.lock() != writer_object_) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-        // The outstanding loan pins its original handle even after retirement.
-        try self.writeI("loan.reset();\n");
-        try self.writeI("return DDS_RETCODE_ALREADY_DELETED;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("if (loan.writer_ != _writer) return DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-    }
-
-    fn emitBuilderWrappers(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8) !void {
-        const class_name = s.name;
-        // The key hash from the builder's key members, streamed as
-        // _compute_key_hash streams the struct's.
-        try self.print("static int {s}_builder_key_hash(const {s}Builder& _b, uint8_t *_hash) {{\n", .{ class_name, cpp_qname });
-        if (structHasKeyCpp(s)) {
-            try self.writeI("ZidlCdrKeyHash _h;\n");
-            try self.writeI("zidl_cdr_key_hash_init(&_h);\n");
-            try self.printI("int _rc = {s}Builder_serialize_key_holder(&_h.writer, &_b);\n", .{c_name});
-            try self.printI("if (!_rc) zidl_cdr_key_hash_finish(&_h, {s}, _hash);\n", .{if (try canonical.forceMd5(self.alloc, s)) "true" else "false"});
-            try self.writeI("return _rc;\n");
-        } else {
-            try self.writeI("(void)_b;\n");
-            try self.writeI("for (int _i = 0; _i < 16; ++_i) _hash[_i] = 0;\n");
-            try self.writeI("return ZIDL_CDR_OK;\n");
-        }
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_builder_payload(ZidlCdrWriter *_w, {s}Builder *_b) {{\n", .{ class_name, cpp_qname });
-        try self.printI("int _rc = zidl_cdr_write_encap_kind(_w, {s});\n", .{encapKindC(s)});
-        try self.printI("if (!_rc) _rc = {s}_serialize_builder(_w, _b);\n", .{c_name});
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataWriter::loan_builder({s}Builder builder, BuilderLoan& out) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("out.reset();\n");
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("BuilderLoan _loan;\n");
-        try self.writeI("_loan.builder_ = std::move(builder);\n");
-        try self.printI("int _rc = {s}_builder_key_hash(_loan.builder_, _loan.hash_.data());\n", .{class_name});
-        try self.writeI("ZidlCdrWriter _cw;\n");
-        try self.writeI("zidl_cdr_writer_init_counting(&_cw, xcdr_version_);\n");
-        try self.printI("if (!_rc) _rc = {s}_builder_payload(&_cw, &_loan.builder_);\n", .{class_name});
-        // Nothing is loaned yet: a count or string over its bound, or an
-        // invalid key, is the caller's to fix.
-        try self.writeI("if (_rc) return _rc == ZIDL_CDR_INVALID ? (DDS_ReturnCode_t)DDS_RETCODE_BAD_PARAMETER : (DDS_ReturnCode_t)_rc;\n");
-        try self.writeI("if ((uint64_t)_cw.len > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n");
-        try self.writeI("_rc = DDS_DataWriter_loan_raw(_writer, (uint32_t)_cw.len, &_loan.payload_);\n");
-        try self.writeI("if (_rc) return _rc;\n");
-        // From here _loan's destructor returns the loan on any failure.
-        try self.writeI("_loan.writer_ = _writer;\n");
-        try self.writeI("_loan.writer_object_ = writer_object_;\n");
-        try self.writeI("_loan.active_ = true;\n");
-        try self.writeI("zidl_cdr_writer_init_fixed(&_loan.w_, _loan.payload_._buffer, _loan.payload_._maximum, xcdr_version_);\n");
-        try self.printI("_rc = {s}_builder_payload(&_loan.w_, &_loan.builder_);\n", .{class_name});
-        // A builder changed between the passes is an error, not a torn write.
-        try self.writeI("if (!_rc && _loan.w_.len != _cw.len) _rc = ZIDL_CDR_INVALID;\n");
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.writeI("_loan.payload_._length = (uint32_t)_cw.len;\n");
-        try self.writeI("out = std::move(_loan);\n");
-        try self.writeI("return DDS_RETCODE_OK;\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder(BuilderLoan& loan) {{\n", .{class_name});
-        try self.writeI("return publish_builder_w_timestamp(loan, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {{\n", .{class_name});
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.emitBuilderLoanOwnerCheck();
-        try self.writeI("loan.active_ = false;\n");
-        try self.printI("int _rc = {s}_commit_builder(&loan.w_, &loan.builder_);\n", .{c_name});
-        try self.writeI("if (_rc) {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataWriter_return_loan_raw(_writer, &loan.payload_);\n");
-        try self.writeI("return _rc;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, loan.hash_.data(), false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(_writer, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataWriter::cancel_builder(BuilderLoan& loan) {{\n", .{class_name});
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.emitBuilderLoanOwnerCheck();
-        try self.writeI("loan.active_ = false;\n");
-        try self.writeI("return DDS_DataWriter_return_loan_raw(_writer, &loan.payload_);\n");
-        try self.write("}\n\n");
-
-        try self.print("void {s}DataWriter::BuilderLoan::reset() noexcept {{\n", .{class_name});
-        try self.writeI("if (active_) {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataWriter_return_loan_raw(writer_, &payload_);\n");
-        try self.writeI("active_ = false;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.write("}\n\n");
-    }
-
-    fn emitStructZzddsWrappers(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8) !void {
-        try self.emitGetFieldFromCdr(s, c_name, cpp_qname);
-
-        const class_name = s.name;
-        const ns = moduleNsOf(s.qualified_name, s.name);
-
-        // A2: open namespace so TypeSupport/DataWriter/DataReader live in the IDL module scope
-        if (ns.len > 0) {
-            var it = std.mem.splitSequence(u8, ns, "::");
-            while (it.next()) |seg| try self.print("namespace {s} {{\n", .{seg});
-            try self.write("\n");
-        }
-
-        // As c.zig's emitKeyCdrFns: a value's key-only CDR, and the key
-        // projection zzdds calls on a complete sample.
-        // A whole payload, header included, for counting then writing.
-        try self.print("struct {s}_Payload {{ const {s} *value; bool key_only; }};\n", .{ class_name, cpp_qname });
-        try self.print("static int {s}_payload(ZidlCdrWriter *_w, const void *_ctx) {{\n", .{class_name});
-        try self.printI("const {s}_Payload *_p = static_cast<const {s}_Payload *>(_ctx);\n", .{ class_name, class_name });
-        try self.printI("int _rc = zidl_cdr_write_encap_kind(_w, {s});\n", .{encapKindC(s)});
-        try self.printI("if (!_rc) _rc = _p->key_only ? {s}_serialize_key(_w, _p->value) : {s}_serialize(_w, _p->value);\n", .{ c_name, c_name });
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-        // Owned with zidl-cdr's allocator: zidl_cdr_free(*out, *out_len).
-        try self.print("static int {s}_key_cdr(const {s}& key, int xcdr_version, uint8_t **out, size_t *out_len) {{\n", .{ class_name, cpp_qname });
-        try self.printI("const {s}_Payload _p{{ &key, true }};\n", .{class_name});
-        try self.printI("return zidl_cdr_serialize_alloc(xcdr_version, ZIDL_CDR_LE, {s}_payload, &_p, out, out_len);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.emitAssignKeyMemberHelper(c_name);
-        try self.print("static DDS_ReturnCode_t {s}_project_key_from_cdr(void *ctx, const uint8_t *sample, size_t sample_len, uint8_t *out, size_t out_size, size_t *out_len) {{\n", .{class_name});
-        try self.writeI("(void)ctx;\n");
-        try self.writeI("DDS_ReturnCode_t _rc = DDS_RETCODE_ERROR;\n");
-        // zzdds calls this from C: no exception may escape it.
-        try self.emitAllocationTry();
-        try self.printI("{s} _tmp{{}};\n", .{cpp_qname});
-        try self.writeI("ZidlCdrReader _r;\n");
-        try self.printI("if (zidl_cdr_reader_init(&_r, sample, sample_len) == 0 && {s}_deserialize_selected(&_r, {s}_KEY_FIELD_MASK, &_tmp) == 0) {{\n", .{ c_name, c_name });
-        // Counted, then written straight into `out` when it fits.
-        try self.writeI("    const int _version = _r.xcdr_version == ZIDL_XCDR2 ? ZIDL_XCDR2 : ZIDL_XCDR1;\n");
-        try self.printI("    const {s}_Payload _p{{ &_tmp, true }};\n", .{class_name});
-        try self.writeI("    ZidlCdrWriter _w;\n");
-        try self.writeI("    zidl_cdr_writer_init_counting(&_w, _version);\n");
-        try self.printI("    if ({s}_payload(&_w, &_p) == 0) {{\n", .{class_name});
-        try self.writeI("        const size_t _len = _w.len;\n");
-        try self.writeI("        *out_len = _len;\n");
-        try self.writeI("        if (_len > out_size) {\n");
-        try self.writeI("            _rc = DDS_RETCODE_PRECONDITION_NOT_MET;\n");
-        try self.writeI("        } else {\n");
-        try self.writeI("            zidl_cdr_writer_init_fixed(&_w, out, _len, _version);\n");
-        try self.printI("            if ({s}_payload(&_w, &_p) == 0 && _w.len == _len) _rc = DDS_RETCODE_OK;\n", .{class_name});
-        try self.writeI("        }\n");
-        try self.writeI("    }\n");
-        try self.writeI("}\n");
-        try self.emitRetcodeCatch("_rc = DDS_RETCODE_ERROR;", "_rc = DDS_RETCODE_ERROR;");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("int {s}TypeSupport::register_type(DDS_DomainParticipant participant, const char *type_name) {{\n", .{class_name});
-        // A1: fallback type_name uses IDL-scoped name (e.g. "ovidds::Frame")
-        try self.printI("const char *_name = type_name ? type_name : \"{s}\";\n", .{s.qualified_name});
-        try self.printI("int _rc = zzdds_register_type_support(participant, _name, {s}_compute_key_hash_from_cdr, {s}_compute_key_hash_from_cdr_key_only, {s}_get_field_from_cdr);\n", .{ c_name, c_name, c_name });
-        // See c.zig: without a projection, instances keep their first sample.
-        try self.printI("if (_rc == 0) (void)zzdds_set_key_projection(participant, _name, {s}_project_key_from_cdr, nullptr, nullptr);\n", .{class_name});
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("int {s}TypeSupport::register_type(const std::shared_ptr<::DDS::DomainParticipant>& participant, const char *type_name) {{\n", .{class_name});
-        try self.writeI("if (!participant) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("const auto handle = participant->_zidl_handle_DDS_DomainParticipant();\n");
-        try self.writeI("if (!handle) return DDS_RETCODE_ALREADY_DELETED;\n");
-        try self.writeI("return register_type(handle, type_name);\n");
-        try self.write("}\n\n");
-
-        // Every write is counted, then serialized straight into a write loan
-        // of exactly that size, which the writer's history keeps as the
-        // sample's payload: no other buffer, and no copy. The timestamp is
-        // the sample's source timestamp; DDS_TIME_INVALID is now.
-        try self.print("static int {s}_write_loaned(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, const uint8_t *hash, DDS_InstanceHandle_t handle, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.printI("const {s}_Payload _p{{ &value, key_only }};\n", .{class_name});
-        try self.writeI("ZidlCdrWriter _cw;\n");
-        try self.writeI("zidl_cdr_writer_init_counting(&_cw, xcdr_version);\n");
-        try self.printI("int _rc = {s}_payload(&_cw, &_p);\n", .{class_name});
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.writeI("if ((uint64_t)_cw.len > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n");
-        try self.writeI("DDS_OctetSeq _c_payload = {0};\n");
-        try self.writeI("_rc = DDS_DataWriter_loan_raw(writer, (uint32_t)_cw.len, &_c_payload);\n");
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.writeI("ZidlCdrWriter _w;\n");
-        try self.writeI("zidl_cdr_writer_init_fixed(&_w, _c_payload._buffer, _c_payload._maximum, xcdr_version);\n");
-        try self.printI("_rc = {s}_payload(&_w, &_p);\n", .{class_name});
-        // A sample changed between the passes is an error, not a torn write.
-        try self.writeI("if (!_rc && _w.len != _cw.len) _rc = ZIDL_CDR_INVALID;\n");
-        try self.writeI("if (_rc) {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataWriter_return_loan_raw(writer, &_c_payload);\n");
-        try self.writeI("return _rc;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("DDS_OctetSeq _c_hash = { 16, 16, const_cast<uint8_t*>(hash), false };\n");
-        try self.writeI("return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind, &timestamp);\n");
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_write_kind_w_timestamp(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("int _rc = {s}_compute_key_hash(&value, _hash);\n", .{c_name});
-        try self.writeI("if (_rc) return _rc;\n");
-        try self.printI("return {s}_write_loaned(writer, xcdr_version, kind, value, key_only, _hash, handle, timestamp);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_write_kind(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_kind_w_timestamp(writer, xcdr_version, kind, value, key_only, handle, DDS_Time_t{{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC }});\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("DDS_InstanceHandle_t {s}DataWriter::register_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return DDS_HANDLE_NIL;\n");
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
-        // The key-only CDR is the instance's key for get_key_value; if it
-        // cannot be encoded, the instance is registered without one.
-        try self.writeI("uint8_t *_buf = nullptr;\n");
-        try self.writeI("size_t _len = 0;\n");
-        try self.writeI("DDS_InstanceHandle_t _ih;\n");
-        try self.printI("if ({s}_key_cdr(key, xcdr_version_, &_buf, &_len) == 0) {{\n", .{class_name});
-        try self.writeI("    _ih = zzdds_register_instance_raw(_writer, _hash, _buf, _len);\n");
-        try self.writeI("    zidl_cdr_free(_buf, _len);\n");
-        try self.writeI("} else {\n");
-        try self.writeI("    _ih = zzdds_register_instance_raw(_writer, _hash, nullptr, 0);\n");
-        try self.writeI("}\n");
-        try self.writeI("if (_ih != DDS_HANDLE_NIL) {\n");
-        try self.writeI("    std::array<uint8_t, 16> _arr;\n");
-        try self.writeI("    std::memcpy(_arr.data(), _hash, 16);\n");
-        try self.writeI("    instance_handles_[_ih] = _arr;\n");
-        try self.writeI("}\n");
-        try self.writeI("return _ih;\n");
-        try self.write("}\n\n");
-
-        // Unlike write/dispose/unregister_w_timestamp below (which thread
-        // `timestamp` through to DDS_DataWriter_publish_loan_raw), zzdds's own
-        // instance registration (zzdds_register_instance_raw) takes no source
-        // timestamp -- `timestamp` is accepted here only for spec-shape
-        // compliance and is genuinely unused; delegates straight to
-        // register_instance() so the instance_handles_ bookkeeping stays in
-        // one place.
-        try self.print("DDS_InstanceHandle_t {s}DataWriter::register_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("(void)timestamp;\n");
-        try self.writeI("return register_instance(key);\n");
-        try self.write("}\n\n");
-
-        // write_kind_w_hash: the write_w_handle/dispose_w_handle/
-        // unregister_instance_w_handle path, whose key hash the instance
-        // handle's cache entry already holds.
-        try self.print("static int {s}_write_kind_w_hash(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const {s}& value, bool key_only, const uint8_t *hash, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.printI("return {s}_write_loaned(writer, xcdr_version, kind, value, key_only, hash, handle, DDS_Time_t{{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC }});\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataWriter::write(const {s}& value) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::write_w_timestamp(const {s}& value, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::dispose(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::dispose_w_timestamp(const {s}& key, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::unregister_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::unregister_instance_w_timestamp(const {s}& key, DDS_Time_t timestamp) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_timestamp(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, DDS_HANDLE_NIL, timestamp);\n", .{class_name});
-        try self.write("}\n\n");
-        // DDS 1.4 §2.2.2.4.2.9: fills only the key fields of key_holder.
-        // See c.zig's emitGetKeyValueBody.
-        try self.print("DDS_ReturnCode_t {s}DataWriter::get_key_value({s}& key_holder, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_writer", "_writer");
-        try self.write("}\n\n");
-        try self.print("DDS_InstanceHandle_t {s}DataWriter::lookup_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return DDS_HANDLE_NIL;\n");
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
-        try self.writeI("DDS_InstanceHandle_t _ih = zzdds_lookup_instance_writer(_writer, _hash);\n");
-        try self.writeI("if (_ih != DDS_HANDLE_NIL) {\n");
-        try self.writeI("    std::array<uint8_t, 16> _arr;\n");
-        try self.writeI("    std::memcpy(_arr.data(), _hash, 16);\n");
-        try self.writeI("    instance_handles_[_ih] = _arr;\n");
-        try self.writeI("}\n");
-        try self.writeI("return _ih;\n");
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataWriter::write_w_handle(const {s}& value, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("auto it = instance_handles_.find(handle);\n");
-        try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, it->second.data(), handle);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::dispose_w_handle(const {s}& key, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("auto it = instance_handles_.find(handle);\n");
-        try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("return {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_DISPOSE_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataWriter::unregister_instance_w_handle(const {s}& key, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _writer = writerHandle();\n");
-        try self.writeI("if (!_writer) return writer_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("auto it = instance_handles_.find(handle);\n");
-        try self.writeI("if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.printI("int _rc = {s}_write_kind_w_hash(_writer, xcdr_version_, DDS_WriteKind_UNREGISTER_WRITE_KIND, key, true, it->second.data(), handle);\n", .{class_name});
-        try self.writeI("if (!_rc) instance_handles_.erase(it);\n");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        // Single-sample take/read/take_next_instance/read_next_instance below:
-        // `buf`/`buf_size` are no longer used (the new raw ops always allocate
-        // their own storage, copy mode or loan mode) -- kept as unused params
-        // so this is a signature-compatible drop-in for existing callers, same
-        // as the C backend's equivalent rewrite. Each op is called in loan
-        // mode (_maximum = 0) and decodes from the reader's own buffers: a
-        // sample that does not decode is named to return_loan_raw_failed,
-        // whose reader drops or keeps it (zzdds's two-step take), and one
-        // that does is released by return_loan_raw.
-        //
-        // {class}_LoanGuard returns a typed read's or take's loan on any
-        // early exit, such as an exception from decoding, as all decoded:
-        // the loan is never left outstanding. Released normally, its
-        // `reader` is cleared first. It also frees a batch's failure flags.
-        try self.print("struct {s}_LoanGuard {{\n", .{class_name});
-        try self.writeI("DDS_DataReader reader;\n");
-        try self.writeI("DDS_OctetSeqSeq *payloads;\n");
-        try self.writeI("DDS_OctetSeq *hashes;\n");
-        try self.writeI("DDS_SampleInfoSeq *infos;\n");
-        try self.writeI("uint8_t *failed = nullptr;\n");
-        try self.writeI("uint32_t len = 0;\n");
-        try self.print("    ~{s}_LoanGuard() {{\n", .{class_name});
-        self.indent_depth += 1;
-        try self.writeI("if (reader) DDS_DataReader_return_loan_raw(reader, payloads, hashes, infos);\n");
-        try self.writeI("if (failed) zidl_cdr_free(failed, len);\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.write("};\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataReader::take(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("(void)buf; (void)buf_size;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-        try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-        try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
-        try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
-        try self.writeI("out.info = _c_infos._buffer[0];\n");
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
-        try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataReader::read(Sample& out, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("(void)buf; (void)buf_size;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-        try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-        try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
-        try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
-        try self.writeI("out.info = _c_infos._buffer[0];\n");
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
-        try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataReader::take_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("(void)buf; (void)buf_size;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_next_instance_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-        try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-        try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
-        try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
-        try self.writeI("out.info = _c_infos._buffer[0];\n");
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
-        try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        try self.print("DDS_ReturnCode_t {s}DataReader::read_next_instance(Sample& out, DDS_InstanceHandle_t prev, uint8_t *buf, size_t buf_size, size_t *cdr_len_out) {{\n", .{class_name});
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("(void)buf; (void)buf_size;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_read_next_instance_raw(_reader, &_c_payloads, &_c_hashes, &_c_infos, prev, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-        try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-        try self.writeI("if (_c_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.print("{s}_LoanGuard _guard{{_reader, &_c_payloads, &_c_hashes, &_c_infos}};\n", .{class_name});
-        try self.writeI("if (cdr_len_out) *cdr_len_out = _c_payloads._buffer[0]._length;\n");
-        try self.writeI("out.info = _c_infos._buffer[0];\n");
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = out.info.valid_data || _c_payloads._buffer[0]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _c_payloads._buffer[0]._buffer, _c_payloads._buffer[0]._length) : 0;\n");
-        try self.printI("if (!_rc && _decode) _rc = out.info.valid_data ? {s}_deserialize(&_r, &out.value) : {s}_deserialize_key(&_r, &out.value);\n", .{ c_name, c_name });
-        try self.emitReturnLoanOne("_reader", "&_c_payloads", "&_c_hashes", "&_c_infos");
-        try self.writeI("return _rc;\n");
-        try self.write("}\n\n");
-
-        // §2.2.2.5.3.29, as the DataWriter's.
-        try self.print("DDS_ReturnCode_t {s}DataReader::get_key_value({s}& key_holder, DDS_InstanceHandle_t handle) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.emitGetKeyValueBody(s, c_name, cpp_qname, "zzdds_get_key_value_reader", "_reader");
-        try self.write("}\n\n");
-
-        try self.print("DDS_InstanceHandle_t {s}DataReader::lookup_instance(const {s}& key) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return DDS_HANDLE_NIL;\n");
-        try self.writeI("uint8_t _hash[16];\n");
-        try self.printI("if ({s}_compute_key_hash(&key, _hash)) return DDS_HANDLE_NIL;\n", .{c_name});
-        try self.writeI("return zzdds_lookup_instance_reader(_reader, _hash);\n");
-        try self.write("}\n\n");
-
-        // Decodes a loan-mode take_raw/read_raw-family batch result
-        // (_payloads/_infos, already populated by the caller's own raw-op
-        // call) into values/infos, then releases the batch -- the shared
-        // tail of every batch reader op below (take_n/read_n,
-        // take_instance/read_instance, take_w_condition/read_w_condition,
-        // take_next_instance_w_condition/read_next_instance_w_condition),
-        // which otherwise only differ in which raw op produces the batch.
-        // The samples that decode are returned, in order; those that do not
-        // are named to DDS_DataReader_return_loan_raw_failed, whose reader
-        // drops or keeps them (zzdds's two-step take). -1 when none decoded.
-        // `values[_n] = {}` on a decode error relies on values' own
-        // assignment operator to release any partially-decoded state.
-        try self.print("static int {s}_reader_decode_batch(DDS_DataReader reader, DDS_OctetSeqSeq *_payloads, DDS_OctetSeq *_hashes, DDS_SampleInfoSeq *_infos, {s} *values, DDS_SampleInfo *infos) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("const uint32_t _len = _payloads->_length;\n");
-        try self.print("{s}_LoanGuard _guard{{reader, _payloads, _hashes, _infos}};\n", .{class_name});
-        try self.writeI("int _n = 0;\n");
-        try self.writeI("for (uint32_t _i = 0; _i < _len; _i++) {\n");
-        self.indent_depth += 1;
-        try self.writeI("const DDS_SampleInfo &_info = _infos->_buffer[_i];\n");
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = _info.valid_data || _payloads->_buffer[_i]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _payloads->_buffer[_i]._buffer, _payloads->_buffer[_i]._length) : 0;\n");
-        // An element with nothing to decode gets its default value, as in
-        // the C backend's batch decode.
-        try self.writeI("if (!_decode) values[_n] = {};\n");
-        try self.writeI("if (!_rc && _decode) _rc = _info.valid_data ?\n");
-        self.indent_depth += 1;
-        try self.printI("{s}_deserialize(&_r, &values[_n]) :\n", .{c_name});
-        try self.printI("{s}_deserialize_key(&_r, &values[_n]);\n", .{c_name});
-        self.indent_depth -= 1;
-        try self.writeI("if (_rc) {\n");
-        self.indent_depth += 1;
-        try self.writeI("values[_n] = {};\n");
-        // Out of memory for the flags, the failures go unnamed: the reader
-        // then treats them as decoded and releases them.
-        try self.writeI("if (!_guard.failed) { _guard.failed = (uint8_t *)zidl_cdr_alloc(_len); if (_guard.failed) { memset(_guard.failed, 0, _len); _guard.len = _len; } }\n");
-        try self.writeI("if (_guard.failed) _guard.failed[_i] = 1;\n");
-        try self.writeI("continue;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("infos[_n] = _info;\n");
-        try self.writeI("_n++;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("_guard.reader = nullptr;\n");
-        try self.writeI("if (_guard.failed) {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_OctetSeq _f = { _len, _len, _guard.failed, false };\n");
-        try self.writeI("DDS_DataReader_return_loan_raw_failed(reader, _payloads, _hashes, _infos, &_f);\n");
-        self.indent_depth -= 1;
-        try self.writeI("} else {\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataReader_return_loan_raw(reader, _payloads, _hashes, _infos);\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.writeI("return (_n == 0 && _len != 0) ? -1 : _n;\n");
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_reader_n_impl(DDS_DataReader reader, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is, bool destructive) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("if (!reader) return -1;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataReader_take_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, ss, vs, is, max) :\n");
-        try self.writeI("DDS_DataReader_read_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, DDS_HANDLE_NIL, nullptr, ss, vs, is, max);\n");
-        self.indent_depth -= 1;
-        try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
-        try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataReader::take_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_n_impl(readerHandle(), values, infos, max, ss, vs, is, true);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataReader::read_n({s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_n_impl(readerHandle(), values, infos, max, ss, vs, is, false);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_reader_n_instance_impl(DDS_DataReader reader, DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is, bool destructive) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("if (!reader) return -1;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
-        self.indent_depth += 1;
-        try self.writeI("DDS_DataReader_take_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, instance_handle, nullptr, ss, vs, is, max) :\n");
-        try self.writeI("DDS_DataReader_read_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, instance_handle, nullptr, ss, vs, is, max);\n");
-        self.indent_depth -= 1;
-        try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
-        try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataReader::take_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_n_instance_impl(readerHandle(), instance_handle, values, infos, max, ss, vs, is, true);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataReader::read_instance(DDS_InstanceHandle_t instance_handle, {s} *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_n_instance_impl(readerHandle(), instance_handle, values, infos, max, ss, vs, is, false);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_reader_w_condition_impl(DDS_DataReader reader, std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max, bool destructive) {{\n", .{ class_name, cpp_qname });
-        // Reuse the entity bridge's complete ReadCondition/QueryCondition
-        // adaptation. Never rewrap the condition or bypass its identity cache.
-        try self.writeI("auto _entity = ::DDS::DataReaderImpl::_getOrCreate(reader);\n");
-        try self.writeI("if (!_entity) return -1;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
-        self.indent_depth += 1;
-        try self.writeI("_entity->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
-        try self.writeI("_entity->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
-        self.indent_depth -= 1;
-        try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
-        try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataReader::take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_w_condition_impl(readerHandle(), condition, values, infos, max, true);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataReader::read_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_w_condition_impl(readerHandle(), condition, values, infos, max, false);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("static int {s}_reader_next_instance_w_condition_impl(DDS_DataReader reader, std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max, bool destructive) {{\n", .{ class_name, cpp_qname });
-        // Reuse the entity bridge's complete ReadCondition/QueryCondition
-        // adaptation. Never rewrap the condition or bypass its identity cache.
-        try self.writeI("auto _entity = ::DDS::DataReaderImpl::_getOrCreate(reader);\n");
-        try self.writeI("if (!_entity) return -1;\n");
-        try self.writeI("DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("DDS_SampleInfoSeq _c_infos = {0};\n");
-        try self.writeI("DDS_ReturnCode_t _rc0 = destructive ?\n");
-        self.indent_depth += 1;
-        try self.writeI("_entity->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :\n");
-        try self.writeI("_entity->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);\n");
-        self.indent_depth -= 1;
-        try self.writeI("if (_rc0 != DDS_RETCODE_OK) return -1;\n");
-        try self.printI("return {s}_reader_decode_batch(reader, &_c_payloads, &_c_hashes, &_c_infos, values, infos);\n", .{class_name});
-        try self.write("}\n\n");
-
-        try self.print("int {s}DataReader::take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_next_instance_w_condition_impl(readerHandle(), condition, prev, values, infos, max, true);\n", .{class_name});
-        try self.write("}\n\n");
-        try self.print("int {s}DataReader::read_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, {s} *values, DDS_SampleInfo *infos, int max) {{\n", .{ class_name, cpp_qname });
-        try self.writeI("return ");
-        try self.print("{s}_reader_next_instance_w_condition_impl(readerHandle(), condition, prev, values, infos, max, false);\n", .{class_name});
-        try self.write("}\n\n");
-
-        // take_loaned/return_loan's signature deliberately changed -- see the
-        // matching class-decl comment above. loan_payloads_/loan_infos_ start
-        // zero-initialized (Loan's member declarations), matching every other
-        // caller-owned inout sequence's convention in this API.
-        try self.print("DDS_ReturnCode_t {s}DataReader::take_loaned(Loan& out) {{\n", .{class_name});
-        try self.writeI("const auto _reader = readerHandle();\n");
-        try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-        try self.writeI("DDS_OctetSeqSeq _loan_payloads = { 0, 0, NULL, false };\n");
-        try self.writeI("DDS_SampleInfoSeq _loan_infos = {0};\n");
-        try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-        try self.writeI("Sample _sample{};\n");
-        try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-        // key_hashes is always a plain copy, independent of _loan_payloads'
-        // loan lifetime (see take_raw's own doc comment) -- released right
-        // away here rather than held for the Loan's lifetime. return_loan_raw
-        // is still the only correct way to release it (a generic free can't
-        // recover this reader's own allocator); passing zeroed payloads/infos
-        // locals limits this call to releasing only _c_hashes, leaving
-        // _loan_payloads/_loan_infos untouched.
-        try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(_reader, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
-        try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-        try self.writeI("if (_loan_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-        try self.writeI("_sample.info = _loan_infos._buffer[0];\n");
-        try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-        try self.print("{s}_LoanGuard _guard{{_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos}};\n", .{class_name});
-        try self.writeI("ZidlCdrReader _r;\n");
-        // Without valid data, only a key hash may come, with no serialized key
-        // (DDSI-RTPS 2.5 §9.6.4.3): such a sample decodes nothing.
-        try self.writeI("const bool _decode = _sample.info.valid_data || _loan_payloads._buffer[0]._length != 0;\n");
-        try self.writeI("int _rc = _decode ? zidl_cdr_reader_init(&_r, _loan_payloads._buffer[0]._buffer, _loan_payloads._buffer[0]._length) : 0;\n");
-        try self.printI("if (!_rc && _decode) _rc = _sample.info.valid_data ? {s}_deserialize(&_r, &_sample.value) : {s}_deserialize_key(&_r, &_sample.value);\n", .{ c_name, c_name });
-        try self.writeI("if (_rc) { _guard.reader = nullptr; uint8_t _flag = 1; DDS_OctetSeq _failed = { 1, 1, &_flag, false }; DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed); return _rc; }\n");
-        // The native loan pins this handle. The guard owns it until the
-        // sample has been copied successfully into the returned loan.
-        try self.writeI("Loan _loan(_reader, _sample, _loan_payloads, _loan_infos);\n");
-        try self.writeI("_guard.reader = nullptr;\n");
-        try self.writeI("out = std::move(_loan);\n");
-        try self.writeI("return DDS_RETCODE_OK;\n");
-        try self.write("}\n\n");
-
-        try self.print("void {s}DataReader::Loan::reset() {{\n", .{class_name});
-        try self.writeI("if (active_ && reader_) {\n");
-        self.indent_depth += 1;
-        // See take_loaned's matching comment -- key_hashes was already
-        // released there, so this always passes an empty one.
-        try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-        try self.writeI("DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
-        try self.writeI("active_ = false;\n");
-        self.indent_depth -= 1;
-        try self.writeI("}\n");
-        try self.write("}\n\n");
-
-        if (viewsEnabledCpp(self.opts)) {
-            try self.print("DDS_ReturnCode_t {s}DataReader::take_view(ViewLoan& out) {{\n", .{class_name});
-            try self.writeI("out.reset();\n");
-            try self.writeI("const auto _reader = readerHandle();\n");
-            try self.writeI("if (!_reader) return reader_object_ ? DDS_RETCODE_ALREADY_DELETED : DDS_RETCODE_BAD_PARAMETER;\n");
-            try self.writeI("DDS_OctetSeqSeq _loan_payloads = { 0, 0, NULL, false };\n");
-            try self.writeI("DDS_SampleInfoSeq _loan_infos = {0};\n");
-            try self.writeI("DDS_OctetSeq _c_hashes = {0};\n");
-            try self.writeI("DDS_ReturnCode_t _n = DDS_DataReader_take_raw(_reader, &_loan_payloads, &_c_hashes, &_loan_infos, DDS_HANDLE_NIL, nullptr, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, 1);\n");
-            // As take_loaned: the key hashes are a copy, released at once.
-            try self.writeI("{ DDS_OctetSeqSeq _c_empty_payloads = {0}; DDS_SampleInfoSeq _c_empty_infos = {0}; DDS_DataReader_return_loan_raw(_reader, &_c_empty_payloads, &_c_hashes, &_c_empty_infos); }\n");
-            try self.writeI("if (_n != DDS_RETCODE_OK) return _n;\n");
-            try self.writeI("if (_loan_payloads._length == 0) return DDS_RETCODE_NO_DATA;\n");
-            try self.writeI("ViewLoan _loan;\n");
-            try self.writeI("_loan.reader_ = _reader;\n");
-            try self.writeI("_loan.loan_payloads_ = _loan_payloads;\n");
-            try self.writeI("_loan.loan_infos_ = _loan_infos;\n");
-            try self.writeI("_loan.info_ = _loan_infos._buffer[0];\n");
-            try self.writeI("_loan.active_ = true;\n");
-            // Its destructor returns the loan if creating the view throws.
-            try self.write("#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)\n");
-            try self.writeI("try { _loan.view_.emplace(); } catch (const std::bad_alloc&) { return DDS_RETCODE_OUT_OF_RESOURCES; } catch (const std::length_error&) { return DDS_RETCODE_OUT_OF_RESOURCES; }\n");
-            try self.write("#else\n");
-            try self.writeI("_loan.view_.emplace();\n");
-            try self.write("#endif\n");
-            try self.writeI("if (_loan.info_.valid_data) {\n");
-            self.indent_depth += 1;
-            try self.writeI("ZidlCdrReader _r;\n");
-            try self.writeI("int _rc = zidl_cdr_reader_init(&_r, _loan_payloads._buffer[0]._buffer, _loan_payloads._buffer[0]._length);\n");
-            try self.printI("if (!_rc) _rc = {s}_deserialize_view(&_r, &*_loan.view_);\n", .{c_name});
-            try self.writeI("if (_rc) {\n");
-            self.indent_depth += 1;
-            try self.writeI("_loan.active_ = false;\n");
-            try self.writeI("uint8_t _flag = 1;\n");
-            try self.writeI("DDS_OctetSeq _failed = { 1, 1, &_flag, false };\n");
-            try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-            try self.writeI("DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);\n");
-            try self.writeI("return _rc;\n");
-            self.indent_depth -= 1;
-            try self.writeI("}\n");
-            self.indent_depth -= 1;
-            try self.writeI("}\n");
-            try self.writeI("out = std::move(_loan);\n");
-            try self.writeI("return DDS_RETCODE_OK;\n");
-            try self.write("}\n\n");
-
-            try self.print("void {s}DataReader::ViewLoan::reset() noexcept {{\n", .{class_name});
-            try self.writeI("view_.reset();\n");
-            try self.writeI("if (active_ && reader_) {\n");
-            self.indent_depth += 1;
-            try self.writeI("DDS_OctetSeq _c_no_hashes = {0};\n");
-            try self.writeI("DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);\n");
-            try self.writeI("active_ = false;\n");
-            self.indent_depth -= 1;
-            try self.writeI("}\n");
-            try self.write("}\n\n");
-
-            try self.emitBuilderWrappers(s, c_name, cpp_qname);
-        }
-
-        // A2: close namespace opened above
-        if (ns.len > 0) {
-            var segs: std.ArrayListUnmanaged([]const u8) = .empty;
-            defer segs.deinit(self.alloc);
-            var it2 = std.mem.splitSequence(u8, ns, "::");
-            while (it2.next()) |seg| try segs.append(self.alloc, seg);
-            var i = segs.items.len;
-            while (i > 0) {
-                i -= 1;
-                try self.print("}} // namespace {s}\n", .{segs.items[i]});
-            }
-            try self.write("\n");
-        }
     }
 
     fn emitExceptionFns(self: *CdrGenerator, e: *const ir.Exception) !void {
@@ -5371,7 +4095,7 @@ const ConcreteImplGenerator = struct {
             // header, so std::mutex/std::unordered_map must already be
             // complete types by the time this file's own class bodies are
             // parsed -- not just by the time the .cpp implementing them is.
-            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include \"zzdds_c.h\"\n#include <atomic>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
+            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include <atomic>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
             .{ self.opts.input_stem, self.opts.input_stem },
         );
         if (spec.import_files.len != 0) {
@@ -5500,10 +4224,6 @@ const ConcreteImplGenerator = struct {
         // Class bodies
         for (entities.items) |iface| try self.emitEntityImplDecl(m.name, iface);
 
-        try self.hdrWrite(
-            "// Bootstrap factory helpers such as create_participant_udp are not generated here;\n" ++
-                "// obtain a factory through the zzdds bootstrap API and use the generated DDS/zzdds factory interfaces.\n",
-        );
         try self.hdrPrint("}} // namespace {s}\n\n", .{m.name});
 
         // ── Source ────────────────────────────────────────────────────────────
@@ -8572,27 +7292,6 @@ fn structHasKeyCpp(s: *const ir.Struct) bool {
     return false;
 }
 
-/// See isZzddsTopicStruct in zig.zig for why keyless structs are included --
-/// DDS 1.4 2.2.2.1 treats a keyless Topic as first-class ("restricted to a
-/// single instance"), so this only excludes what genuinely can't be a topic.
-fn isZzddsTopicStructCpp(s: *const ir.Struct) bool {
-    return !s.annotations.is_nested and s.annotations.extensibility != .mutable;
-}
-
-fn itemsHaveZzddsTopicStructCpp(items: []const ir.ModuleItem) bool {
-    for (items) |item| {
-        switch (item) {
-            .type_decl => |td| switch (td) {
-                .struct_ => |s| if (isZzddsTopicStructCpp(s)) return true,
-                else => {},
-            },
-            .module => |m| if (itemsHaveZzddsTopicStructCpp(m.items)) return true,
-            else => {},
-        }
-    }
-    return false;
-}
-
 /// C++ type string for a TypeRef — file-level helper for CdrGenerator.
 /// Caller owns the returned slice.
 fn cppTypeStr(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef) anyerror![]u8 {
@@ -8923,15 +7622,6 @@ fn generateTypeHeader(
         }
         if (td == .struct_ and viewsEnabledCpp(opts)) try gen.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
     }
-    if (opts.generate_zzdds_wrappers and !opts.no_typesupport) {
-        switch (td) {
-            .struct_ => |s| if (isZzddsTopicStructCpp(s)) {
-                try gen.write("#include \"zzdds_c.h\"\n");
-                try gen.write("#include <unordered_map>\n");
-            },
-            else => {},
-        }
-    }
     var it = deps.keyIterator();
     while (it.next()) |k| {
         try gen.print("#include \"{s}.hpp\"\n", .{k.*});
@@ -8954,17 +7644,6 @@ fn generateTypeHeader(
     }
     try gen.emitTypeDecl(td);
     for (0..namespace_depth) |_| try gen.write("} // IDL namespace\n");
-
-    if (opts.generate_zzdds_wrappers and !opts.no_typesupport) {
-        switch (td) {
-            .struct_ => |s| if (isZzddsTopicStructCpp(s)) {
-                const cpp_qname = try std.fmt.allocPrint(alloc, "::{s}", .{s.qualified_name});
-                defer alloc.free(cpp_qname);
-                try gen.emitStructZzddsWrapperDecls(s, cpp_qname);
-            },
-            else => {},
-        }
-    }
 
     if (!opts.no_typesupport) {
         const has_cdr = td == .struct_ or td == .exception or td == .union_;
@@ -9132,7 +7811,6 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
     export_macro: []const u8 = "",
     no_typesupport: bool = false,
     no_typeobject_support: bool = false,
-    generate_zzdds_wrappers: bool = false,
     cpp_pmr_containers: bool = false,
     generate_views: bool = false,
 }) !std.ArrayList(u8) {
@@ -9157,7 +7835,6 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
         .export_macro = extra.export_macro,
         .no_typesupport = extra.no_typesupport,
         .no_typeobject_support = extra.no_typeobject_support,
-        .generate_zzdds_wrappers = extra.generate_zzdds_wrappers,
         .cpp_pmr_containers = extra.cpp_pmr_containers,
         .generate_views = extra.generate_views,
     };
@@ -9172,7 +7849,6 @@ fn testGenCdr(source: []const u8, stem: []const u8) !std.ArrayList(u8) {
 
 fn testGenCdrOpts(source: []const u8, stem: []const u8, extra: struct {
     type_prefix: []const u8 = "",
-    generate_zzdds_wrappers: bool = false,
     cpp_pmr_containers: bool = false,
     generate_views: bool = false,
 }) !std.ArrayList(u8) {
@@ -9191,7 +7867,6 @@ fn testGenCdrOpts(source: []const u8, stem: []const u8, extra: struct {
     const opts = interface.Options{
         .input_stem = stem,
         .type_prefix = extra.type_prefix,
-        .generate_zzdds_wrappers = extra.generate_zzdds_wrappers,
         .cpp_pmr_containers = extra.cpp_pmr_containers,
         .generate_views = extra.generate_views,
     };
@@ -9282,196 +7957,6 @@ test "cpp_backend: interface generation includes memory" {
     defer interface_ref.deinit(testing.allocator);
     try testing.expect(has(interface_ref.items, "#include <memory>"));
     try testing.expect(has(interface_ref.items, "std::shared_ptr<::DataWriter> writer"));
-}
-
-test "cpp_backend: zzdds wrappers suppressed when no_typesupport" {
-    var out = try testGenOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true, .no_typesupport = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "zzdds_c.h"));
-    try testing.expect(!has(s, "DDS_DataWriter"));
-    try testing.expect(!has(s, "TopicDataWriter"));
-}
-
-test "cpp_backend: get_field_from_cdr generated for int/float/string members, skips nested" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Inner { long z; };" ++
-            "typedef char MyChar;" ++
-            "@appendable struct Topic { @key long x; unsigned long long u64; MyChar ch; float y32; double y64; long double y128; string<16> color; wstring label; Inner nested; sequence<long> seq; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "bool Topic_get_field_from_cdr(const uint8_t *_payload, size_t _payload_len, const char *_field, size_t _field_len, zzdds_filter_value *_out, uint8_t *_scratch, size_t _scratch_len) {"));
-    try testing.expect(has(s, "::Topic _v;"));
-    try testing.expect(has(s, "_rc = Topic_deserialize_selected(_r, _fmask, &_v);"));
-    // signed int member (kind = 1)
-    try testing.expect(has(s, "if (_field_len == sizeof(\"x\") - 1 && memcmp(_field, \"x\", _field_len) == 0) {"));
-    try testing.expect(has(s, "_out->kind = 1;"));
-    try testing.expect(has(s, "_out->i = static_cast<int64_t>(_v.x);"));
-    // unsigned int member (kind = 2) and char (zero-extended via unsigned char)
-    try testing.expect(has(s, "_out->kind = 2;"));
-    try testing.expect(has(s, "_out->u = static_cast<uint64_t>(_v.u64);"));
-    try testing.expect(has(s, "_out->u = static_cast<uint64_t>(static_cast<unsigned char>(_v.ch));"));
-    // float32 (kind = 3), float64 (kind = 4), float128 (kind = 5)
-    try testing.expect(has(
-        s,
-        "} else if (_field_len == sizeof(\"y32\") - 1 && memcmp(_field, \"y32\", _field_len) == 0) {\n" ++
-            "        _out->kind = 3;\n" ++
-            "        _out->f = static_cast<double>(_v.y32);",
-    ));
-    try testing.expect(has(
-        s,
-        "} else if (_field_len == sizeof(\"y64\") - 1 && memcmp(_field, \"y64\", _field_len) == 0) {\n" ++
-            "        _out->kind = 4;\n" ++
-            "        _out->f = static_cast<double>(_v.y64);",
-    ));
-    try testing.expect(has(
-        s,
-        "} else if (_field_len == sizeof(\"y128\") - 1 && memcmp(_field, \"y128\", _field_len) == 0) {\n" ++
-            "        _out->kind = 5;\n" ++
-            "        memcpy(_out->f128_bytes, _v.y128.bytes, 16);",
-    ));
-    // string and wstring members (kind = 0)
-    try testing.expect(has(s, "} else if (_field_len == sizeof(\"color\") - 1 && memcmp(_field, \"color\", _field_len) == 0) {"));
-    try testing.expect(has(s, "size_t _s_len = _v.color.size();"));
-    try testing.expect(has(s, "if (_s_len <= _scratch_len) {"));
-    try testing.expect(has(s, "if (_s_len > 0) memcpy(_scratch, _v.color.data(), _s_len);"));
-    try testing.expect(has(s, "_out->kind = 0;"));
-    try testing.expect(has(s, "_out->s_ptr = _scratch;"));
-    try testing.expect(has(s, "zidl_cdr_wchar_to_utf8(_v.label.data(), _v.label.size(), _scratch, _scratch_len, &_s_len) == ZIDL_CDR_OK"));
-    // nested struct / sequence members are not filterable -- get_field_from_cdr
-    // never compares `_field` against them (`_field_index` maps every member
-    // name, which is fine -- those bits just never get set in a filter mask).
-    try testing.expect(!has(s, "memcmp(_field, \"nested\""));
-    try testing.expect(!has(s, "memcmp(_field, \"seq\""));
-    // TypeSupport::register_type wires the new function in
-    try testing.expect(has(s, "const char *_name = type_name ? type_name : \"Topic\";"));
-    try testing.expect(has(s, "int _rc = zzdds_register_type_support(participant, _name, Topic_compute_key_hash_from_cdr, Topic_compute_key_hash_from_cdr_key_only, Topic_get_field_from_cdr);"));
-}
-
-test "cpp_backend: get_field_from_cdr with no filterable members always returns false" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key sequence<long> seq; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "bool Topic_get_field_from_cdr("));
-    try testing.expect(has(s, "bool _matched = false;"));
-    try testing.expect(!has(s, "_matched = true;"));
-    try testing.expect(has(s, "return _matched;"));
-}
-
-test "cpp_backend: get_field_from_cdr prototype declared in header when zzdds wrappers enabled" {
-    var h = try testGenOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer h.deinit(testing.allocator);
-    try testing.expect(has(h.items, "bool Topic_get_field_from_cdr(const uint8_t *_payload, size_t _payload_len, const char *_field, size_t _field_len, zzdds_filter_value *_out, uint8_t *_scratch, size_t _scratch_len);"));
-}
-
-test "cpp_backend: zzdds_c omitted when no qualifying topic struct" {
-    // A plain top-level keyless struct now qualifies (see the next test) --
-    // what's genuinely disqualified is @nested (any key or not) and
-    // @mutable.
-    var out = try testGenOpts(
-        "@nested struct NestedPlain { long id; }; @nested struct NestedKey { @key long id; }; @mutable struct MutableKey { @key long id; };",
-        "plain",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "zzdds_c.h"));
-    try testing.expect(!has(s, "DataWriter"));
-}
-
-test "cpp_backend: zzdds wrappers still emitted for a keyless top-level struct" {
-    // DDS 1.4 2.2.2.1: a keyless Topic is a legitimate single-instance
-    // Topic, not a corner case -- it must still get a DataWriter/DataReader.
-    var out = try testGenOpts(
-        "struct NoKey { long x; long y; };",
-        "nokey",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "zzdds_c.h"));
-    try testing.expect(has(s, "NoKeyDataWriter"));
-    try testing.expect(has(s, "NoKeyDataReader"));
-}
-
-test "cpp_backend: get_key_value returns DDS return codes and reads a large sample again" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; sequence<octet> data; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "DDS_ReturnCode_t TopicDataWriter::get_key_value(::Topic& key_holder, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "DDS_ReturnCode_t TopicDataReader::get_key_value(::Topic& key_holder, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_writer(_writer, handle, _buf, _cap, &_len, &_key_only);"));
-    try testing.expect(has(s, "DDS_ReturnCode_t _rc = zzdds_get_key_value_reader(_reader, handle, _buf, _cap, &_len, &_key_only);"));
-    try testing.expect(has(s, "while (_rc == DDS_RETCODE_PRECONDITION_NOT_MET) {"));
-    try testing.expect(has(s, "if (_len <= _cap) { _rc = DDS_RETCODE_ERROR; break; }"));
-    try testing.expect(has(s, "if (_buf != _stack) zidl_cdr_free(_buf, _cap);"));
-    try testing.expect(has(s, "_rc = DDS_RETCODE_ERROR;"));
-    // Decoded into a temporary: only the key members reach key_holder.
-    try testing.expect(has(s, "::Topic _tmp{};"));
-    try testing.expect(has(s, "Topic_deserialize_selected(&_r, Topic_KEY_FIELD_MASK, &_tmp)"));
-    try testing.expect(has(s, "Topic_assign_key_member(key_holder.id, _tmp.id);"));
-    try testing.expect(has(s, "(_key_only ? Topic_deserialize_key(&_r, &_tmp) : Topic_deserialize_selected(&_r, Topic_KEY_FIELD_MASK, &_tmp))"));
-    try testing.expect(has(s, "_ih = zzdds_register_instance_raw(_writer, _hash, _buf, _len);"));
-    // Every write counts, then writes: the projection straight into
-    // zzdds's buffer, the loan paths checking the two passes agree.
-    try testing.expect(has(s, "zidl_cdr_writer_init_fixed(&_w, out, _len, _version);"));
-    try testing.expect(has(s, "if (!_rc && _w.len != _cw.len) _rc = ZIDL_CDR_INVALID;"));
-    // Every write, timestamped or not, serializes into a write loan.
-    try testing.expect(!has(s, "Topic_payload, &_p, &_buf, &_len"));
-    try testing.expect(!has(s, "DDS_DataWriter_write_raw("));
-    try testing.expect(has(s, "return DDS_DataWriter_publish_loan_raw(writer, &_c_payload, &_c_hash, handle, kind, &timestamp);"));
-    try testing.expect(has(s, "return Topic_write_loaned(writer, xcdr_version, kind, value, key_only, _hash, handle, timestamp);"));
-    try testing.expect(has(s, "return Topic_write_kind_w_timestamp(writer, xcdr_version, kind, value, key_only, handle, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });"));
-    try testing.expect(has(s, "zidl_cdr_key_hash_init(&_h);"));
-    try testing.expect(!has(s, "zidl_cdr_writer_init("));
-    try testing.expect(has(s, "static DDS_ReturnCode_t Topic_project_key_from_cdr(void *ctx, const uint8_t *sample, size_t sample_len, uint8_t *out, size_t out_size, size_t *out_len) {"));
-    try testing.expect(has(s, "if (_rc == 0) (void)zzdds_set_key_projection(participant, _name, Topic_project_key_from_cdr, nullptr, nullptr);"));
-    // Assigned, not swapped: key_holder's containers keep their allocator.
-    try testing.expect(!has(s, "Topic_assign_key_member(key_holder.data, _tmp.data);"));
-    try testing.expect(!has(s, "swap(key_holder."));
-    try testing.expect(has(s, "template <class T> static void Topic_assign_key_member(T& _dst, T& _src) { _dst = std::move(_src); }"));
-    try testing.expect(has(s, "template <class T, std::size_t N> static void Topic_assign_key_member(T (&_dst)[N], T (&_src)[N]) {"));
-    // No exception escapes get_key_value or the projection zzdds calls.
-    try testing.expect(has(s, "} catch (const std::bad_alloc&) {"));
-    try testing.expect(has(s, "_rc = DDS_RETCODE_OUT_OF_RESOURCES;"));
-    try testing.expect(has(s, "} catch (...) {"));
-}
-
-test "cpp_backend: zzdds wrapper declarations for keyed topic" {
-    var out = try testGenOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"zzdds_c.h\""));
-    try testing.expect(has(s, "class TopicTypeSupport {"));
-    try testing.expect(has(s, "static int register_type(DDS_DomainParticipant participant, const char *type_name = \"Topic\");"));
-    try testing.expect(has(s, "class TopicDataWriter {"));
-    try testing.expect(has(s, "DDS_DataWriter writer_ = nullptr;"));
-    try testing.expect(has(s, "class Loan {"));
-    try testing.expect(has(s, "DDS_OctetSeqSeq loan_payloads_{};"));
-    try testing.expect(has(s, "DDS_SampleInfoSeq loan_infos_{};"));
 }
 
 test "cpp_backend: header guard prefix" {
@@ -10158,8 +8643,7 @@ test "cpp_backend: cdr @key serialize_key" {
 }
 
 test "cpp_backend cdr: compute_key_hash_from_cdr (unsuffixed) uses full deserialize, not the key-only decoder" {
-    // Unconditional, like compute_key_hash_from_cdr_key_only -- no
-    // --generate-zzdds-wrappers needed. Non-leading @key: label precedes id.
+    // Non-leading @key: label precedes id.
     // The key-only decoder would misread this from a full payload; the
     // unsuffixed one must decode the whole sample instead.
     var out = try testGenCdr("@appendable struct Msg { string label; @key long id; };", "msg");
@@ -10427,7 +8911,6 @@ fn testGenTypeHeader(source: []const u8, stem: []const u8, idx: usize) !std.Arra
 }
 
 fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra: struct {
-    generate_zzdds_wrappers: bool = false,
     no_typesupport: bool = false,
 }) !std.ArrayList(u8) {
     const alloc = testing.allocator;
@@ -10445,7 +8928,6 @@ fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra
     try collectTypeDeclsFlat(alloc, ir_spec.items, &decls);
     const opts = interface.Options{
         .input_stem = stem,
-        .generate_zzdds_wrappers = extra.generate_zzdds_wrappers,
         .no_typesupport = extra.no_typesupport,
     };
     var out = std.ArrayList(u8).empty;
@@ -10475,20 +8957,6 @@ test "cpp_backend split: struct includes deps" {
     try testing.expect(has(s, "#include \"Color.hpp\""));
     try testing.expect(has(s, "#include \"zidl_cdr.h\""));
     try testing.expect(has(s, "struct Foo"));
-}
-
-test "cpp_backend split: zzdds wrapper header includes zzdds_c" {
-    var out = try testGenTypeHeaderOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        0,
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"zidl_cdr.h\""));
-    try testing.expect(has(s, "#include \"zzdds_c.h\""));
-    try testing.expect(has(s, "class TopicDataWriter"));
 }
 
 test "cpp_backend split: aggregate header includes all types" {
@@ -10656,195 +9124,7 @@ test "cpp_backend: union with enum typedef discriminant CDR" {
     try testing.expect(!has(s, "TODO"));
 }
 
-test "cpp_backend cdr: zzdds wrapper implementations for keyed topic" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"zzdds_c.h\""));
-    try testing.expect(has(s, "int TopicTypeSupport::register_type(DDS_DomainParticipant participant, const char *type_name) {"));
-    try testing.expect(has(s, "static int Topic_write_kind(DDS_DataWriter writer, int xcdr_version, DDS_WriteKind kind, const ::Topic& value, bool key_only, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "return Topic_write_kind(_writer, xcdr_version_, DDS_WriteKind_ALIVE_WRITE_KIND, value, false, DDS_HANDLE_NIL);"));
-    try testing.expect(has(s, "DDS_ReturnCode_t TopicDataReader::take_loaned(Loan& out) {"));
-    try testing.expect(has(s, "Loan _loan(_reader, _sample, _loan_payloads, _loan_infos);"));
-    try testing.expect(has(s, "void TopicDataReader::Loan::reset() {"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw(reader_, &loan_payloads_, &_c_no_hashes, &loan_infos_);"));
-}
-
-test "cpp_backend cdr: _reader_decode_batch returns what decodes and names what does not" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; string name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    // A failed decode's partial state is released, and the ones before it kept.
-    try testing.expect(has(s, "values[_n] = {};"));
-    try testing.expect(has(s, "if (_guard.failed) _guard.failed[_i] = 1;"));
-    // The loan goes back on any early exit, such as an exception.
-    try testing.expect(has(s, "Topic_LoanGuard _guard{reader, _payloads, _hashes, _infos};"));
-    try testing.expect(has(s, "if (reader) DDS_DataReader_return_loan_raw(reader, payloads, hashes, infos);"));
-    try testing.expect(!has(s, "values[_j] = {}"));
-    try testing.expect(has(s, "infos[_n] = _info;"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw_failed(reader, _payloads, _hashes, _infos, &_f);"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw(reader, _payloads, _hashes, _infos);"));
-    try testing.expect(has(s, "return (_n == 0 && _len != 0) ? -1 : _n;"));
-}
-
-test "cpp_backend cdr: typed reads and takes loan their samples and name one that fails to decode" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; string name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(!has(s, "DDS_OctetSeqSeq _c_payloads = { 1, 0, NULL, false };"));
-    try testing.expectEqual(@as(usize, 8), std.mem.count(u8, s, "DDS_OctetSeqSeq _c_payloads = { 0, 0, NULL, false };"));
-    try testing.expectEqual(@as(usize, 4), std.mem.count(u8, s, "DDS_DataReader_return_loan_raw_failed(_reader, &_c_payloads, &_c_hashes, &_c_infos, &_failed);"));
-    try testing.expect(has(s, "DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
-}
-
 // ── _w_condition family / batch take_instance / register_instance_w_timestamp ──
-
-test "cpp_backend: zzdds wrapper declarations include the _w_condition family, batch take_instance, and register_instance_w_timestamp" {
-    var out = try testGenOpts(
-        "@appendable struct Topic { @key long id; string<16> name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"dcps.hpp\""));
-    try testing.expect(!has(s, "DDS_ReadCondition condition"));
-    try testing.expect(has(s, "DDS_InstanceHandle_t register_instance_w_timestamp(const ::Topic& key, DDS_Time_t timestamp);"));
-    try testing.expect(has(s, "int take_instance(DDS_InstanceHandle_t instance_handle, ::Topic *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);"));
-    try testing.expect(has(s, "int read_instance(DDS_InstanceHandle_t instance_handle, ::Topic *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is);"));
-    try testing.expect(has(s, "int take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, ::Topic *values, DDS_SampleInfo *infos, int max);"));
-    try testing.expect(has(s, "int read_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, ::Topic *values, DDS_SampleInfo *infos, int max);"));
-    try testing.expect(has(s, "int take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, ::Topic *values, DDS_SampleInfo *infos, int max);"));
-    try testing.expect(has(s, "int read_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, ::Topic *values, DDS_SampleInfo *infos, int max);"));
-}
-
-test "cpp_backend cdr: register_instance_w_timestamp ignores its timestamp and delegates to register_instance" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "DDS_InstanceHandle_t TopicDataWriter::register_instance_w_timestamp(const ::Topic& key, DDS_Time_t timestamp) {"));
-    try testing.expect(has(s, "(void)timestamp;"));
-    try testing.expect(has(s, "return register_instance(key);"));
-}
-
-test "cpp_backend cdr: take_instance/read_instance call the instance-scoped raw ops" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "DDS_DataReader_take_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, instance_handle, nullptr, ss, vs, is, max) :"));
-    try testing.expect(has(s, "DDS_DataReader_read_raw(reader, &_c_payloads, &_c_hashes, &_c_infos, instance_handle, nullptr, ss, vs, is, max);"));
-    try testing.expect(has(s, "int TopicDataReader::take_instance(DDS_InstanceHandle_t instance_handle, ::Topic *values, DDS_SampleInfo *infos, int max, uint32_t ss, uint32_t vs, uint32_t is) {"));
-}
-
-test "cpp_backend cdr: take_w_condition/read_w_condition delegate C++ conditions to the entity bridge" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"dcps_impl.hpp\""));
-    try testing.expect(!has(s, "condition->native_handle()"));
-    try testing.expect(has(s, "if (!_entity) return -1;"));
-    try testing.expect(has(s, "_entity->take_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
-    try testing.expect(has(s, "_entity->read_raw(_c_payloads, _c_hashes, _c_infos, DDS_HANDLE_NIL, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
-    try testing.expect(has(s, "int TopicDataReader::take_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, ::Topic *values, DDS_SampleInfo *infos, int max) {"));
-}
-
-test "cpp_backend cdr: next-instance condition operations delegate to the matching entity bridge ops" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "_entity->take_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max) :"));
-    try testing.expect(has(s, "_entity->read_next_instance_raw(_c_payloads, _c_hashes, _c_infos, prev, condition, DDS_ANY_SAMPLE_STATE, DDS_ANY_VIEW_STATE, DDS_ANY_INSTANCE_STATE, max);"));
-    try testing.expect(has(s, "int TopicDataReader::take_next_instance_w_condition(std::shared_ptr<::DDS::ReadCondition> condition, DDS_InstanceHandle_t prev, ::Topic *values, DDS_SampleInfo *infos, int max) {"));
-}
-
-test "cpp_backend cdr: _reader_decode_batch cleans up partial samples on deserialization failure (instance)" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; string name; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "static int Topic_reader_decode_batch(DDS_DataReader reader, DDS_OctetSeqSeq *_payloads, DDS_OctetSeq *_hashes, DDS_SampleInfoSeq *_infos, ::Topic *values, DDS_SampleInfo *infos) {"));
-    try testing.expect(has(s, "_guard.failed[_i] = 1;"));
-}
-
-test "cpp_backend: A1+A2 — namespaced struct uses IDL-scoped type name and namespace wrapper" {
-    // A2: wrapper classes live inside namespace ovidds, not at global scope
-    // A1: default type_name is "ovidds::Frame", not "ovidds_Frame"
-    var out = try testGenOpts(
-        "module ovidds { @appendable struct Frame { @key long id; }; };",
-        "frame",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "namespace ovidds {"));
-    try testing.expect(has(s, "class FrameTypeSupport {"));
-    try testing.expect(has(s, "class FrameDataWriter {"));
-    try testing.expect(has(s, "class FrameDataReader {"));
-    try testing.expect(has(s, "static int register_type(DDS_DomainParticipant participant, const char *type_name = \"ovidds::Frame\");"));
-    try testing.expect(!has(s, "class ovidds_FrameTypeSupport {"));
-    try testing.expect(!has(s, "\"ovidds_Frame\""));
-}
-
-test "cpp_backend cdr: A1+A2 — namespaced struct uses IDL-scoped type name and namespace wrapper" {
-    // A2: wrapper method impls and static helpers live inside namespace ovidds
-    // A1: fallback type_name string is "ovidds::Frame"
-    var out = try testGenCdrOpts(
-        "module ovidds { @appendable struct Frame { @key long id; }; };",
-        "frame",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "namespace ovidds {"));
-    try testing.expect(has(s, "int FrameTypeSupport::register_type(DDS_DomainParticipant participant, const char *type_name) {"));
-    try testing.expect(has(s, "\"ovidds::Frame\""));
-    try testing.expect(has(s, "static int Frame_write_kind("));
-    try testing.expect(has(s, "return Frame_write_kind(_writer,"));
-    try testing.expect(has(s, "void FrameDataReader::Loan::reset() {"));
-    try testing.expect(!has(s, "int ovidds_FrameTypeSupport::"));
-    try testing.expect(!has(s, "\"ovidds_Frame\""));
-}
-
-test "cpp_backend cdr: zzdds_c omitted when no qualifying topic struct" {
-    var out = try testGenCdrOpts(
-        "@nested struct NestedPlain { long id; }; @nested struct NestedKey { @key long id; }; @mutable struct MutableKey { @key long id; };",
-        "plain",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    try testing.expect(!has(out.items, "zzdds_c.h"));
-}
 
 test "cpp_backend: @verbatim before-declaration on struct" {
     var out = try testGen(
@@ -11019,41 +9299,6 @@ test "cpp_backend: @default bitmask scoped_name emits generated bit constant" {
     , "cfg");
     defer h.deinit(testing.allocator);
     try testing.expect(has(h.items, "::Flags flags{::Flags_WRITE};"));
-}
-
-test "cpp_backend: B2 — write_w_handle/dispose_w_handle/unregister_instance_w_handle declared in header" {
-    var out = try testGenOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "int write_w_handle(const ::Topic& value, DDS_InstanceHandle_t handle);"));
-    try testing.expect(has(s, "int dispose_w_handle(const ::Topic& key, DDS_InstanceHandle_t handle);"));
-    try testing.expect(has(s, "int unregister_instance_w_handle(const ::Topic& key, DDS_InstanceHandle_t handle);"));
-    try testing.expect(has(s, "std::unordered_map<DDS_InstanceHandle_t, std::array<uint8_t, 16>> instance_handles_;"));
-    try testing.expect(has(s, "#include <unordered_map>"));
-}
-
-test "cpp_backend cdr: B2 — write_w_handle/dispose_w_handle/unregister_instance_w_handle implemented" {
-    var out = try testGenCdrOpts(
-        "@appendable struct Topic { @key long id; };",
-        "topic",
-        .{ .generate_zzdds_wrappers = true },
-    );
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    // register_instance caches the hash
-    try testing.expect(has(s, "instance_handles_[_ih] = _arr;"));
-    // static helper for hash-based writes
-    try testing.expect(has(s, "static int Topic_write_kind_w_hash("));
-    // three _w_handle implementations
-    try testing.expect(has(s, "int TopicDataWriter::write_w_handle(const ::Topic& value, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "int TopicDataWriter::dispose_w_handle(const ::Topic& key, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "int TopicDataWriter::unregister_instance_w_handle(const ::Topic& key, DDS_InstanceHandle_t handle) {"));
-    try testing.expect(has(s, "if (it == instance_handles_.end()) return DDS_RETCODE_BAD_PARAMETER;"));
-    try testing.expect(has(s, "if (!_rc) instance_handles_.erase(it);"));
 }
 
 // ── --cpp-generate-impl tests (B1+B3) ────────────────────────────────────────
@@ -12190,7 +10435,7 @@ test "cpp_backend: B1 — forward decls emitted without bootstrap factory helper
     // DomainParticipantListenerBase declaration moved to dcps.hpp
     try testing.expect(!has(hdr, "class DomainParticipantListenerBridge;"));
     try testing.expect(!has(hdr, "class DomainParticipantListenerBase;"));
-    try testing.expect(has(hdr, "Bootstrap factory helpers such as create_participant_udp are not generated here"));
+    try testing.expect(!has(hdr, "zzdds_c.h"));
     try testing.expect(!has(hdr, "create_participant_udp("));
     try testing.expect(!has(src, "zzdds_create_participant_udp("));
 }
@@ -12288,14 +10533,6 @@ test "cpp_backend: D3 — typedef sequence<octet> out-param gets seq_out adaptat
     try testing.expect(has(src, ".assign("));
     try testing.expect(has(src, "DDS_OctetSeq_free(&_c_data)"));
     try testing.expect(!has(src, "TODO"));
-}
-
-test "cpp_backend split: zzdds wrapper header includes unordered_map" {
-    var out = try testGenTypeHeaderOpts("@appendable struct Topic { @key long id; };", "topic", 0, .{ .generate_zzdds_wrappers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "#include \"zzdds_c.h\""));
-    try testing.expect(has(s, "#include <unordered_map>"));
 }
 
 test "cpp_backend: entity_in param converts through the interface's handle accessor" {
@@ -12850,7 +11087,7 @@ test "cpp_backend: a @static's interface result is borrowed" {
 // ── View types (--generate-views) ─────────────────────────────────────────────
 
 test "cpp_backend: no view types without --generate-views or typesupport" {
-    var plain = try testGenOpts("struct S { sequence<long> v; };", "s", .{ .generate_zzdds_wrappers = true });
+    var plain = try testGenOpts("struct S { sequence<long> v; };", "s", .{});
     defer plain.deinit(testing.allocator);
     try testing.expect(!has(plain.items, "SView"));
     try testing.expect(!has(plain.items, "zidl_cdr_view.hpp"));
@@ -12953,25 +11190,6 @@ test "cpp_backend: a mutable view resets optionals and dispatches on member ids"
     try testing.expect(has(body, "(*_v->b).c_view()"));
 }
 
-test "cpp_backend: take_view and ViewLoan in the zzdds wrappers" {
-    var h = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_views = true, .generate_zzdds_wrappers = true });
-    defer h.deinit(testing.allocator);
-    try testing.expect(has(h.items, "    class ViewLoan {"));
-    try testing.expect(has(h.items, "        const ::FrameView& view() const { return *view_; }"));
-    try testing.expect(has(h.items, "        std::optional<::FrameView> view_{};"));
-    try testing.expect(has(h.items, "        void reset() noexcept;"));
-    try testing.expect(has(h.items, "ViewLoan(ViewLoan&& other) noexcept(std::is_nothrow_move_constructible<::FrameView>::value)"));
-    try testing.expect(has(h.items, "        friend class FrameDataReader;"));
-    try testing.expect(has(h.items, "    DDS_ReturnCode_t take_view(ViewLoan& out);"));
-    var src = try testGenCdrOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_views = true, .generate_zzdds_wrappers = true });
-    defer src.deinit(testing.allocator);
-    try testing.expect(has(src.items, "DDS_ReturnCode_t FrameDataReader::take_view(ViewLoan& out) {"));
-    try testing.expect(has(src.items, "try { _loan.view_.emplace(); } catch (const std::bad_alloc&) { return DDS_RETCODE_OUT_OF_RESOURCES; }"));
-    try testing.expect(has(src.items, "if (!_rc) _rc = Frame_deserialize_view(&_r, &*_loan.view_);"));
-    try testing.expect(has(src.items, "DDS_DataReader_return_loan_raw_failed(_reader, &_loan_payloads, &_c_no_hashes, &_loan_infos, &_failed);"));
-    try testing.expect(has(src.items, "void FrameDataReader::ViewLoan::reset() noexcept {\n    view_.reset();"));
-}
-
 // ── Builder types (--generate-views) ──────────────────────────────────────────
 
 test "cpp_backend: builder members mirror the view, with keys as declared" {
@@ -13025,36 +11243,6 @@ test "cpp_backend: a builder reserves, borrows and nests, and commits each reser
     try testing.expect(has(commit, "_rc = Inner_commit_builder(_w, &_v->nested);"));
     try testing.expect(has(commit, "if (_v->extra.has_value()) _rc = _v->extra->commit(_w);"));
     try testing.expect(has(generatedSection(s, "int SBuilder_serialize_key_holder(ZidlCdrWriter *_w, const ::SBuilder *_v) {"), "static_cast<const ::BaseBuilder *>(_v)->id"));
-}
-
-test "cpp_backend: BuilderLoan, loan_builder, publish_builder and cancel_builder in the zzdds wrappers" {
-    var h = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_views = true, .generate_zzdds_wrappers = true });
-    defer h.deinit(testing.allocator);
-    try testing.expect(has(h.items, "    class BuilderLoan {"));
-    try testing.expect(has(h.items, "BuilderLoan(BuilderLoan&& other) noexcept(std::is_nothrow_move_constructible<::FrameBuilder>::value)"));
-    try testing.expect(has(h.items, "        ::FrameBuilder& builder() { return builder_; }"));
-    try testing.expect(has(h.items, "        friend class FrameDataWriter;"));
-    try testing.expect(has(h.items, "    DDS_ReturnCode_t loan_builder(::FrameBuilder builder, BuilderLoan& out);"));
-    try testing.expect(has(h.items, "    DDS_ReturnCode_t publish_builder(BuilderLoan& loan);"));
-    try testing.expect(has(h.items, "    DDS_ReturnCode_t cancel_builder(BuilderLoan& loan);"));
-    var src = try testGenCdrOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_views = true, .generate_zzdds_wrappers = true });
-    defer src.deinit(testing.allocator);
-    const s = src.items;
-    try testing.expect(has(generatedSection(s, "static int Frame_builder_key_hash(const ::FrameBuilder& _b, uint8_t *_hash) {"), "int _rc = FrameBuilder_serialize_key_holder(&_h.writer, &_b);"));
-    const loan = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::loan_builder(::FrameBuilder builder, BuilderLoan& out) {");
-    try testing.expect(has(loan, "_loan.builder_ = std::move(builder);"));
-    try testing.expect(has(loan, "if (_rc) return _rc == ZIDL_CDR_INVALID ? (DDS_ReturnCode_t)DDS_RETCODE_BAD_PARAMETER : (DDS_ReturnCode_t)_rc;"));
-    try testing.expect(has(loan, "_rc = DDS_DataWriter_loan_raw(_writer, (uint32_t)_cw.len, &_loan.payload_);"));
-    try testing.expect(has(loan, "if (!_rc && _loan.w_.len != _cw.len) _rc = ZIDL_CDR_INVALID;"));
-    try testing.expect(has(loan, "out = std::move(_loan);"));
-    const publish = generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder_w_timestamp(BuilderLoan& loan, DDS_Time_t timestamp) {");
-    try testing.expect(has(publish, "int _rc = Frame_commit_builder(&loan.w_, &loan.builder_);"));
-    try testing.expect(has(publish, "return DDS_DataWriter_publish_loan_raw(_writer, &loan.payload_, &_c_hash, DDS_HANDLE_NIL, DDS_WriteKind_ALIVE_WRITE_KIND, &timestamp);"));
-    try testing.expect(has(generatedSection(s, "DDS_ReturnCode_t FrameDataWriter::publish_builder(BuilderLoan& loan) {"), "return publish_builder_w_timestamp(loan, DDS_Time_t{ DDS_TIME_INVALID_SEC, DDS_TIME_INVALID_NSEC });"));
-    try testing.expect(has(s, "void FrameDataWriter::BuilderLoan::reset() noexcept {\n    if (active_) {\n        DDS_DataWriter_return_loan_raw(writer_, &payload_);"));
-    var plain = try testGenOpts("struct Frame { @key long id; sequence<float> v; };", "frame", .{ .generate_zzdds_wrappers = true });
-    defer plain.deinit(testing.allocator);
-    try testing.expect(!has(plain.items, "BuilderLoan"));
 }
 
 /// The generated text from `header` through the next top-level `}`.

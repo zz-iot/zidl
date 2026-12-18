@@ -349,8 +349,8 @@ jobs:
           collect zig-out/bin/zidl -b rust --no-typesupport --generate-interfaces \
             --rust-c-api-cdr-allocator \
             -o "${RUNNER_TEMP}/coverage-rust-rich" test/integration/python/rich.idl
-          collect zig-out/bin/zidl -b rust --generate-zzdds-wrappers \
-            -o "${RUNNER_TEMP}/coverage-rust-wrappers" test/integration/python_cdr/features.idl
+          collect zig-out/bin/zidl -b rust \
+            -o "${RUNNER_TEMP}/coverage-rust-cdr" test/integration/python_cdr/features.idl
           collect zig-out/bin/zidl -b rust --split-files \
             -o "${RUNNER_TEMP}/coverage-rust-split" test/integration/python_cdr/features.idl
           collect zig-out/bin/zidl -b rust --no-typesupport \

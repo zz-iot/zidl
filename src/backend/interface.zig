@@ -163,17 +163,12 @@ pub const Options = struct {
     /// PL_CDR functions).  Enables RTPS ParameterList wire format for DDS
     /// discovery types.  Requires `no_typesupport == false`.
     pl_cdr: bool = false,
-    /// Emit typed zzdds topic wrappers for keyed, non-mutable topic structs.
-    /// Zig uses a consuming-build `dds` adapter; C/C++ call zzdds C ABI helpers.
-    generate_zzdds_wrappers: bool = false,
     /// Emit a zero-copy view type per struct, decoded from CDR in place:
     /// primitive sequences and arrays are views of the input, strings are
     /// zero-copy, nested structs are views, and other members decode as in
     /// the struct (zzdds docs/design/shmem-zero-copy.md, part B). Also a
     /// builder type, its write twin, whose primitive members are reserved
-    /// and filled in place (zzdds docs/design/loaned-builders.md). With
-    /// --generate-zzdds-wrappers, readers also get take_view and writers
-    /// loan_builder. C, C++ and Zig backends.
+    /// and filled in place (zzdds docs/design/loaned-builders.md). C, C++ and Zig backends.
     generate_views: bool = false,
     /// Java backend only: which Java package an imported module's own
     /// generated output lives in, when it differs from this invocation's own
@@ -383,6 +378,16 @@ pub const Options = struct {
         }
     }
 };
+
+/// Final and appendable topics support field selection, including keyless types.
+pub fn supportsSelection(s: *const ir.Struct) bool {
+    return !s.annotations.is_nested and s.annotations.extensibility != .mutable;
+}
+
+/// A flat, non-empty struct fits a 64-bit mask. Otherwise use the full codec.
+pub fn usesFieldMask(s: *const ir.Struct) bool {
+    return s.base == null and s.members.len > 0 and s.members.len <= 64;
+}
 
 /// Format an IDL integer as a portable C or C++ constant expression.
 pub fn cIntegerLiteral(value: i128) std.fmt.Alt(i128, writeCIntegerLiteral) {

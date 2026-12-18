@@ -155,6 +155,10 @@ int Sample_deserialize_key(ZidlCdrReader *_r, ::Sample *_v);
 int Sample_compute_key_hash(const ::Sample *_v, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr_key_only(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
+#define Sample_KEY_FIELD_MASK ((uint64_t)((1ull << 0)))
+bool Sample_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Sample_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Sample *_v);
 
 } // extern C
 #endif // SAMPLE_HPP

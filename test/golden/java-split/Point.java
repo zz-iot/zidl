@@ -81,6 +81,31 @@ public class Point implements java.io.Serializable {
         _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
         _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
     }
+
+    public static final long KEY_FIELD_MASK = 0L;
+    public static int fieldIndex(String _name) {
+        switch (_name) {
+            case "x": return 0;
+            case "y": return 1;
+            default: return -1;
+        }
+    }
+
+    public static Point deserializeSelected(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion, long _want) {
+        _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        Point _out = new Point();
+        if ((_want & (1L << 0)) != 0) {
+            _cdrAlign(_buf, _cdrBase, 4); _out.x = _buf.getInt();
+        } else {
+            _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+        }
+        if ((_want & (1L << 1)) != 0) {
+            _cdrAlign(_buf, _cdrBase, 4); _out.y = _buf.getInt();
+        } else {
+            _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+        }
+        return _out;
+    }
     public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
         _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_x());
         _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_y());

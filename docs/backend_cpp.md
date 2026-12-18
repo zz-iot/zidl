@@ -7,8 +7,7 @@ file with C ABI-backed concrete `FooImpl` classes. Uses the IDL4-native C++
 mapping (formal/25-03-03, C++11 minimum).
 
 Some output needs C++17: `@optional` members (`std::optional`), `--generate-views`
-(`std::string_view`), and `--cpp-generate-impl`, `--cpp-pmr-containers` and
-`--generate-zzdds-wrappers`, which includes the `--cpp-generate-impl` header (`std::pmr`).
+(`std::string_view`), `--cpp-generate-impl` and `--cpp-pmr-containers` (`std::pmr`).
 `zig build test-cpp11` compiles and runs other generated types and their codecs as C++11.
 
 ---
@@ -152,15 +151,6 @@ unswapped and aligned for `T` (otherwise `nullptr`), and `copy_to` and
 `to_vector` copy them as host values. Owned members are RAII, so a view needs
 no free function.
 
-With `--generate-zzdds-wrappers`, a typed reader also gets `take_view`, which
-takes a sample on loan into a move-only `FooDataReader::ViewLoan`. While
-`active()`, `view()` and `info()` are valid and the `ViewLoan` holds the loan,
-which `reset()` or its destruction returns, once; neither allocates. A sample
-without valid data has an empty view; its key comes from `get_key_value`. A
-sample whose view does not decode is returned failed, as `take` does, and the
-`ViewLoan` holds nothing. If the empty view cannot be allocated, `take_view`
-returns `DDS_RETCODE_OUT_OF_RESOURCES`.
-
 ### Builder types
 
 `--generate-views` also generates a **builder type** per struct, `FooBuilder`,
@@ -192,52 +182,7 @@ host byte order, through `as_native()` (a `T *` when the address is aligned
 for `T`, otherwise `nullptr`) or `copy_from`. Committing puts them in the
 writer's byte order.
 
-With `--generate-zzdds-wrappers`, a typed writer also gets `loan_builder`,
-which counts the builder, takes a write loan of exactly that size and
-serializes the builder into it, in a move-only `FooDataWriter::BuilderLoan`.
-Fill the reservations through `builder()` while `active()`, then
-`publish_builder` commits and publishes the sample (`ALIVE`), ending the loan
-whatever it returns (`publish_builder_w_timestamp` with a source timestamp);
-`cancel_builder`, `reset()` or destruction returns it unpublished. A bound exceeded before the loan is `DDS_RETCODE_BAD_PARAMETER`,
-and any failure after it returns the loan.
-
-```cpp
-FooBuilder b;
-b.id = 7;
-b.points.resize(n);
-FooDataWriter::BuilderLoan loan;
-if (writer.loan_builder(std::move(b), loan) == DDS_RETCODE_OK) {
-    auto &pts = loan.builder().points;
-    if (float *p = pts.as_native()) fill_points(p, n);  // 4-byte elements are aligned in a loan
-    else pts.copy_from(staging);
-    rc = writer.publish_builder(loan);
-}
-```
-
----
-
-## Typed zzdds entity adapters
-
-With `--generate-zzdds-wrappers`, register a generated type and construct its
-typed writer and reader directly from the DDS C++ entity objects:
-
-```cpp
-SampleTypeSupport::register_type(participant);
-SampleDataWriter writer(untyped_writer);
-SampleDataReader reader(untyped_reader);
-```
-
-Registration borrows the participant for the call. The typed adapters retain
-their `std::shared_ptr` to the C++ entity wrapper and resolve its native handle
-at each operation. DDS still controls entity deletion. Return-code operations
-report `BAD_PARAMETER` for an empty reference and `ALREADY_DELETED` when a
-supplied wrapper no longer provides a handle. Count-returning reads report
-`-1` and instance-handle operations return `DDS_HANDLE_NIL` in those cases.
-The raw C handle overloads remain available for C interop.
-
-Read and view loans hold the native handle that issued the loan. They can be
-returned after their typed adapter has been destroyed because the native
-loan pins the reader until return. A view remains valid until its loan ends.
+For typed middleware wrappers, see [zzdds migration](plugins.md#zzdds-migration).
 
 ## TypeObject constants
 
@@ -315,7 +260,6 @@ wire codec, rather than compiling that C file alone.
 | `--cpp-namespace <ns>` | Wrap all output in an outer namespace |
 | `--c-export-macro <macro>` | DLL export macro prepended to CDR function declarations |
 | `--no-typesupport` | Suppress CDR serialize/deserialize output |
-| `--generate-zzdds-wrappers` | Emit typed zzdds TypeSupport/DataWriter/DataReader wrappers for keyed, non-mutable topic structs |
 | `--generate-views` | Also emit zero-copy view and builder types (see View types) |
 
 ---

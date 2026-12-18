@@ -8,6 +8,14 @@ Notable changes to zidl, newest first. For current capability and known limitati
 Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig version.
 
 ## Unreleased
+- **Breaking change for zzdds consumers.** Use `--plugin zzdds` with
+  `zidl-gen-zzdds` from the zzdds SDK in place of `--generate-zzdds-wrappers`.
+  Typed topic wrappers and field lookup now live in the plugin. See the
+  [migration notes](docs/plugins.md#zzdds-migration) for companion files.
+  C++ implementation headers no longer include `zzdds_c.h` implicitly.
+- C, C++, Zig and Java generate selective decoding for final and appendable
+  topic structs without a plugin.
+- Java split filenames now include `--type-prefix` to match public class names (#168).
 
 - **Subprocess plugin architecture (`protocol_version: 1`).**
   - Added `--plugin <name>`, `--plugin-path <name>=<exe>`, `--plugin-opt <name>:<k>[=<v>]`,
