@@ -23,6 +23,11 @@ int Frame_deserialize(ZidlCdrReader *_r, Frame *_v);
 int Frame_skip(ZidlCdrReader *_r);
 /* Checked ordinary decode and hash; output is untouched on failure. */
 int Frame_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);
+#define Frame_KEY_FIELD_MASK ((uint64_t)(0))
+bool Frame_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Frame_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Frame *_v);
+void Frame_deinit_selected(Frame *_v, uint64_t _want);
 
 /* XTypes TypeInformation (the PID_TYPE_INFORMATION value) and the
  * TypeIdentifierTypeObjectPairSeq of the type and its dependencies,

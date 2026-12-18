@@ -244,14 +244,6 @@ public class Test {
         checkEq(0, Types.Sample.fieldIndex("id"), "fieldIndex(id)");
         checkEq(-1, Types.Sample.fieldIndex("nope"), "fieldIndex(unknown)");
 
-        // getFieldFromCdr uses the same mechanism: one field, rest skipped.
-        buf.position(0);
-        byte[] payload = new byte[buf.limit()];
-        buf.get(payload);
-        Object idv = Types.Sample.getFieldFromCdr(payload, "s32_val");
-        checkEq(777, ((Number) idv).longValue(), "getFieldFromCdr(s32_val)");
-        check(Types.Sample.getFieldFromCdr(payload, "nope") == null, "getFieldFromCdr(unknown) == null");
-
         System.out.println("  testSampleDeserializeSelected: OK");
     }
 

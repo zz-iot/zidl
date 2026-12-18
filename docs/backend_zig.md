@@ -121,8 +121,7 @@ pub const MyStruct = struct {
     pub fn deserializeKeyInto(out: *MyStruct, reader: *zidl_cdr.CdrReader, alloc: std.mem.Allocator) !void { ... }
     // Takes a pointer, not a value -- same reasoning as deserializeInto above.
     pub fn computeKeyHash(value: *const MyStruct) [16]u8 { ... }
-    // Only with --generate-zzdds-wrappers: hash straight from wire bytes,
-    // matching zzdds's TypeSupport.compute_key_hash callback shape. Two
+    // Hash directly from wire bytes. Two
     // variants for the two payload shapes a DDS implementation sees on the
     // wire -- computeKeyHashFromCdr (a complete ALIVE sample; uses
     // deserializeSelected(KEY_FIELD_MASK), which skips non-key members
@@ -132,12 +131,6 @@ pub const MyStruct = struct {
     pub fn computeKeyHashFromCdr(ctx: *anyopaque, payload: []const u8) [16]u8 { ... }
     pub fn computeKeyHashFromCdrKeyOnly(ctx: *anyopaque, payload: []const u8) [16]u8 { ... }
 
-    // Typed zzdds wrappers for keyed, non-mutable topic structs
-    // (requires --generate-zzdds-wrappers flag and a `dds` adapter module):
-    // pub const MyStructTypeSupport = struct { ... };
-    // pub const MyStructDataWriter = struct { ... };
-    // pub const MyStructDataReader = struct { ... };
-
     // TypeObject/TypeIdentifier (unless --no-typeobject-support):
     pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, ... };
     pub const equivalence_hash: [14]u8 = [14]u8{ ... };
@@ -145,36 +138,7 @@ pub const MyStruct = struct {
 }; // MyStruct
 ```
 
-The Zig `dds` adapter module is supplied by the consuming build, not generated
-with the topic type. Its wrapper contract is:
-
-```zig
-pub const DDS = ...; // exposes DataWriter, DataReader, InstanceStateKind, InstanceHandle_t
-pub const WriteKind = enum { alive, dispose, unregister };
-
-pub fn loanRaw(dw: DDS.DataWriter, size: usize) !WriteLoan; // .data: []align(8) u8
-pub fn publishLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8) !void;
-pub fn publishLoanRawWithTimestamp(dw: DDS.DataWriter, loan: *WriteLoan, len: usize, kind: WriteKind, key_hash: [16]u8, timestamp: DDS.Time_t) !void;
-pub fn returnLoanRaw(dw: DDS.DataWriter, loan: *WriteLoan) void;
-pub fn takeRaw(dr: DDS.DataReader) ?TakenSample;
-```
-
-Every typed write counts the sample, takes a write loan of exactly that size,
-serializes into it and publishes it; a publish ends the loan whatever it
-returns. `TakenSample` must expose `.data`, `.instance_state`,
-`.instance_handle`, and `.deinit()`.
-
-`MyStructTypeSupport.register(participant, type_name, allocator) bool` is the
-Zig counterpart of C's `MyStructTypeSupport_register`: it registers every
-generated callback (`computeKeyHashFromCdr`, `computeKeyHashFromCdrKeyOnly`,
-`getFieldFromCdr`, `projectKeyFromCdr` and `has_key`) under `type_name`, or the
-type's IDL name when it is null. The registration keeps a copy of `allocator`,
-which decodes variable-length keys, and releases it with itself. For it, the
-adapter also provides `DDS.DomainParticipant`, `dcps.TypeSupport` and
-`registerTypeSupport(participant, type_name, ts) bool`, which releases `ts`
-on failure as on success. In zzdds, this adapter should wrap the hand-written DCPS runtime
-(its write loans and `DataReaderImpl.takeRaw`) rather than the C ABI
-exports from `--zig-generate-c-api`.
+For typed middleware wrappers, see [zzdds migration](plugins.md#zzdds-migration).
 
 ### TOML config application (`--zig-generate-toml-config`)
 
@@ -541,9 +505,7 @@ produces, and what an RTPS DISPOSE/UNREGISTER submessage carries). It does
 *not* skip non-key members, so feeding it a full sample instead only works
 when every `@key` member happens to be leading; a non-leading `@key` member
 gets misread. For extracting a key hash straight from a **full** serialized
-sample (an ALIVE write), use the wrapper-generated
-`computeKeyHashFromCdr`/`computeKeyHashFromCdrKeyOnly` pair instead (only
-with `--generate-zzdds-wrappers`; see above) — `computeKeyHashFromCdr` uses
+sample (an ALIVE write), use `computeKeyHashFromCdr`. It uses
 the mask-driven `deserializeSelected`, which skips non-key members correctly
 regardless of position. `computeKeyHash` itself serializes only key fields as
 canonical PLAIN_CDR2 big-endian and returns the RTPS key hash: zero-padded
@@ -610,13 +572,6 @@ place through `asNative(T)`, which returns null when they need swapping, and
 otherwise copy them with `copyTo`. Base types (`_base: Base.View`), `@optional`
 members (`?` of the view member) and all extensibilities are supported.
 
-With `--generate-zzdds-wrappers`, a typed reader also gets `take_view`, which
-takes a sample on loan and returns a `ViewSample` (`view`, `info`) whose
-`deinit` frees the view and ends the loan; null when there is no sample. A
-sample without valid data has an empty view; its key comes from
-`get_key_value`. A sample whose view does not decode is ended failed, for the
-reader's policy, as `take` does.
-
 ### Builder types
 
 `--generate-views` also generates a **builder type** per struct, `Builder`,
@@ -653,22 +608,6 @@ them. The elements are not zeroed: fill every one in host byte order, through
 or `copyFrom(T, values)`. `commit` puts them in the writer's byte order. Base
 types (`_base: Base.Builder`), `@optional` members (`?` of the builder member;
 an absent one reserves nothing) and all extensibilities are supported.
-
-With `--generate-zzdds-wrappers`, a typed writer also gets `loan_builder`,
-which hashes the key, counts the builder, takes a write loan of exactly that
-size (`loanRaw`) and serializes the builder into it, returning a
-`BuilderLoan`. Fill the reservations through its `builder`; `publish` commits
-and publishes the sample (`ALIVE`), ending the loan whatever it returns, and
-`deinit` returns the loan unless it was published, so `defer loan.deinit()`
-is always safe; `publishWithTimestamp` publishes with a source timestamp. A
-bound exceeded fails before any loan.
-
-```zig
-var loan = try writer.loan_builder(.{ .id = 7, .points = .{ .count = n } });
-defer loan.deinit();
-fillPoints(loan.builder.points.asNative(f32).?);
-try loan.publish();
-```
 
 ---
 

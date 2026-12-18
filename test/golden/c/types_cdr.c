@@ -146,6 +146,44 @@ static int Point_skip_bounded_impl(ZidlCdrReader *_r) {
     return ZIDL_CDR_OK;
 }
 
+bool Point_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("x") - 1 && memcmp(_name, "x", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("y") - 1 && memcmp(_name, "y", _name_len) == 0) { *_out_idx = 1u; return true; }
+    return false;
+}
+
+static int Point_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Point *_v);
+int Point_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Point *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc = Point_deserialize_selected_bounded_impl(&_local, _want, _v);
+    _r->pos = !_rc && (0) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Point_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Point *_v) {
+    *_v = (Point){0};
+    int _rc;
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_i32(_r, &_v->x);
+        if (_rc) return _rc;
+    } else {
+        { int32_t _tmp; _rc = zidl_cdr_read_i32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        _rc = zidl_cdr_read_i32(_r, &_v->y);
+        if (_rc) return _rc;
+    } else {
+        { int32_t _tmp; _rc = zidl_cdr_read_i32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    return ZIDL_CDR_OK;
+}
+
+void Point_deinit_selected(Point *_v, uint64_t _want) {
+    (void)_v; (void)_want;
+}
+
 void Point_default(Point *_v) {
     memset(_v, 0, sizeof(*_v));
 }
@@ -541,6 +579,219 @@ int Sample_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8
     return _rc;
 }
 
+bool Sample_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("id") - 1 && memcmp(_name, "id", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("b") - 1 && memcmp(_name, "b", _name_len) == 0) { *_out_idx = 1u; return true; }
+    if (_name_len == sizeof("u8_val") - 1 && memcmp(_name, "u8_val", _name_len) == 0) { *_out_idx = 2u; return true; }
+    if (_name_len == sizeof("s16_val") - 1 && memcmp(_name, "s16_val", _name_len) == 0) { *_out_idx = 3u; return true; }
+    if (_name_len == sizeof("u16_val") - 1 && memcmp(_name, "u16_val", _name_len) == 0) { *_out_idx = 4u; return true; }
+    if (_name_len == sizeof("s32_val") - 1 && memcmp(_name, "s32_val", _name_len) == 0) { *_out_idx = 5u; return true; }
+    if (_name_len == sizeof("u32_val") - 1 && memcmp(_name, "u32_val", _name_len) == 0) { *_out_idx = 6u; return true; }
+    if (_name_len == sizeof("s64_val") - 1 && memcmp(_name, "s64_val", _name_len) == 0) { *_out_idx = 7u; return true; }
+    if (_name_len == sizeof("u64_val") - 1 && memcmp(_name, "u64_val", _name_len) == 0) { *_out_idx = 8u; return true; }
+    if (_name_len == sizeof("f32_val") - 1 && memcmp(_name, "f32_val", _name_len) == 0) { *_out_idx = 9u; return true; }
+    if (_name_len == sizeof("f64_val") - 1 && memcmp(_name, "f64_val", _name_len) == 0) { *_out_idx = 10u; return true; }
+    if (_name_len == sizeof("str") - 1 && memcmp(_name, "str", _name_len) == 0) { *_out_idx = 11u; return true; }
+    if (_name_len == sizeof("bstr") - 1 && memcmp(_name, "bstr", _name_len) == 0) { *_out_idx = 12u; return true; }
+    if (_name_len == sizeof("nums") - 1 && memcmp(_name, "nums", _name_len) == 0) { *_out_idx = 13u; return true; }
+    if (_name_len == sizeof("arr") - 1 && memcmp(_name, "arr", _name_len) == 0) { *_out_idx = 14u; return true; }
+    if (_name_len == sizeof("clr") - 1 && memcmp(_name, "clr", _name_len) == 0) { *_out_idx = 15u; return true; }
+    if (_name_len == sizeof("nested") - 1 && memcmp(_name, "nested", _name_len) == 0) { *_out_idx = 16u; return true; }
+    return false;
+}
+
+static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Sample *_v);
+int Sample_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Sample *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc = Sample_deserialize_selected_bounded_impl(&_local, _want, _v);
+    _r->pos = !_rc && (0) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Sample *_v) {
+    *_v = (Sample){0};
+    int _rc;
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_u32(_r, &_v->id);
+        if (_rc) return _rc;
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        _rc = zidl_cdr_read_bool(_r, &_v->b);
+        if (_rc) return _rc;
+    } else {
+        { bool _tmp; _rc = zidl_cdr_read_bool(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 2)) {
+        _rc = zidl_cdr_read_u8(_r, &_v->u8_val);
+        if (_rc) return _rc;
+    } else {
+        { uint8_t _tmp; _rc = zidl_cdr_read_u8(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 3)) {
+        _rc = zidl_cdr_read_i16(_r, &_v->s16_val);
+        if (_rc) return _rc;
+    } else {
+        { int16_t _tmp; _rc = zidl_cdr_read_i16(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 4)) {
+        _rc = zidl_cdr_read_u16(_r, &_v->u16_val);
+        if (_rc) return _rc;
+    } else {
+        { uint16_t _tmp; _rc = zidl_cdr_read_u16(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 5)) {
+        _rc = zidl_cdr_read_i32(_r, &_v->s32_val);
+        if (_rc) return _rc;
+    } else {
+        { int32_t _tmp; _rc = zidl_cdr_read_i32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 6)) {
+        _rc = zidl_cdr_read_u32(_r, &_v->u32_val);
+        if (_rc) return _rc;
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 7)) {
+        _rc = zidl_cdr_read_i64(_r, &_v->s64_val);
+        if (_rc) return _rc;
+    } else {
+        { int64_t _tmp; _rc = zidl_cdr_read_i64(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 8)) {
+        _rc = zidl_cdr_read_u64(_r, &_v->u64_val);
+        if (_rc) return _rc;
+    } else {
+        { uint64_t _tmp; _rc = zidl_cdr_read_u64(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 9)) {
+        _rc = zidl_cdr_read_f32(_r, &_v->f32_val);
+        if (_rc) return _rc;
+    } else {
+        { float _tmp; _rc = zidl_cdr_read_f32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 10)) {
+        _rc = zidl_cdr_read_f64(_r, &_v->f64_val);
+        if (_rc) return _rc;
+    } else {
+        { double _tmp; _rc = zidl_cdr_read_f64(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 11)) {
+        _rc = zidl_cdr_read_string(_r, &_v->str);
+        if (_rc) return _rc;
+    } else {
+        { const char *_sp; uint32_t _sl; _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+        if (_rc) return _rc;
+        }
+    }
+    if (_want & (1ull << 12)) {
+        { const char *_sp; uint32_t _sl;
+            _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+            if (_rc) return _rc;
+            if (_sl > 32u) {
+                return ZIDL_CDR_INVALID;
+            }
+            memcpy(_v->bstr, _sp, _sl);
+            _v->bstr[_sl] = '\0';
+        }
+    } else {
+        { const char *_sp; uint32_t _sl; _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+        if (_rc) return _rc;
+        }
+    }
+    if (_want & (1ull << 13)) {
+        {
+            ZidlCdrReader *_sequence_reader = _r;
+            ZidlCdrReader _sequence_probe = *_r;
+            {
+                ZidlCdrReader *_r = &_sequence_probe;
+                { uint32_t _sl;
+                _rc = zidl_cdr_read_u32(_r, &_sl);
+                if (_rc) goto _sequence_probe_end_1;
+                _rc = zidl_cdr_skip_primitives(_r, _sl, 4);
+                if (_rc) goto _sequence_probe_end_1;
+                }
+            }
+            _sequence_probe_end_1:
+            if (_rc) _sequence_reader->pos = _sequence_probe.pos;
+            if (_rc) return _rc;
+        }
+        { uint32_t _sl;
+            _rc = zidl_cdr_read_u32(_r, &_sl);
+            if (_rc) return _rc;
+            if (_sl != 0 && sizeof(int32_t) > SIZE_MAX / _sl) {
+                return ZIDL_CDR_OVERFLOW;
+            }
+            _v->nums._length = _sl;
+            _v->nums._maximum = _sl;
+            _v->nums._release = true;
+            _v->nums._buffer = (int32_t *)zidl_cdr_alloc(_sl * sizeof(int32_t));
+            if (!_v->nums._buffer && _sl > 0) {
+                _v->nums._length = 0;
+                _v->nums._maximum = 0;
+                return ZIDL_CDR_OVERFLOW;
+            }
+            _rc = zidl_cdr_read_primitives(_r, _v->nums._buffer, _sl, 4u);
+            if (_rc) return _rc;
+        }
+    } else {
+        { uint32_t _sl;
+            _rc = zidl_cdr_read_u32(_r, &_sl);
+            if (_rc) return _rc;
+            _rc = zidl_cdr_skip_primitives(_r, _sl, 4);
+            if (_rc) return _rc;
+        }
+    }
+    if (_want & (1ull << 14)) {
+        _rc = zidl_cdr_read_primitives(_r, _v->arr, 3u, 4u);
+        if (_rc) return _rc;
+    } else {
+        _rc = zidl_cdr_skip_primitives(_r, 3u, 4);
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 15)) {
+        { uint32_t _ev;
+            _rc = zidl_cdr_read_u32(_r, &_ev);
+            if (_rc) return _rc;
+            _v->clr = _ev;
+        }
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 16)) {
+        _rc = Point_deserialize(_r, &_v->nested);
+        if (_rc) return _rc;
+    } else {
+        _rc = Point_skip(_r);
+        if (_rc) return _rc;
+    }
+    return ZIDL_CDR_OK;
+}
+
+void Sample_deinit_selected(Sample *_v, uint64_t _want) {
+    if (_want & (1ull << 11)) {
+        zidl_cdr_free_str(_v->str);
+    }
+    if (_want & (1ull << 13)) {
+        if (_v->nums._release) {
+            zidl_cdr_free(_v->nums._buffer, _v->nums._maximum * sizeof(int32_t));
+        }
+    }
+}
+
 void Sample_default(Sample *_v) {
     memset(_v, 0, sizeof(*_v));
 }
@@ -738,6 +989,54 @@ static int Frame_skip_bounded_impl(ZidlCdrReader *_r) {
     if (_rc) return _rc;
     }
     return ZIDL_CDR_OK;
+}
+
+bool Frame_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("seq_num") - 1 && memcmp(_name, "seq_num", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("topic") - 1 && memcmp(_name, "topic", _name_len) == 0) { *_out_idx = 1u; return true; }
+    return false;
+}
+
+static int Frame_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Frame *_v);
+int Frame_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Frame *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc = Frame_deserialize_selected_bounded_impl(&_local, _want, _v);
+    _r->pos = !_rc && (_r->xcdr_version == ZIDL_XCDR2) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Frame_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Frame *_v) {
+    *_v = (Frame){0};
+    int _rc;
+    if (_r->xcdr_version == ZIDL_XCDR2) {
+        size_t _body_end;
+        _rc = zidl_cdr_read_mutable_dheader(_r, &_body_end);
+        if (_rc) return _rc;
+        _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_u32(_r, &_v->seq_num);
+        if (_rc) return _rc;
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        _rc = zidl_cdr_read_string(_r, &_v->topic);
+        if (_rc) return _rc;
+    } else {
+        { const char *_sp; uint32_t _sl; _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+        if (_rc) return _rc;
+        }
+    }
+    return ZIDL_CDR_OK;
+}
+
+void Frame_deinit_selected(Frame *_v, uint64_t _want) {
+    if (_want & (1ull << 1)) {
+        zidl_cdr_free_str(_v->topic);
+    }
 }
 
 void Frame_default(Frame *_v) {
@@ -958,6 +1257,54 @@ int Beacon_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8
     _rc = Beacon_compute_key_hash(&_v_data, _hash);
     Beacon_free(&_v_data);
     return _rc;
+}
+
+bool Beacon_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("id") - 1 && memcmp(_name, "id", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("payload") - 1 && memcmp(_name, "payload", _name_len) == 0) { *_out_idx = 1u; return true; }
+    return false;
+}
+
+static int Beacon_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Beacon *_v);
+int Beacon_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Beacon *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc = Beacon_deserialize_selected_bounded_impl(&_local, _want, _v);
+    _r->pos = !_rc && (_r->xcdr_version == ZIDL_XCDR2) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Beacon_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Beacon *_v) {
+    *_v = (Beacon){0};
+    int _rc;
+    if (_r->xcdr_version == ZIDL_XCDR2) {
+        size_t _body_end;
+        _rc = zidl_cdr_read_mutable_dheader(_r, &_body_end);
+        if (_rc) return _rc;
+        _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_u32(_r, &_v->id);
+        if (_rc) return _rc;
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        _rc = zidl_cdr_read_string(_r, &_v->payload);
+        if (_rc) return _rc;
+    } else {
+        { const char *_sp; uint32_t _sl; _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+        if (_rc) return _rc;
+        }
+    }
+    return ZIDL_CDR_OK;
+}
+
+void Beacon_deinit_selected(Beacon *_v, uint64_t _want) {
+    if (_want & (1ull << 1)) {
+        zidl_cdr_free_str(_v->payload);
+    }
 }
 
 void Beacon_default(Beacon *_v) {

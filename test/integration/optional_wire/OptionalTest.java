@@ -70,14 +70,6 @@ public final class OptionalTest {
                         check(selected.position()==bytes.length && selected.limit()==bytes.length,"selected bounds");
                         if (mask!=0 || name.equals("Derived")) check((long)decoded.getClass().getMethod("get_tail").invoke(decoded)==0x1122334455667788L,"selected tail");
                     }
-                    if (name.equals("Values")) {
-                        Method getter=type(name).getMethod("getFieldFromCdr",byte[].class,String.class);
-                        check(((Number)getter.invoke(null,bytes,"tail")).longValue()==0x1122334455667788L,"filter tail");
-                        Object number=getter.invoke(null,bytes,"number");
-                        check(present ? ((Number)number).longValue()==0x0102030405060708L : number==null,"filter optional number");
-                        Object text=getter.invoke(null,bytes,"text");
-                        check(present ? text.equals("") : text==null,"filter optional text");
-                    }
                     for (int n=4;n<bytes.length;n++) read(name,Arrays.copyOf(bytes,n),version,key,false,present);
                 }
             }

@@ -247,3 +247,59 @@ int Beacon_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8
 #endif
 }
 
+bool Beacon_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("id") - 1 && memcmp(_name, "id", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("payload") - 1 && memcmp(_name, "payload", _name_len) == 0) { *_out_idx = 1u; return true; }
+    return false;
+}
+
+static int Beacon_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, ::Beacon *_v);
+int Beacon_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Beacon *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc;
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+    try {
+        _rc = Beacon_deserialize_selected_bounded_impl(&_local, _want, _v);
+    } catch (const std::bad_alloc&) {
+        _rc = ZIDL_CDR_OVERFLOW;
+    } catch (const std::length_error&) {
+        _rc = ZIDL_CDR_OVERFLOW;
+    }
+#else
+    _rc = Beacon_deserialize_selected_bounded_impl(&_local, _want, _v);
+#endif
+    _r->pos = !_rc && (_r->xcdr_version == ZIDL_XCDR2) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Beacon_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, ::Beacon *_v) {
+    *_v = {};
+    int _rc;
+    if (_r->xcdr_version == ZIDL_XCDR2) {
+        size_t _body_end;
+        _rc = zidl_cdr_read_mutable_dheader(_r, &_body_end);
+        if (_rc) return _rc;
+        _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_u32(_r, &_v->id);
+        if (_rc) return _rc;
+    } else {
+        { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        { const char *_sp; uint32_t _sl;
+            _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+            if (_rc) return _rc;
+            _v->payload.assign(_sp, _sl);
+        }
+    } else {
+        { const char *_sp; uint32_t _sl; _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
+        if (_rc) return _rc;
+        }
+    }
+    return ZIDL_CDR_OK;
+}
+

@@ -135,6 +135,31 @@ public class Types {
             _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
             _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
         }
+
+        public static final long KEY_FIELD_MASK = 0L;
+        public static int fieldIndex(String _name) {
+            switch (_name) {
+                case "x": return 0;
+                case "y": return 1;
+                default: return -1;
+            }
+        }
+
+        public static Point deserializeSelected(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion, long _want) {
+            _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            Point _out = new Point();
+            if ((_want & (1L << 0)) != 0) {
+                _cdrAlign(_buf, _cdrBase, 4); _out.x = _buf.getInt();
+            } else {
+                _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+            }
+            if ((_want & (1L << 1)) != 0) {
+                _cdrAlign(_buf, _cdrBase, 4); _out.y = _buf.getInt();
+            } else {
+                _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+            }
+            return _out;
+        }
         public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
             _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_x());
             _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_y());
@@ -430,32 +455,35 @@ public class Types {
             return _obj.computeKeyHash();
         }
 
-        public static Object getFieldFromCdr(byte[] _payload, String _field) {
-            java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            int _xcdrVersion = _cdrDetectXcdr(_payload);
-            _buf.position(4);
-            int _fi = fieldIndex(_field);
-            Sample _obj = deserializeSelected(_buf, 4, _xcdrVersion, _fi < 0 ? 0L : (1L << _fi));
-            switch (_field) {
-                case "id": return Integer.toUnsignedLong(_obj.id);
-                case "b": return (_obj.b ? 1L : 0L);
-                case "u8_val": return Byte.toUnsignedLong(_obj.u8_val);
-                case "s16_val": return (long) _obj.s16_val;
-                case "u16_val": return Short.toUnsignedLong(_obj.u16_val);
-                case "s32_val": return (long) _obj.s32_val;
-                case "u32_val": return Integer.toUnsignedLong(_obj.u32_val);
-                case "s64_val": return (long) _obj.s64_val;
-                case "u64_val": return new java.math.BigInteger(Long.toUnsignedString(_obj.u64_val));
-                case "f32_val": return (float) _obj.f32_val;
-                case "f64_val": return (double) _obj.f64_val;
-                case "str": return _obj.str;
-                case "bstr": return _obj.bstr;
-                case "clr": return (long) _obj.clr.getValue();
-                default: return null;
-            }
+        public static final long KEY_FIELD_MASK = (1L << 0);
+
+        public void copyKeyFieldsFrom(Sample _src) {
+            set_id(_src.get_id());
         }
 
-        public static final long KEY_FIELD_MASK = (1L << 0);
+        public static byte[] projectKeyFromCdr(byte[] _sample) {
+            try {
+                io.zidl.cdr.Cdr.requireApi(2);
+                int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
+                java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                _in.position(4);
+                Sample _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
+                for (int _cap = 64; ; _cap *= 2) {
+                    java.nio.ByteBuffer _out = java.nio.ByteBuffer.allocate(_cap).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    try {
+                        _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : 0x07)); _out.put((byte)0x00); _out.put((byte)0x00);
+                        _key.serializeKey(_out, 4, _xcdrVersion);
+                        byte[] _bytes = new byte[_out.position()];
+                        _out.rewind(); _out.get(_bytes);
+                        return _bytes;
+                    } catch (java.nio.BufferOverflowException _e) {
+                        // Larger: try again.
+                    }
+                }
+            } catch (RuntimeException _e) {
+                return null;
+            }
+        }
         public static int fieldIndex(String _name) {
             switch (_name) {
                 case "id": return 0;
@@ -687,6 +715,36 @@ public class Types {
                 _cdrSkipString(_buf, _cdrBase);
             }
         }
+
+        public static final long KEY_FIELD_MASK = 0L;
+        public static int fieldIndex(String _name) {
+            switch (_name) {
+                case "seq_num": return 0;
+                case "topic": return 1;
+                default: return -1;
+            }
+        }
+
+        public static Frame deserializeSelected(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion, long _want) {
+            _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            Frame _out = new Frame();
+            int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
+            if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
+            try {
+            if ((_want & (1L << 0)) != 0) {
+                _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+            } else {
+                _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
+            }
+            if ((_want & (1L << 1)) != 0) {
+                _out.topic = _cdrReadString(_buf, _cdrBase);
+            } else {
+                _cdrSkipString(_buf, _cdrBase);
+            }
+            } finally { _buf.limit(_frameLimit); }
+            if (_xcdrVersion == 2) _buf.position(_frameEnd);
+            return _out;
+        }
         public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
             _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_seq_num());
             { String _keyString = this.get_topic();
@@ -832,20 +890,35 @@ public class Types {
             return _obj.computeKeyHash();
         }
 
-        public static Object getFieldFromCdr(byte[] _payload, String _field) {
-            java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            int _xcdrVersion = _cdrDetectXcdr(_payload);
-            _buf.position(4);
-            int _fi = fieldIndex(_field);
-            Beacon _obj = deserializeSelected(_buf, 4, _xcdrVersion, _fi < 0 ? 0L : (1L << _fi));
-            switch (_field) {
-                case "id": return Integer.toUnsignedLong(_obj.id);
-                case "payload": return _obj.payload;
-                default: return null;
-            }
+        public static final long KEY_FIELD_MASK = (1L << 0);
+
+        public void copyKeyFieldsFrom(Beacon _src) {
+            set_id(_src.get_id());
         }
 
-        public static final long KEY_FIELD_MASK = (1L << 0);
+        public static byte[] projectKeyFromCdr(byte[] _sample) {
+            try {
+                io.zidl.cdr.Cdr.requireApi(2);
+                int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
+                java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                _in.position(4);
+                Beacon _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
+                for (int _cap = 64; ; _cap *= 2) {
+                    java.nio.ByteBuffer _out = java.nio.ByteBuffer.allocate(_cap).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    try {
+                        _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : 0x09)); _out.put((byte)0x00); _out.put((byte)0x00);
+                        _key.serializeKey(_out, 4, _xcdrVersion);
+                        byte[] _bytes = new byte[_out.position()];
+                        _out.rewind(); _out.get(_bytes);
+                        return _bytes;
+                    } catch (java.nio.BufferOverflowException _e) {
+                        // Larger: try again.
+                    }
+                }
+            } catch (RuntimeException _e) {
+                return null;
+            }
+        }
         public static int fieldIndex(String _name) {
             switch (_name) {
                 case "id": return 0;

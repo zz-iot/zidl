@@ -1,0 +1,20 @@
+@appendable
+struct IntOnly {
+    long seq_num;
+};
+
+// Non-leading @key with large non-key members on either side -- exercises
+// deserializeSelected / deinitSelected / KEY_FIELD_MASK at runtime.
+@appendable
+struct KeyedBlob {
+    string prefix;
+    @key long id;
+    sequence<octet> blob;
+};
+
+struct KeyInner { long ignored; @key long id; };
+struct KeyOuter { @key KeyInner inner; @key long tail; };
+
+struct KeylessBridge { KeyInner inner; };
+
+@final struct Empty {};

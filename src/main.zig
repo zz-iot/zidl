@@ -12,7 +12,6 @@
 //!
 //!   --default-extensibility <ext>  Default extensibility when no @extensibility present
 //!                                  (default: final, per IDL4 §8.3.1) (all backends)
-//!   --generate-zzdds-wrappers      Emit typed zzdds topic wrappers (Zig, C, C++)
 //!   --generate-views               Emit zero-copy view and builder types for structs (C, C++, Zig)
 //!   --generate-interfaces          Emit binding layer for IDL interface declarations (all backends)
 //!   --no-typeobject-support        Suppress XTypes TypeObjects and TypeInformation
@@ -107,7 +106,6 @@ const Opts = struct {
     extern_c: bool = false,
     cpp_namespace: []const u8 = "",
     pl_cdr: bool = false,
-    generate_zzdds_wrappers: bool = false,
     generate_views: bool = false,
     java_import_packages: std.ArrayListUnmanaged([]const u8) = .empty,
     zig_generate_c_api: bool = false,
@@ -384,8 +382,6 @@ pub fn main(init: std.process.Init) !void {
             opts.split_files = true;
         } else if (std.mem.eql(u8, arg, "--single-file")) {
             opts.split_files = false;
-        } else if (std.mem.eql(u8, arg, "--generate-zzdds-wrappers")) {
-            opts.generate_zzdds_wrappers = true;
         } else if (std.mem.eql(u8, arg, "--plugin")) {
             try opts.plugins.append(arena, try optionValue(args, &i, stderr));
         } else if (std.mem.eql(u8, arg, "--plugin-path")) {
@@ -851,7 +847,6 @@ fn processFile(
         .zig_idiomatic_enums = opts.zig_idiomatic_enums,
         .zig_generate_toml_config = opts.zig_generate_toml_config,
         .zig_generate_authoring = opts.zig_generate_authoring,
-        .generate_zzdds_wrappers = opts.generate_zzdds_wrappers,
         .generate_views = opts.generate_views,
         .java_import_packages = opts.java_import_packages.items,
         .cpp_generate_impl = opts.cpp_generate_impl,
@@ -1164,7 +1159,6 @@ fn printUsage(w: *Io.Writer) !void {
         \\
         \\  --default-extensibility <ext>  Default extensibility when no @extensibility present
         \\                                 (default: final, per IDL4 §8.3.1) (all backends)
-        \\  --generate-zzdds-wrappers      Emit typed zzdds topic wrappers (Zig, C, C++)
         \\  --plugin <name>                Run subprocess plugin zidl-gen-<name> (repeatable)
         \\  --plugin-path <name>=<exe>     Explicit executable path for plugin <name> (repeatable)
         \\  --plugin-opt <name>:<k>[=<v>]  Pass key/value option to plugin <name> (repeatable)

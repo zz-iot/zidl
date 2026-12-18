@@ -146,6 +146,44 @@ static int Point_skip_bounded_impl(ZidlCdrReader *_r) {
     return ZIDL_CDR_OK;
 }
 
+bool Point_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx) {
+    if (_name_len == sizeof("x") - 1 && memcmp(_name, "x", _name_len) == 0) { *_out_idx = 0u; return true; }
+    if (_name_len == sizeof("y") - 1 && memcmp(_name, "y", _name_len) == 0) { *_out_idx = 1u; return true; }
+    return false;
+}
+
+static int Point_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Point *_v);
+int Point_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, Point *_v) {
+    ZidlCdrReader _local = *_r;
+    int _rc = Point_deserialize_selected_bounded_impl(&_local, _want, _v);
+    _r->pos = !_rc && (0) ? _local.data_len : (_local.pos <= _local.data_len ? _local.pos : _local.data_len);
+    return _rc;
+}
+
+static int Point_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _want, Point *_v) {
+    *_v = (Point){0};
+    int _rc;
+    if (_want & (1ull << 0)) {
+        _rc = zidl_cdr_read_i32(_r, &_v->x);
+        if (_rc) return _rc;
+    } else {
+        { int32_t _tmp; _rc = zidl_cdr_read_i32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    if (_want & (1ull << 1)) {
+        _rc = zidl_cdr_read_i32(_r, &_v->y);
+        if (_rc) return _rc;
+    } else {
+        { int32_t _tmp; _rc = zidl_cdr_read_i32(_r, &_tmp); }
+        if (_rc) return _rc;
+    }
+    return ZIDL_CDR_OK;
+}
+
+void Point_deinit_selected(Point *_v, uint64_t _want) {
+    (void)_v; (void)_want;
+}
+
 void Point_default(Point *_v) {
     memset(_v, 0, sizeof(*_v));
 }

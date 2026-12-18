@@ -1,4 +1,4 @@
-// Generate the actual typed reader entry points under review.
+// Exercise selective decoding with and without C++ exceptions.
 @appendable struct Topic { @key long id; };
 
 // Builders (--generate-views): written in place in a write loan.
@@ -10,5 +10,5 @@
     @optional sequence<double> extra;
 };
 
-// Compile optional selective readers and getters with and without exceptions.
+// Compile optional selective readers with and without exceptions.
 struct OptionalConditionValue { @optional long number; @optional string text; long tail; };

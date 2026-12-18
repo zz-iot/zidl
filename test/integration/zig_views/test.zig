@@ -1,13 +1,11 @@
 //! Generated view types (--generate-views) decode in place: viewed members
 //! match what was serialized in both XCDR versions, owned members decode as in
 //! the struct, optionals follow presence, a failed decode leaves the view
-//! empty, a bounded string's bound is enforced, and the typed reader's
-//! `take_view` ends its loan with the view, failed when the view does not
-//! decode. `std.testing.allocator` checks every view frees what it owns.
+//! empty, a bounded string's bound is enforced.
+//! `std.testing.allocator` checks every view frees what it owns.
 const std = @import("std");
 const t = std.testing;
 const cdr = @import("zidl_cdr");
-const mw = @import("zzdds");
 const V = @import("fixture").views;
 
 const Encap = enum { final, appendable, mutable };
@@ -189,45 +187,6 @@ test "a view enforces a bounded string's bound" {
         try V.NarrowTag.deserializeView(&view, &r, t.allocator);
         try t.expectEqualStrings("ok", view.tag);
     }
-}
-
-test "take_view: a view of a sample on loan, ended with it; failed when it does not decode" {
-    const dr = V.FinalFrameDataReader.init(.{}, t.allocator);
-    mw.failed_samples = 0;
-    mw.ended_samples = 0;
-
-    mw.next_raw = null;
-    try t.expect(try dr.take_view() == null);
-    try t.expectEqual(@as(usize, 0), mw.ended_samples);
-
-    var labels = [_][*:0]const u8{"owned"};
-    const bytes = try encode(V.FinalFrame, .xcdr2, .final, .{ .name = "loaned", .labels = .{ ._length = 1, ._maximum = 1, ._buffer = &labels } });
-    defer t.allocator.free(bytes);
-    mw.next_raw = .{ .data = bytes, .info = .{ .valid_data = true } };
-    var sample = (try dr.take_view()).?;
-    try t.expectEqualStrings("loaned", sample.view.name);
-    try t.expect(within(bytes, sample.view.name));
-    try t.expectEqualStrings("owned", std.mem.span(sample.view.labels._buffer.?[0]));
-    try t.expect(sample.info.valid_data);
-    // The loan stays open while the view is used, and ends with it, once.
-    try t.expectEqual(@as(usize, 0), mw.ended_samples);
-    sample.deinit();
-    try t.expectEqual(@as(usize, 1), mw.ended_samples);
-    try t.expectEqual(@as(usize, 0), mw.failed_samples);
-
-    // Without valid data: an empty view.
-    mw.next_raw = .{ .data = &.{}, .info = .{ .valid_data = false } };
-    var key_only = (try dr.take_view()).?;
-    try t.expect(!key_only.info.valid_data and key_only.view.name.len == 0);
-    try t.expectEqual(@as(usize, 1), mw.ended_samples);
-    key_only.deinit();
-    try t.expectEqual(@as(usize, 2), mw.ended_samples);
-
-    // A view that does not decode: the sample is ended failed.
-    mw.next_raw = .{ .data = bytes[0 .. bytes.len - 1], .info = .{ .valid_data = true } };
-    try t.expectError(error.EndOfStream, dr.take_view());
-    try t.expectEqual(@as(usize, 1), mw.failed_samples);
-    try t.expectEqual(@as(usize, 3), mw.ended_samples);
 }
 
 test "a view keeps a string's @default when a mutable sample omits it" {

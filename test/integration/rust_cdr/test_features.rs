@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use zidl_cdr::{
-    ByteOrder, CdrError, CdrWriter, Extensibility, FilterFieldValue, Fixed, XcdrVersion,
+    ByteOrder, CdrError, CdrWriter, Extensibility, Fixed, XcdrVersion,
 };
 
 fn main() {
@@ -73,36 +73,6 @@ fn main() {
             assert_eq!(h_direct, h_key_only);
             assert_eq!(h_direct, h_checked_full);
             assert_eq!(h_direct, h_checked_key);
-
-            // CFT field extraction
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "tenant_id").unwrap(),
-                Some(FilterFieldValue::Int(99))
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "name").unwrap(),
-                Some(FilterFieldValue::String("sensor-01".into()))
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "count").unwrap(),
-                Some(FilterFieldValue::Int(-55))
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "note").unwrap(),
-                None
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "state").unwrap(),
-                Some(FilterFieldValue::Int(777))
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "perms").unwrap(),
-                Some(FilterFieldValue::Uint((PyFeat::Perm::READ | PyFeat::Perm::EXEC).bits() as u64))
-            );
-            assert_eq!(
-                PyFeat::Derived::get_field_from_cdr(&wire, "nonexistent").unwrap(),
-                None
-            );
         }
     }
 

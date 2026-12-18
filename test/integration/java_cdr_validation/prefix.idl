@@ -1,0 +1,5 @@
+module demo {
+    @appendable struct Msg {
+        @key long id;
+    };
+};

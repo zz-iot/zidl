@@ -108,18 +108,6 @@ fn emitPackageInit(
         },
         .const_ => |c| try names.append(alloc, try escapeIdent(alloc, c.name)),
     };
-    if (opts.generate_zzdds_wrappers and !opts.no_typesupport) {
-        var topics = std.ArrayListUnmanaged(*const ir.Struct).empty;
-        defer topics.deinit(alloc);
-        try collectZzddsTopicStructs(alloc, spec.items, &topics);
-        for (topics.items) |s| {
-            const cn = try interface.prefixedCNameFromQualified(alloc, s.qualified_name, opts.type_prefix);
-            defer alloc.free(cn);
-            try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}TypeSupport", .{cn}));
-            try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}DataWriter", .{cn}));
-            try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}DataReader", .{cn}));
-        }
-    }
     if (names.items.len > 0) {
         const header = try std.fmt.allocPrint(alloc, "from .{s} import (\n", .{opts.input_stem});
         defer alloc.free(header);
@@ -542,10 +530,6 @@ const Generator = struct {
 
         if (self.opts.generate_interfaces) {
             try self.emitInterfaceRegistration();
-        }
-
-        if (self.opts.generate_zzdds_wrappers and !self.opts.no_typesupport) {
-            try self.emitZzddsWrappers();
         }
     }
 
@@ -1212,425 +1196,6 @@ const Generator = struct {
         try self.write("})\n_cmod._register_types(_TYPE_REGISTRY, _box_entity)\n");
     }
 
-    fn emitZzddsWrappers(self: *Generator) !void {
-        var topics = std.ArrayListUnmanaged(*const ir.Struct).empty;
-        defer topics.deinit(self.alloc);
-        try collectZzddsTopicStructs(self.alloc, self.spec.items, &topics);
-        if (topics.items.len == 0) return;
-
-        try self.write("\nimport zzdds.runtime as _zzdds_rt\n");
-
-        for (topics.items) |s| {
-            const c_name = try interface.prefixedCNameFromQualified(self.alloc, s.qualified_name, self.opts.type_prefix);
-            defer self.alloc.free(c_name);
-            const py_type = try qualifiedToPy(self.alloc, s.qualified_name, self.opts.type_prefix, true);
-            defer self.alloc.free(py_type);
-
-            try self.print(
-                \\
-                \\
-                \\class {[cn]s}TypeSupport:
-                \\    TYPE_NAME: ClassVar[str] = "{[qn]s}"
-                \\    DATA_TYPE: ClassVar[type] = {[pt]s}
-                \\
-                \\    @staticmethod
-                \\    def register(participant: Any, type_name: str | None = None) -> int:
-                \\        return _zzdds_rt.register_type_support(
-                \\            participant,
-                \\            type_name if type_name is not None else "{[qn]s}",
-                \\            {[pt]s},
-                \\        )
-                \\
-                \\    @staticmethod
-                \\    def register_checked(participant: Any, type_name: str | None = None) -> int:
-                \\        return _zzdds_rt.register_type_support_checked(
-                \\            participant,
-                \\            type_name if type_name is not None else "{[qn]s}",
-                \\            {[pt]s},
-                \\        )
-                \\
-                \\
-                \\class {[cn]s}DataWriter:
-                \\    XCDR1: ClassVar[int] = 1
-                \\    XCDR2: ClassVar[int] = 2
-                \\    _ALIVE: ClassVar[int] = 0
-                \\    _DISPOSE: ClassVar[int] = 1
-                \\    _UNREGISTER: ClassVar[int] = 2
-                \\    _TIME_INVALID_SEC: ClassVar[int] = -1
-                \\    _TIME_INVALID_NSEC: ClassVar[int] = 0xFFFFFFFF
-                \\
-                \\    def __init__(self, writer: Any, xcdr_version: int = 1) -> None:
-                \\        self._writer = writer
-                \\        self._xcdr_version = zidl_cdr.XcdrVersion(xcdr_version)
-                \\
-                \\    @property
-                \\    def writer(self) -> Any:
-                \\        return self._writer
-                \\
-                \\    def _to_payload(self, value: {[pt]s}, key_only: bool) -> bytes:
-                \\        _w = zidl_cdr.CdrWriter(version=self._xcdr_version, order=zidl_cdr.ByteOrder.LITTLE)
-                \\        _w.write_encap_header({[pt]s}.EXTENSIBILITY)
-                \\        if key_only:
-                \\            value.serialize_key(_w)
-                \\        else:
-                \\            value.serialize(_w)
-                \\        return _w.to_bytes()
-                \\
-                \\    def write(self, value: {[pt]s}, handle: int = 0) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(value, False),
-                \\            value.compute_key_hash(),
-                \\            handle,
-                \\            self._ALIVE,
-                \\            self._TIME_INVALID_SEC,
-                \\            self._TIME_INVALID_NSEC,
-                \\        )
-                \\
-                \\    def dispose(self, key: {[pt]s}, handle: int = 0) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(key, True),
-                \\            key.compute_key_hash(),
-                \\            handle,
-                \\            self._DISPOSE,
-                \\            self._TIME_INVALID_SEC,
-                \\            self._TIME_INVALID_NSEC,
-                \\        )
-                \\
-                \\    def unregister(self, key: {[pt]s}, handle: int = 0) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(key, True),
-                \\            key.compute_key_hash(),
-                \\            handle,
-                \\            self._UNREGISTER,
-                \\            self._TIME_INVALID_SEC,
-                \\            self._TIME_INVALID_NSEC,
-                \\        )
-                \\
-                \\    def unregister_instance(self, key: {[pt]s}, handle: int = 0) -> int:
-                \\        return self.unregister(key, handle)
-                \\
-                \\    def write_w_timestamp(self, value: {[pt]s}, handle: int, sec: int, nanosec: int) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(value, False),
-                \\            value.compute_key_hash(),
-                \\            handle,
-                \\            self._ALIVE,
-                \\            sec,
-                \\            nanosec,
-                \\        )
-                \\
-                \\    def dispose_w_timestamp(self, key: {[pt]s}, handle: int, sec: int, nanosec: int) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(key, True),
-                \\            key.compute_key_hash(),
-                \\            handle,
-                \\            self._DISPOSE,
-                \\            sec,
-                \\            nanosec,
-                \\        )
-                \\
-                \\    def unregister_w_timestamp(self, key: {[pt]s}, handle: int, sec: int, nanosec: int) -> int:
-                \\        return _zzdds_rt.write_via_loan(
-                \\            self._writer,
-                \\            self._to_payload(key, True),
-                \\            key.compute_key_hash(),
-                \\            handle,
-                \\            self._UNREGISTER,
-                \\            sec,
-                \\            nanosec,
-                \\        )
-                \\
-                \\    def register_instance(self, key: {[pt]s}) -> int:
-                \\        return _zzdds_rt.register_instance_raw(
-                \\            self._writer,
-                \\            key.compute_key_hash(),
-                \\            self._to_payload(key, True),
-                \\        )
-                \\
-                \\    def register_instance_w_timestamp(self, key: {[pt]s}, sec: int, nanosec: int) -> int:
-                \\        return self.register_instance(key)
-                \\
-                \\    def get_key_value(self, key_holder: {[pt]s}, handle: int) -> int:
-                \\        if key_holder is None:
-                \\            return 4
-                \\        _rc, _payload, _key_only = _zzdds_rt.get_key_value_writer(self._writer, handle)
-                \\        if _rc != 0:
-                \\            return _rc
-                \\        try:
-                \\            _r = zidl_cdr.CdrReader.from_bytes(_payload)
-                \\            _decoded = {[pt]s}.deserialize_key(_r) if _key_only else {[pt]s}.deserialize(_r)
-                \\            key_holder.copy_key_fields_from(_decoded)
-                \\        except zidl_cdr.CdrError:
-                \\            return 1
-                \\        return 0
-                \\
-                \\    def lookup_instance(self, key: {[pt]s}) -> int:
-                \\        return _zzdds_rt.lookup_instance_writer_raw(self._writer, key.compute_key_hash())
-                \\
-                \\
-                \\class {[cn]s}DataReader:
-                \\    _ANY_STATE: ClassVar[int] = 0xFFFF
-                \\    _HANDLE_NIL: ClassVar[int] = 0
-                \\
-                \\    @dataclass(slots=True)
-                \\    class Sample:
-                \\        data: {[pt]s}
-                \\        info: Any
-                \\        instance_handle: int
-                \\        valid_data: bool
-                \\        instance_state: int
-                \\
-                \\    def __init__(self, reader: Any) -> None:
-                \\        self._reader = reader
-                \\
-                \\    @property
-                \\    def reader(self) -> Any:
-                \\        return self._reader
-                \\
-                \\    @classmethod
-                \\    def _decode_sample(cls, payload: bytes, info: Any) -> {[cn]s}DataReader.Sample:
-                \\        _valid = bool(info.valid_data)
-                \\        if not _valid and len(payload) == 0:
-                \\            _data = {[pt]s}()
-                \\        else:
-                \\            _r = zidl_cdr.CdrReader.from_bytes(payload)
-                \\            _data = {[pt]s}.deserialize(_r) if _valid else {[pt]s}.deserialize_key(_r)
-                \\        return cls.Sample(
-                \\            data=_data,
-                \\            info=info,
-                \\            instance_handle=int(info.instance_handle),
-                \\            valid_data=_valid,
-                \\            instance_state=int(info.instance_state),
-                \\        )
-                \\
-                \\    def _decode_one(self, loan: Any) -> {[cn]s}DataReader.Sample | None:
-                \\        if loan is None or loan.count == 0:
-                \\            if loan is not None:
-                \\                loan.return_loan()
-                \\            return None
-                \\        _failed: bytes | None = None
-                \\        try:
-                \\            return self._decode_sample(loan.payload(0), loan.info(0))
-                \\        except zidl_cdr.CdrError:
-                \\            _failed = b"\x01"
-                \\            raise
-                \\        finally:
-                \\            if _failed is not None:
-                \\                loan.return_loan_failed(_failed)
-                \\            else:
-                \\                loan.return_loan()
-                \\
-                \\    def _decode_batch(self, loan: Any) -> list[{[cn]s}DataReader.Sample]:
-                \\        if loan is None or loan.count == 0:
-                \\            if loan is not None:
-                \\                loan.return_loan()
-                \\            return []
-                \\        _out: list[{[cn]s}DataReader.Sample] = []
-                \\        _failed: bytearray | None = None
-                \\        _first_err: Exception | None = None
-                \\        try:
-                \\            _n = loan.count
-                \\            for _i in range(_n):
-                \\                try:
-                \\                    _out.append(self._decode_sample(loan.payload(_i), loan.info(_i)))
-                \\                except zidl_cdr.CdrError as _e:
-                \\                    if _failed is None:
-                \\                        _failed = bytearray(_n)
-                \\                    _failed[_i] = 1
-                \\                    if _first_err is None:
-                \\                        _first_err = _e
-                \\        finally:
-                \\            if _failed is not None:
-                \\                loan.return_loan_failed(bytes(_failed))
-                \\            else:
-                \\                loan.return_loan()
-                \\        if not _out and _first_err is not None:
-                \\            raise _first_err
-                \\        return _out
-                \\
-                \\    def take(self, max_sample_size: int = 65536) -> {[cn]s}DataReader.Sample | None:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, None,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, 1, False, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return None
-                \\        return self._decode_one(_loan)
-                \\
-                \\    def read(self, max_sample_size: int = 65536) -> {[cn]s}DataReader.Sample | None:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, None,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, 1, False, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return None
-                \\        return self._decode_one(_loan)
-                \\
-                \\    def take_next_instance(self, prev_handle: int = 0, max_sample_size: int = 65536) -> {[cn]s}DataReader.Sample | None:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, prev_handle, None,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, 1, True, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return None
-                \\        return self._decode_one(_loan)
-                \\
-                \\    def read_next_instance(self, prev_handle: int = 0, max_sample_size: int = 65536) -> {[cn]s}DataReader.Sample | None:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, prev_handle, None,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, 1, True, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return None
-                \\        return self._decode_one(_loan)
-                \\
-                \\    def take_n(
-                \\        self,
-                \\        max_samples: int = 64,
-                \\        sample_states: int = 0xFFFF,
-                \\        view_states: int = 0xFFFF,
-                \\        instance_states: int = 0xFFFF,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, None,
-                \\            sample_states, view_states, instance_states, max_samples, False, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def read_n(
-                \\        self,
-                \\        max_samples: int = 64,
-                \\        sample_states: int = 0xFFFF,
-                \\        view_states: int = 0xFFFF,
-                \\        instance_states: int = 0xFFFF,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, None,
-                \\            sample_states, view_states, instance_states, max_samples, False, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def take_instance(
-                \\        self,
-                \\        instance_handle: int,
-                \\        max_samples: int = 64,
-                \\        sample_states: int = 0xFFFF,
-                \\        view_states: int = 0xFFFF,
-                \\        instance_states: int = 0xFFFF,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, instance_handle, None,
-                \\            sample_states, view_states, instance_states, max_samples, False, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def read_instance(
-                \\        self,
-                \\        instance_handle: int,
-                \\        max_samples: int = 64,
-                \\        sample_states: int = 0xFFFF,
-                \\        view_states: int = 0xFFFF,
-                \\        instance_states: int = 0xFFFF,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, instance_handle, None,
-                \\            sample_states, view_states, instance_states, max_samples, False, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def take_w_condition(self, condition: Any, max_samples: int = 64) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, condition,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, max_samples, False, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def read_w_condition(self, condition: Any, max_samples: int = 64) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, self._HANDLE_NIL, condition,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, max_samples, False, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def take_next_instance_w_condition(
-                \\        self,
-                \\        condition: Any,
-                \\        prev_handle: int = 0,
-                \\        max_samples: int = 64,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, prev_handle, condition,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, max_samples, True, False,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def read_next_instance_w_condition(
-                \\        self,
-                \\        condition: Any,
-                \\        prev_handle: int = 0,
-                \\        max_samples: int = 64,
-                \\    ) -> list[{[cn]s}DataReader.Sample]:
-                \\        _rc, _loan = _zzdds_rt.take_raw_loan(
-                \\            self._reader, prev_handle, condition,
-                \\            self._ANY_STATE, self._ANY_STATE, self._ANY_STATE, max_samples, True, True,
-                \\        )
-                \\        if _rc != 0:
-                \\            return []
-                \\        return self._decode_batch(_loan)
-                \\
-                \\    def get_key_value(self, key_holder: {[pt]s}, handle: int) -> int:
-                \\        if key_holder is None:
-                \\            return 4
-                \\        _rc, _payload, _key_only = _zzdds_rt.get_key_value_reader(self._reader, handle)
-                \\        if _rc != 0:
-                \\            return _rc
-                \\        try:
-                \\            _r = zidl_cdr.CdrReader.from_bytes(_payload)
-                \\            _decoded = {[pt]s}.deserialize_key(_r) if _key_only else {[pt]s}.deserialize(_r)
-                \\            key_holder.copy_key_fields_from(_decoded)
-                \\        except zidl_cdr.CdrError:
-                \\            return 1
-                \\        return 0
-                \\
-                \\    def lookup_instance(self, key: {[pt]s}) -> int:
-                \\        return _zzdds_rt.lookup_instance_reader_raw(self._reader, key.compute_key_hash())
-                \\
-            , .{ .cn = c_name, .qn = s.qualified_name, .pt = py_type });
-
-            // If the struct is inside a module, also bind `<StructName>{TypeSupport,DataWriter,DataReader}`
-            // onto its enclosing module class so both `Mod.FooDataWriter` and `Mod_FooDataWriter` work.
-            if (std.mem.lastIndexOfScalar(u8, py_type, '.')) |dot| {
-                const mod_path = py_type[0..dot];
-                const leaf = py_type[dot + 1 ..];
-                try self.print(
-                    \\{s}.{s}TypeSupport = {s}TypeSupport
-                    \\{s}.{s}DataWriter = {s}DataWriter
-                    \\{s}.{s}DataReader = {s}DataReader
-                    \\
-                , .{ mod_path, leaf, c_name, mod_path, leaf, c_name, mod_path, leaf, c_name });
-            }
-        }
-    }
-
     fn emitRegisterItems(self: *Generator, items: []const ir.ModuleItem) anyerror!void {
         for (items) |item| switch (item) {
             .module => |m| {
@@ -1910,7 +1475,7 @@ const Generator = struct {
         try self.writeI("return cls.deserialize(_r)\n");
         self.depth -= 1;
 
-        // ── Key-holder, wire key-only, hash, projection, checked, CFT ────────
+        // ── Key-holder, wire key-only, hash, projection, checked ────────
         try self.emitStructKeyMethods(s, py_name, all_fields, key_fields_wire, has_key, key_supported);
     }
 
@@ -2197,71 +1762,6 @@ const Generator = struct {
         try self.writeI("_r.check_trailing_padding()\n");
         try self.writeI("return _v.compute_key_hash()\n");
         self.depth -= 1;
-
-        // get_field_from_cdr (top-level scalar/enum/string fields for CFT)
-        try self.write("\n");
-        try self.writeI("@classmethod\n");
-        try self.writeI("def get_field_from_cdr(cls, payload: bytes | bytearray | memoryview, field_name: str) -> int | float | str | zidl_cdr.Float128 | None:\n");
-        self.depth += 1;
-        var has_filterable = false;
-        for (all_fields) |f| {
-            if (isCftFilterable(f.member.*)) {
-                has_filterable = true;
-                break;
-            }
-        }
-        if (!has_filterable) {
-            try self.writeI("return None\n");
-        } else {
-            try self.writeI("_v = cls.from_cdr(payload)\n");
-            try self.writeI("match field_name:\n");
-            self.depth += 1;
-            for (all_fields) |f| {
-                if (!isCftFilterable(f.member.*)) continue;
-                const fname = try escapeIdent(self.alloc, f.member.name);
-                defer self.alloc.free(fname);
-                const resolved = cdr_skip.resolveAlias(f.member.type_ref);
-                try self.printI("case \"{s}\":\n", .{f.member.name});
-                self.depth += 1;
-                if (f.member.annotations.is_optional) {
-                    try self.printI("if _v.{s} is None:\n", .{fname});
-                    self.depth += 1;
-                    try self.writeI("return None\n");
-                    self.depth -= 1;
-                }
-                switch (resolved) {
-                    .base => |b| switch (b) {
-                        .float, .double => try self.printI("return float(_v.{s})\n", .{fname}),
-                        .long_double => try self.printI("return _v.{s}\n", .{fname}),
-                        .char, .wchar => try self.printI("return str(_v.{s})\n", .{fname}),
-                        else => try self.printI("return int(_v.{s})\n", .{fname}),
-                    },
-                    .string, .wstring => try self.printI("return _v.{s}\n", .{fname}),
-                    .named => try self.printI("return int(_v.{s})\n", .{fname}),
-                    else => try self.writeI("return None\n"),
-                }
-                self.depth -= 1;
-            }
-            try self.writeI("case _:\n");
-            self.depth += 1;
-            try self.writeI("return None\n");
-            self.depth -= 1;
-            self.depth -= 1;
-        }
-        self.depth -= 1;
-    }
-
-    fn isCftFilterable(m: ir.StructMember) bool {
-        if (m.dimensions.len > 0) return false;
-        return switch (cdr_skip.resolveAlias(m.type_ref)) {
-            .base => |b| switch (b) {
-                .any, .object, .value_base => false,
-                else => true,
-            },
-            .string, .wstring => true,
-            .named => |td| td == .enum_ or td == .bitmask,
-            else => false,
-        };
     }
 
     fn emitWriteStructField(self: *Generator, m: ir.StructMember, member_id: u32) !void {
@@ -3709,26 +3209,6 @@ fn formatPyWideStringLiteral(alloc: std.mem.Allocator, units: []const u32) ![]u8
     return out.toOwnedSlice(alloc);
 }
 
-fn collectZzddsTopicStructs(
-    alloc: std.mem.Allocator,
-    items: []const ir.ModuleItem,
-    out: *std.ArrayListUnmanaged(*const ir.Struct),
-) anyerror!void {
-    for (items) |item| switch (item) {
-        .module => |m| {
-            if (m.is_imported) continue;
-            try collectZzddsTopicStructs(alloc, m.items, out);
-        },
-        .type_decl => |td| switch (td) {
-            .struct_ => |s| {
-                if (!s.annotations.is_nested) try out.append(alloc, s);
-            },
-            else => {},
-        },
-        .const_ => {},
-    };
-}
-
 // ── Unit tests ────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
@@ -3839,7 +3319,6 @@ test "python: full typesupport emits zidl_cdr API check, codecs, and key hash" {
     try testing.expect(std.mem.indexOf(u8, out, "KEY_HASH_FORCE_MD5: ClassVar[bool] = True") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def compute_key_hash(self) -> bytes:") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def process_sample_from_cdr(") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "def get_field_from_cdr(") != null);
 }
 
 test "python: keyword escaping and dynamic codec rejection" {
@@ -3861,28 +3340,7 @@ test "python: keyword escaping and dynamic codec rejection" {
     try testing.expect(std.mem.indexOf(u8, decl_only, "x: Any = None") != null);
 }
 
-test "python: --generate-zzdds-wrappers emits TypeSupport, DataWriter, DataReader" {
-    const src =
-        \\module Demo {
-        \\    @nested struct Inner { long a; };
-        \\    struct Msg {
-        \\        @key string id;
-        \\        Inner inner;
-        \\    };
-        \\};
-    ;
-    const out = try genPy(testing.allocator, src, .{ .input_stem = "demo", .generate_zzdds_wrappers = true });
-    defer testing.allocator.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "import zzdds.runtime as _zzdds_rt") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "class Demo_MsgTypeSupport:") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "class Demo_MsgDataWriter:") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "class Demo_MsgDataReader:") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "Demo.MsgDataWriter = Demo_MsgDataWriter") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "class Demo_InnerTypeSupport:") == null);
-    try testing.expect(std.mem.indexOf(u8, out, "def copy_key_fields_from(") != null);
-}
-
-test "python: --split-files, --python-package, --type-prefix, and zzdds wrappers" {
+test "python: --split-files, --python-package, --type-prefix, and interfaces" {
     const src =
         \\const long ROOT_K = 1;
         \\struct RootKeyless { long v; };
@@ -3916,12 +3374,11 @@ test "python: --split-files, --python-package, --type-prefix, and zzdds wrappers
     defer iface_be.deinit();
     try testing.expectEqualStrings("python", iface_be.languageId());
 
-    // 1) Split files with zzdds wrappers + type prefix + interfaces
+    // 1) Split files with type prefix + interfaces
     try iface_be.generate(&ir_spec, .{
         .input_stem = "demo",
         .output_dir = out_dir,
         .split_files = true,
-        .generate_zzdds_wrappers = true,
         .generate_interfaces = true,
         .type_prefix = "Px",
     });
@@ -3939,13 +3396,11 @@ test "python: --split-files, --python-package, --type-prefix, and zzdds wrappers
         .input_stem = "demo",
         .output_dir = out_dir2,
         .python_package = "mypkg",
-        .generate_zzdds_wrappers = true,
         .generate_interfaces = true,
     });
     const pkg_init = try tmp2.dir.readFileAlloc(io, "__init__.py", alloc, .unlimited);
     defer alloc.free(pkg_init);
     try testing.expect(std.mem.indexOf(u8, pkg_init, "from .demo import") != null);
-    try testing.expect(std.mem.indexOf(u8, pkg_init, "Demo_KeyedTypeSupport") != null);
 }
 
 test "python: a @mutable key member's EMHEADER carries must-understand, in the sample and the key" {
@@ -4037,7 +3492,7 @@ test "python: comprehensive IDL constructs (mutable, defaults, bitset inheritanc
         \\    };
         \\};
     ;
-    const out = try genPy(testing.allocator, src, .{ .input_stem = "all", .generate_zzdds_wrappers = true });
+    const out = try genPy(testing.allocator, src, .{ .input_stem = "all" });
     defer testing.allocator.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "class Boom(Exception):") != null);
     try testing.expect(std.mem.indexOf(u8, out, "class MutRec:") != null);
@@ -4161,21 +3616,6 @@ test "python: nested @key structs use recursive serialize_key_value / deserializ
     try testing.expect(std.mem.indexOf(u8, out, "def deserialize_key_value(cls, _r: zidl_cdr.CdrReader)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "self.inner.serialize_key_value(_w)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out.inner = NestedKeys.InnerKey.deserialize_key_value(_r)") != null);
-}
-
-test "python: get_field_from_cdr supports long double and wstring" {
-    const idl =
-        \\module FilterPy {
-        \\    struct Sample {
-        \\        long double wide;
-        \\        wstring label;
-        \\    };
-        \\};
-    ;
-    const out = try genPy(testing.allocator, idl, .{ .input_stem = "filter_py" });
-    defer testing.allocator.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"wide\":\n                    return _v.wide") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "case \"label\":\n                    return _v.label") != null);
 }
 
 test {

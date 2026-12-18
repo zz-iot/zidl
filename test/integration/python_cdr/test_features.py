@@ -101,13 +101,6 @@ def main() -> int:
                 except zidl_cdr.CdrInvalidDataError:
                     pass
 
-            # CFT get_field_from_cdr
-            assert PyFeat.Derived.get_field_from_cdr(raw, "tenant_id") == 101
-            assert PyFeat.Derived.get_field_from_cdr(raw, "name") == "alpha"
-            assert PyFeat.Derived.get_field_from_cdr(raw, "count") == 55
-            assert PyFeat.Derived.get_field_from_cdr(raw, "note") is None
-            assert PyFeat.Derived.get_field_from_cdr(raw, "state") == 99
-            assert PyFeat.Derived.get_field_from_cdr(raw, "unknown_field") is None
 
     # Short key (<= 16 bytes max): zero-padded, NOT MD5!
     sk = PyFeat.ShortKey(id=0x12345678, tag="BLUE", payload=999)

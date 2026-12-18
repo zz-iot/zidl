@@ -16,7 +16,7 @@ for all supported targets.
   - C# / .NET — planned
   - Rust — type definitions + serialization + TypeObjects (implemented)
 - Generate DCPS abstract API from IDL for bootstrapping a Zig DDS runtime (`--generate-interfaces`)
-- Generate optional typed zzdds topic wrappers for DDS topic structs (`--generate-zzdds-wrappers`)
+- Extend any backend with [subprocess plugins](docs/plugins.md), including the zzdds topic generator
 - Extensible backend interface so new mappings can be added cleanly
 - Hand-written recursive descent parser (no parser generator, no combinator library)
 - Ship companion runtime packages (`zidl-cdr`, `zidl-bindings`, `zidl-xtypes`)
@@ -45,7 +45,7 @@ zig build -Doptimize=ReleaseFast  # optimised release build
 | `--experimental-typesupport-library` | Emit experimental Zig wire-library descriptors ([contract and build recipe](packages/zidl-typesupport/README.md)) |
 | `--no-typeobject-support` | Suppress TypeObject/TypeIdentifier output (all backends) |
 | `--generate-interfaces` | Emit binding layer for IDL `interface` declarations |
-| `--generate-zzdds-wrappers` | Emit typed zzdds topic wrappers for keyed, non-mutable topic structs (Zig, C, C++) |
+| `--plugin <name>` | Run `zidl-gen-<name>` to generate companion files ([plugin options](docs/plugins.md)) |
 | `--split-files` | One file per type instead of single output file |
 | `--single-file` | Single monolithic output file (default) |
 | `--type-prefix <pfx>` | Prefix prepended to all generated type names (all backends) |

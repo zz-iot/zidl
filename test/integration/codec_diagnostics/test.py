@@ -5,12 +5,12 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
  root=Path(root);source=root/'shapes.idl';source.write_text('module M { struct S { long double value; }; };\n')
  for lang in ['java']:
   for split in [False,True]:
-   out=root/(lang+str(split));out.mkdir();args=[str(exe),'--generate-zzdds-wrappers','-b',lang,'-o',str(out),str(source)]
+   out=root/(lang+str(split));out.mkdir();args=[str(exe),'-b',lang,'-o',str(out),str(source)]
    if split:args.insert(1,'--split-files')
    result=subprocess.run(args,capture_output=True,text=True)
    assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
    out_decl=Path(tempfile.mkdtemp(dir=root))
-   result=subprocess.run([str(exe),'--generate-zzdds-wrappers','--no-typesupport','-b',lang,'-o',str(out_decl),str(source)]+(['--split-files'] if split else []),capture_output=True,text=True)
+   result=subprocess.run([str(exe),'--no-typesupport','-b',lang,'-o',str(out_decl),str(source)]+(['--split-files'] if split else []),capture_output=True,text=True)
    assert result.returncode==0 and list(out_decl.iterdir()),(args,result.stderr)
   for split in [False,True]:
    for decl in [False,True]:

@@ -275,6 +275,10 @@ int Point_deserialize(ZidlCdrReader *_r, ::Point *_v);
 int Point_skip(ZidlCdrReader *_r);
 /* Checked ordinary decode and hash; output is untouched on failure. */
 int Point_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);
+#define Point_KEY_FIELD_MASK ((uint64_t)(0))
+bool Point_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Point_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Point *_v);
 
 #define Sample_has_key 1
 #define Sample_KEY_HASH_FORCE_MD5 0
@@ -293,6 +297,10 @@ int Sample_deserialize_key(ZidlCdrReader *_r, ::Sample *_v);
 int Sample_compute_key_hash(const ::Sample *_v, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr_key_only(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
 int Sample_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
+#define Sample_KEY_FIELD_MASK ((uint64_t)((1ull << 0)))
+bool Sample_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Sample_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Sample *_v);
 
 #define Frame_has_key 0
 int Frame_serialize(ZidlCdrWriter *_w, const ::Frame *_v);
@@ -305,6 +313,10 @@ int Frame_deserialize(ZidlCdrReader *_r, ::Frame *_v);
 int Frame_skip(ZidlCdrReader *_r);
 /* Checked ordinary decode and hash; output is untouched on failure. */
 int Frame_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);
+#define Frame_KEY_FIELD_MASK ((uint64_t)(0))
+bool Frame_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Frame_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Frame *_v);
 
 #define Beacon_has_key 1
 #define Beacon_KEY_HASH_FORCE_MD5 0
@@ -323,6 +335,10 @@ int Beacon_deserialize_key(ZidlCdrReader *_r, ::Beacon *_v);
 int Beacon_compute_key_hash(const ::Beacon *_v, uint8_t _hash[16]);
 int Beacon_compute_key_hash_from_cdr_key_only(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
 int Beacon_compute_key_hash_from_cdr(const uint8_t *_payload, size_t _len, uint8_t _hash[16]);
+#define Beacon_KEY_FIELD_MASK ((uint64_t)((1ull << 0)))
+bool Beacon_field_index(const char *_name, size_t _name_len, uint32_t *_out_idx);
+/* Field projection only; skipped content is not validated. */
+int Beacon_deserialize_selected(ZidlCdrReader *_r, uint64_t _want, ::Beacon *_v);
 
 
 #ifdef __cplusplus
