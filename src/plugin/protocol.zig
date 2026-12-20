@@ -1049,6 +1049,7 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     const parser_mod = @import("../parser.zig");
     const semantic_mod = @import("../semantic/root.zig");
     const src =
+        \\@appendable struct GlobalSample { long id; };
         \\module Demo {
         \\  typedef unsigned long long U64;
         \\  typedef long Matrix[2][3];
@@ -1156,6 +1157,10 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     try std.testing.expectEqualStrings("cpp", root.get("language").?.string);
     try std.testing.expectEqualStrings("true", root.get("plugin_options").?.object.get("views").?.string);
     const type_table = root.get("spec").?.object.get("type_table").?.object;
+    const first = root.get("spec").?.object.get("items").?.array.items[0].object;
+    try std.testing.expectEqualStrings("GlobalSample", first.get("name").?.string);
+    try std.testing.expect(first.get("has_field_mask").?.bool);
+    try std.testing.expect(type_table.get("GlobalSample").?.object.get("has_field_mask").?.bool);
     try std.testing.expect(type_table.get("Demo::Reading") != null);
     try std.testing.expect(type_table.get("Demo::U64") != null);
     try std.testing.expect(type_table.get("Demo::Choice") != null);
