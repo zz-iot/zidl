@@ -51,8 +51,10 @@ def test_selection(types, cdr):
             assert frame.process_sample_from_cdr(writer.to_bytes(), True) == frame.compute_key_hash()
 
             # Structural skips can ignore an invalid boolean, checked admission cannot.
-            bad = raw[:-1] + b"\\x02"
+            bad = raw[:-1] + b"\x02"
             assert frame.deserialize_selected(cdr.CdrReader.from_bytes(bad), 1).camera_id == 123
+            with raises(cdr.CdrInvalidDataError):
+                frame.deserialize_selected(cdr.CdrReader.from_bytes(bad), 1 << frame.field_index("flag"))
             with raises(cdr.CdrInvalidDataError):
                 frame.process_sample_from_cdr(bad)
             with raises(cdr.CdrTruncatedError):
