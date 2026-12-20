@@ -42,6 +42,22 @@ forwarded to `zidl`'s stderr.
   - `items`: top-level modules, declarations, and constants in source order
   - `type_table`: flat `qualified_name -> TypeDecl` lookup map (including imported types)
 
+Every struct carries `has_key` and `has_type_metadata`. `has_type_metadata`
+says whether the core backend emits the struct's XTypes TypeInformation and
+TypeObjects constants, which a wrapper registers with the type's support. It
+is false:
+- with `--no-typeobject-support` or `--profile xrce`
+- outside Zig, with `--no-typesupport`
+- for a struct declared inside an interface
+- for a type XTypes 1.3 cannot describe
+
+A derived struct can be false while its base is true. Some backends then hide
+the inherited constants, so check the field instead of looking the constants
+up by name. For an imported type, the field describes the imported file's
+output with the same options. With `--plugin-only` it still describes a core
+backend run with the same options. Older zidl releases leave the field out;
+treat a missing field as false.
+
 Every struct member, union case, and typedef carries both `type` (as written)
 and `resolved_type` (with dimensionless typedef chains expanded). Integer
 constants/labels use decimal strings so 64-bit and 128-bit values never lose

@@ -156,6 +156,20 @@ pub fn main(init: std.process.Init) !void {
         try check(std.meta.eql(res2.term, .{ .exited = 0 }), "--dump-plugin-request multi-input exits 0");
         const parsed2 = try std.json.parseFromSlice(std.json.Value, alloc, res2.stdout, .{});
         try check(parsed2.value.object.get("plugin_options").?.object.count() == 0, "empty plugin_options without --plugin");
+
+        // has_type_metadata: false for a struct nested in an imported interface,
+        // which the imported IR keeps only by name.
+        const iface_idl = try std.fs.path.join(alloc, &.{ tmp_root, "iface.idl" });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = iface_idl, .data = "module B { interface I { struct S { long x; }; void op(in S a); }; struct P { long y; }; };\n" });
+        const user_idl = try std.fs.path.join(alloc, &.{ tmp_root, "user.idl" });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = user_idl, .data = "import \"iface.idl\";\nmodule A { struct T { B::I::S s; B::P p; }; };\n" });
+        const res3 = try runZidl(alloc, io, zidl_exe, &.{ "-b", "c", "--dump-plugin-request", user_idl });
+        try check(std.meta.eql(res3.term, .{ .exited = 0 }), "--dump-plugin-request with an import exits 0");
+        const parsed3 = try std.json.parseFromSlice(std.json.Value, alloc, res3.stdout, .{});
+        const tt3 = parsed3.value.object.get("spec").?.object.get("type_table").?.object;
+        try check(tt3.get("A::T").?.object.get("has_type_metadata").?.bool, "A::T has_type_metadata");
+        try check(tt3.get("B::P").?.object.get("has_type_metadata").?.bool, "imported B::P has_type_metadata");
+        try check(!tt3.get("B::I::S").?.object.get("has_type_metadata").?.bool, "imported B::I::S has no type metadata");
     }
 
     // 4. Error paths: plugin error, path traversal, core-file collision, bad protocol version.

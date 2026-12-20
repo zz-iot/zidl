@@ -21,6 +21,7 @@ const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const backend = @import("../backend/interface.zig");
 const scope_types = @import("../semantic/scope.zig");
+const xtypes = @import("../xtypes/root.zig");
 
 pub const protocol_version: u32 = 1;
 
@@ -112,7 +113,21 @@ pub fn serializeRequest(alloc: std.mem.Allocator, ctx: RequestContext) ![]u8 {
     try jw.endArray();
 
     try jw.objectField("spec");
-    try writeSpec(alloc, &jw, ctx.spec);
+    var metadata_cache: std.AutoHashMapUnmanaged(*const ir.Struct, bool) = .empty;
+    defer metadata_cache.deinit(alloc);
+    var registry = xtypes.Registry.init(alloc);
+    defer registry.deinit();
+    var interfaces: std.StringHashMapUnmanaged(void) = .empty;
+    defer interfaces.deinit(alloc);
+    try writeSpec(.{
+        .alloc = alloc,
+        // Outside Zig the constants come with the type support.
+        .no_typeobject_support = ctx.options.no_typeobject_support or
+            (ctx.options.no_typesupport and !std.mem.eql(u8, ctx.language, "zig")),
+        .metadata_cache = &metadata_cache,
+        .registry = &registry,
+        .interfaces = &interfaces,
+    }, &jw, ctx.spec);
 
     try jw.endObject();
     try aw.writer.writeByte('\n');
@@ -148,10 +163,45 @@ fn writeOptions(jw: *std.json.Stringify, opts: backend.Options) !void {
     try jw.endObject();
 }
 
-fn writeSpec(alloc: std.mem.Allocator, jw: *std.json.Stringify, spec: *const ir.Spec) !void {
+/// What writing a type declaration needs beyond the declaration.
+const DeclContext = struct {
+    alloc: std.mem.Allocator,
+    /// Whether the core backend leaves out TypeObject constants.
+    no_typeobject_support: bool,
+    /// `has_type_metadata` of each struct written: a struct is written in
+    /// `items` and again in `type_table`, and building its metadata to learn
+    /// it is not cheap.
+    metadata_cache: *std.AutoHashMapUnmanaged(*const ir.Struct, bool),
+    /// Shared, so each type is described once, not once per struct using it.
+    registry: *xtypes.Registry,
+    /// Qualified names of the interfaces in the type table or imported,
+    /// filled by `writeSpec` before any struct is written.
+    interfaces: *std.StringHashMapUnmanaged(void),
+
+    fn hasTypeMetadata(dc: DeclContext, s: *const ir.Struct) !bool {
+        if (dc.no_typeobject_support) return false;
+        // Backends disagree on whether a struct declared inside an interface
+        // gets constants, and some don't generate it at all. No module shares
+        // an interface's qualified name (the analyzer rejects it), so a prefix
+        // match means the struct is nested in that interface.
+        if (std.mem.lastIndexOf(u8, s.qualified_name, "::")) |i| {
+            if (dc.interfaces.contains(s.qualified_name[0..i])) return false;
+        }
+        if (dc.metadata_cache.get(s)) |known| return known;
+        const has = try dc.registry.describes(s);
+        try dc.metadata_cache.put(dc.alloc, s, has);
+        return has;
+    }
+};
+
+fn writeSpec(dc: DeclContext, jw: *std.json.Stringify, spec: *const ir.Spec) !void {
+    const alloc = dc.alloc;
     var table: std.StringArrayHashMapUnmanaged(ir.TypeDecl) = .empty;
     defer table.deinit(alloc);
     try collectTypeTableFromItems(alloc, &table, spec.items);
+    for (table.values()) |td| if (td == .interface) try dc.interfaces.put(alloc, td.interface.qualified_name, {});
+    // Their nested types aren't kept, but a member can still name one.
+    for (spec.imported_interfaces) |iface| try dc.interfaces.put(alloc, iface.qualified_name, {});
 
     try jw.beginObject();
     try jw.objectField("imports");
@@ -162,13 +212,13 @@ fn writeSpec(alloc: std.mem.Allocator, jw: *std.json.Stringify, spec: *const ir.
     try writeStrSlice(jw, spec.import_stems);
 
     try jw.objectField("items");
-    try writeModuleItems(jw, spec.items);
+    try writeModuleItems(dc, jw, spec.items);
 
     try jw.objectField("type_table");
     try jw.beginObject();
     for (table.keys(), table.values()) |qname, td| {
         try jw.objectField(qname);
-        try writeTypeDecl(jw, td);
+        try writeTypeDecl(dc, jw, td);
     }
     try jw.endObject();
 
@@ -257,7 +307,7 @@ fn collectTypeTableFromTypeRef(
     }
 }
 
-fn writeModuleItems(jw: *std.json.Stringify, items: []const ir.ModuleItem) anyerror!void {
+fn writeModuleItems(dc: DeclContext, jw: *std.json.Stringify, items: []const ir.ModuleItem) anyerror!void {
     try jw.beginArray();
     for (items) |item| {
         switch (item) {
@@ -272,17 +322,17 @@ fn writeModuleItems(jw: *std.json.Stringify, items: []const ir.ModuleItem) anyer
                 try jw.objectField("raw_annotations");
                 try writeRawAnnotations(jw, m.raw);
                 try jw.objectField("items");
-                try writeModuleItems(jw, m.items);
+                try writeModuleItems(dc, jw, m.items);
                 try jw.endObject();
             },
-            .type_decl => |td| try writeTypeDecl(jw, td),
+            .type_decl => |td| try writeTypeDecl(dc, jw, td),
             .const_ => |c| try writeConst(jw, c),
         }
     }
     try jw.endArray();
 }
 
-fn writeTypeDecl(jw: *std.json.Stringify, td: ir.TypeDecl) anyerror!void {
+fn writeTypeDecl(dc: DeclContext, jw: *std.json.Stringify, td: ir.TypeDecl) anyerror!void {
     try jw.beginObject();
     switch (td) {
         .struct_ => |s| {
@@ -292,6 +342,9 @@ fn writeTypeDecl(jw: *std.json.Stringify, td: ir.TypeDecl) anyerror!void {
             try jw.objectField("base");
             if (s.base) |b| try jw.write(ir.typeDeclQualifiedName(b)) else try jw.write(null);
             try fieldBool(jw, "has_key", structHasKey(s));
+            // Whether the core backend emits the struct's TypeInformation and
+            // TypeObjects, for a wrapper to register with its type support.
+            try fieldBool(jw, "has_type_metadata", try dc.hasTypeMetadata(s));
             try jw.objectField("annotations");
             try writeTypeAnnotations(jw, s.annotations);
             try jw.objectField("members");
@@ -1050,6 +1103,8 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
         \\    long ping();
         \\    oneway void notify(in string msg);
         \\    long compute(in long a, inout long b, out long c) raises (Boom);
+        \\    struct Arg { long x; };
+        \\    long take(in Arg a);
         \\  };
         \\};
     ;
@@ -1086,6 +1141,42 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     try std.testing.expect(type_table.get("Demo::Boom") != null);
     try std.testing.expect(type_table.get("Demo::Handle") != null);
     try std.testing.expect(type_table.get("Demo::Bits") != null);
+    // A struct says whether the core backend emits its TypeObject constants.
+    try std.testing.expect(type_table.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
+    // XTypes 1.3 has no fixed-point type.
+    try std.testing.expect(!type_table.get("Demo::Reading").?.object.get("has_type_metadata").?.bool);
+    // Not every backend generates a struct declared inside an interface.
+    try std.testing.expect(!type_table.get("Demo::Service::Arg").?.object.get("has_type_metadata").?.bool);
+    const no_to_bytes = try serializeRequest(alloc, .{
+        .zidl_version = "0.5.5",
+        .language = "cpp",
+        .input_stem = "reading",
+        .input_path = "idl/reading.idl",
+        .options = .{ .input_stem = "reading", .no_typesupport = true },
+        .spec = &ir_spec,
+    });
+    defer alloc.free(no_to_bytes);
+    var no_to = try std.json.parseFromSlice(std.json.Value, alloc, no_to_bytes, .{});
+    defer no_to.deinit();
+    const no_to_table = no_to.value.object.get("spec").?.object.get("type_table").?.object;
+    // Outside Zig, without the type support there are no constants either.
+    try std.testing.expect(!no_to_table.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
+    // Zig emits them without it; nobody does with --no-typeobject-support.
+    inline for (.{ .{ "zig", false, true }, .{ "zig", true, false }, .{ "c", true, false } }) |case| {
+        const bytes = try serializeRequest(alloc, .{
+            .zidl_version = "0.5.5",
+            .language = case[0],
+            .input_stem = "reading",
+            .input_path = "idl/reading.idl",
+            .options = .{ .input_stem = "reading", .no_typesupport = !case[1], .no_typeobject_support = case[1] },
+            .spec = &ir_spec,
+        });
+        defer alloc.free(bytes);
+        var req = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
+        defer req.deinit();
+        const tt = req.value.object.get("spec").?.object.get("type_table").?.object;
+        try std.testing.expectEqual(case[2], tt.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
+    }
 
     // inferCoreFiles coverage across all backends + flags
     const c_full = try inferCoreFiles(aa, "c", "foo", .{ .input_stem = "foo" });
