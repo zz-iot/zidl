@@ -3168,6 +3168,15 @@ fn parseAndGenerateRust(
     source: []const u8,
     opts: interface.Options,
 ) ![]u8 {
+    return parseAndGenerateRustWithImports(alloc, source, opts, &.{});
+}
+
+fn parseAndGenerateRustWithImports(
+    alloc: std.mem.Allocator,
+    source: []const u8,
+    opts: interface.Options,
+    imports: []const []const u8,
+) ![]u8 {
     const parser_mod = @import("../parser.zig");
     const semantic_mod = @import("../semantic/root.zig");
     var ast_arena = std.heap.ArenaAllocator.init(alloc);
@@ -3177,7 +3186,7 @@ fn parseAndGenerateRust(
     var analyzer = try semantic_mod.Analyzer.init(alloc);
     defer analyzer.deinit();
     try analyzer.analyze(&ast_spec);
-    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, imports);
     defer ir_spec.deinit();
     if (!opts.no_typesupport) {
         try codec_validation.validateWithOptions(alloc, &ir_spec, .{ .reject_long_double = false });
@@ -3239,6 +3248,20 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Point") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub const HAS_KEY: bool = true;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn compute_key_hash") != null);
+}
+
+test "rust backend: skipped imports can use older generated codecs" {
+    const testing = std.testing;
+    const src =
+        \\module Shared { @final struct Header { long id; }; };
+        \\@final struct Local { long value; };
+        \\@final struct Packet { Shared::Header hdr; Local body; };
+    ;
+    const out = try parseAndGenerateRustWithImports(testing.allocator, src, .{ .input_stem = "packet" }, &.{"Shared"});
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "Header::deserialize(_r)?;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Header::__skip_cdr(") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "Local::__skip_cdr(_r)?;") != null);
 }
 
 test "rust backend: selective decoding supports bit 63 and falls back for wider topics" {
