@@ -480,10 +480,6 @@ const Generator = struct {
             try self.write("/* Checked ordinary decode and hash; output is untouched on failure. */\n");
             try self.print("{s}{s}int {s}_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);\n", .{ em, sp, c_name });
         }
-        // Keyless structs still get these prototypes when wrappers were
-        // requested -- see the matching `else if` in the CDR generator's
-        // struct-fns emission, which emits trivial (constant-zero-hash)
-        // bodies for them.
         if (has_key) {
             try self.print("{s}{s}int {s}_serialize_key(ZidlCdrWriter *_w, const {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
             try self.print("{s}{s}int {s}_deserialize_key(ZidlCdrReader *_r, {s} *_v);\n", .{ em, sp, c_name, cpp_qname });

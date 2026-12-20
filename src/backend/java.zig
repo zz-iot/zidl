@@ -138,6 +138,32 @@ pub const JavaBackend = struct {
 fn validateJavaMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
     if (opts.generate_interfaces) {
         try validateJavaJniLongDouble(alloc, spec);
+        try validateJavaJniStructMembers(alloc, spec);
+    }
+}
+
+/// Reject module-level struct member shapes that `StructMarshalGenerator`
+/// cannot marshal across JNI (maps, unions/bitsets/exceptions/natives,
+/// multi-dimensional or non-scalar arrays, non-plain-struct sequences, and
+/// `any`/`Object`/`ValueBase`) with a clean error instead of panicking.
+fn validateJavaJniStructMembers(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
+    var structs = std.ArrayListUnmanaged(*const ir.Struct).empty;
+    defer structs.deinit(alloc);
+    try collectStructs(alloc, spec.items, &structs);
+    for (structs.items) |s| {
+        for (s.members) |m| {
+            if (m.dimensions.len > 0) {
+                if (m.dimensions.len != 1 or resolveMemberShape(m.type_ref) != .scalar) {
+                    return error.UnsupportedJavaInterfaceType;
+                }
+                continue;
+            }
+            switch (resolveMemberShape(m.type_ref)) {
+                .scalar, .string_, .enum_, .nested_struct, .seq_scalar, .seq_string => {},
+                .seq_struct => if (seqStructElemKind(m.type_ref) != .plain_struct) return error.UnsupportedJavaInterfaceType,
+                .unsupported => return error.UnsupportedJavaInterfaceType,
+            }
+        }
     }
 }
 
@@ -2246,23 +2272,21 @@ const Generator = struct {
             try self.write("}\n");
 
             self.wire_key = previous_wire_key;
-            try self.emitSelectiveFnsJava(s, appendable);
+            if (interface.supportsSelection(s)) {
+                try self.emitKeyFieldMaskJava(s);
+            }
+            try self.emitKeySupportJava(s);
+            if (interface.supportsSelection(s)) {
+                try self.emitSelectiveFnsJava(s, appendable);
+            }
         } else if (interface.supportsSelection(s)) {
+            try self.emitKeyFieldMaskJava(s);
             try self.emitSelectiveFnsJava(s, appendable);
         }
     }
 
-    /// Like Zig and C, decode only selected fields. Java needs no
-    /// `deinitSelected` (GC). `deserializeSelected` decodes the members whose
-    /// bit is set in `_want` and *skips* the rest. Fallback to
-    /// `deserializeFrom` for a struct with a base type or > 64 members
-    /// (`@mutable` never reaches here).
-    fn emitSelectiveFnsJava(self: *Generator, s: *const ir.Struct, appendable: bool) !void {
-        const jn = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, s.name });
-        defer self.alloc.free(jn);
+    fn emitKeyFieldMaskJava(self: *Generator, s: *const ir.Struct) !void {
         const fallback = !interface.usesFieldMask(s);
-
-        // KEY_FIELD_MASK
         try self.write("\n");
         try self.ind();
         try self.write("public static final long KEY_FIELD_MASK = ");
@@ -2279,68 +2303,86 @@ const Generator = struct {
             if (first) try self.write("0L");
         }
         try self.write(";\n");
+    }
 
-        if (structHasKeyJava(s)) {
-            try self.write("\n");
-            try self.ind();
-            try self.print("public void copyKeyFieldsFrom({s} _src) {{\n", .{jn});
-            try self.emitCopyKeyFields(s);
-            try self.ind();
-            try self.write("}\n");
+    fn emitKeySupportJava(self: *Generator, s: *const ir.Struct) !void {
+        const jn = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, s.name });
+        defer self.alloc.free(jn);
 
-            const x2: []const u8 = switch (s.annotations.extensibility) {
-                .final => "0x07",
-                .appendable => "0x09",
-                .mutable => "0x0b",
-            };
-            try self.write("\n");
-            try self.ind();
-            try self.write("public static byte[] projectKeyFromCdr(byte[] _sample) {\n");
-            try self.ind();
-            try self.write("    try {\n");
-            try self.ind();
-            try self.write("        io.zidl.cdr.Cdr.requireApi(2);\n");
-            try self.ind();
-            try self.write("        int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);\n");
-            try self.ind();
-            try self.write("        java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
-            try self.ind();
-            try self.write("        _in.position(4);\n");
-            try self.ind();
+        try self.write("\n");
+        try self.ind();
+        try self.print("public void copyKeyFieldsFrom({s} _src) {{\n", .{jn});
+        try self.emitCopyKeyFields(s);
+        try self.ind();
+        try self.write("}\n");
+
+        const x2: []const u8 = switch (s.annotations.extensibility) {
+            .final => "0x07",
+            .appendable => "0x09",
+            .mutable => "0x0b",
+        };
+        try self.write("\n");
+        try self.ind();
+        try self.write("public static byte[] projectKeyFromCdr(byte[] _sample) {\n");
+        try self.ind();
+        try self.write("    try {\n");
+        try self.ind();
+        try self.write("        io.zidl.cdr.Cdr.requireApi(2);\n");
+        try self.ind();
+        try self.write("        int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);\n");
+        try self.ind();
+        try self.write("        java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
+        try self.ind();
+        try self.write("        _in.position(4);\n");
+        try self.ind();
+        if (interface.supportsSelection(s)) {
             try self.print("        {s} _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);\n", .{jn});
-            try self.ind();
-            try self.write("        for (int _cap = 64; ; _cap *= 2) {\n");
-            try self.ind();
-            try self.write("            java.nio.ByteBuffer _out = java.nio.ByteBuffer.allocate(_cap).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
-            try self.ind();
-            try self.write("            try {\n");
-            try self.ind();
-            try self.print("                _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : {s})); _out.put((byte)0x00); _out.put((byte)0x00);\n", .{x2});
-            try self.ind();
-            try self.write("                _key.serializeKey(_out, 4, _xcdrVersion);\n");
-            try self.ind();
-            try self.write("                byte[] _bytes = new byte[_out.position()];\n");
-            try self.ind();
-            try self.write("                _out.rewind(); _out.get(_bytes);\n");
-            try self.ind();
-            try self.write("                return _bytes;\n");
-            try self.ind();
-            try self.write("            } catch (java.nio.BufferOverflowException _e) {\n");
-            try self.ind();
-            try self.write("                // Larger: try again.\n");
-            try self.ind();
-            try self.write("            }\n");
-            try self.ind();
-            try self.write("        }\n");
-            try self.ind();
-            try self.write("    } catch (RuntimeException _e) {\n");
-            try self.ind();
-            try self.write("        return null;\n");
-            try self.ind();
-            try self.write("    }\n");
-            try self.ind();
-            try self.write("}\n");
+        } else {
+            try self.print("        {s} _key = deserializeFrom(_in, 4, _xcdrVersion);\n", .{jn});
         }
+        try self.ind();
+        try self.write("        for (int _cap = 64; ; _cap *= 2) {\n");
+        try self.ind();
+        try self.write("            java.nio.ByteBuffer _out = java.nio.ByteBuffer.allocate(_cap).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
+        try self.ind();
+        try self.write("            try {\n");
+        try self.ind();
+        try self.print("                _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : {s})); _out.put((byte)0x00); _out.put((byte)0x00);\n", .{x2});
+        try self.ind();
+        try self.write("                _key.serializeKey(_out, 4, _xcdrVersion);\n");
+        try self.ind();
+        try self.write("                byte[] _bytes = new byte[_out.position()];\n");
+        try self.ind();
+        try self.write("                _out.rewind(); _out.get(_bytes);\n");
+        try self.ind();
+        try self.write("                return _bytes;\n");
+        try self.ind();
+        try self.write("            } catch (java.nio.BufferOverflowException _e) {\n");
+        try self.ind();
+        try self.write("                // Larger: try again.\n");
+        try self.ind();
+        try self.write("            }\n");
+        try self.ind();
+        try self.write("        }\n");
+        try self.ind();
+        try self.write("    } catch (RuntimeException _e) {\n");
+        try self.ind();
+        try self.write("        return null;\n");
+        try self.ind();
+        try self.write("    }\n");
+        try self.ind();
+        try self.write("}\n");
+    }
+
+    /// Like Zig and C, decode only selected fields. Java needs no
+    /// `deinitSelected` (GC). `deserializeSelected` decodes the members whose
+    /// bit is set in `_want` and *skips* the rest. Fallback to
+    /// `deserializeFrom` for a struct with a base type or > 64 members
+    /// (`@mutable` and `@nested` never reach here).
+    fn emitSelectiveFnsJava(self: *Generator, s: *const ir.Struct, appendable: bool) !void {
+        const jn = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, s.name });
+        defer self.alloc.free(jn);
+        const fallback = !interface.usesFieldMask(s);
 
         // fieldIndex
         try self.ind();
@@ -4765,6 +4807,9 @@ const ImplFileGenerator = struct {
             }
             return std.fmt.allocPrint(self.alloc, "{s}.{s}.{s}", .{ entry.package, entry.stem_class, prefixed });
         }
+        if (self.opts.split_files) {
+            return splitFileJavaClassName(self.alloc, qualified_name, self.opts.type_prefix);
+        }
         return std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ self.stem_class, prefixed });
     }
 
@@ -4860,10 +4905,10 @@ fn classifyTypeDecl(td: ir.TypeDecl) JniCategory {
 
 fn classifyTypeRef(tr: ir.TypeRef) JniCategory {
     return switch (tr) {
-        .base => .scalar,
+        .base, .fixed_pt => .scalar,
         .string, .wstring => .string,
         .named => |td| classifyTypeDecl(td),
-        .sequence, .fixed_pt, .map => .value_struct,
+        .sequence, .map => .value_struct,
     };
 }
 
@@ -7480,31 +7525,35 @@ const MemberShape = enum {
     /// `sequence<T>` of a named (`struct`/`enum`) `T` — same C shape,
     /// recursing per-element through `T`'s own marshaling.
     seq_struct,
+    /// A type `StructMarshalGenerator` cannot marshal across JNI (e.g. `map`,
+    /// `union`, `bitset`, `any`, array typedefs).
+    unsupported,
 };
 
 fn resolveMemberShape(tr: ir.TypeRef) MemberShape {
     return switch (tr) {
-        .base => .scalar,
+        .base => |b| switch (b) {
+            .any, .object, .value_base => .unsupported,
+            else => .scalar,
+        },
+        .fixed_pt => .scalar,
         .string, .wstring => .string_,
         .named => |td| switch (td) {
-            .typedef => |t| resolveMemberShape(t.type_ref),
+            .typedef => |t| if (t.dimensions.len > 0) .unsupported else resolveMemberShape(t.type_ref),
             .enum_, .bitmask => .enum_,
-            else => .nested_struct,
+            .struct_ => .nested_struct,
+            else => .unsupported,
         },
-        .sequence => |seq| switch (seq.element.*) {
-            .base => .seq_scalar,
-            .string, .wstring => .seq_string,
-            .named => |etd| switch (etd) {
-                .typedef => |t| switch (resolveMemberShape(t.type_ref)) {
-                    .scalar => .seq_scalar,
-                    .string_ => .seq_string,
-                    else => .seq_struct,
-                },
-                else => .seq_struct,
-            },
-            else => .seq_struct,
+        .sequence => |seq| blk: {
+            if (classifyTypeRef(seq.element.*) == .entity) break :blk .seq_struct;
+            break :blk switch (resolveMemberShape(seq.element.*)) {
+                .scalar => .seq_scalar,
+                .string_ => .seq_string,
+                .nested_struct, .seq_scalar, .seq_string, .seq_struct => .seq_struct,
+                .enum_, .unsupported => .unsupported,
+            };
         },
-        else => .nested_struct,
+        .map => .unsupported,
     };
 }
 
@@ -7524,7 +7573,7 @@ fn structOwnsHeapMemory(s: *const ir.Struct) bool {
                 const td = resolveToNamedDecl(m.type_ref);
                 if (td == .struct_ and structOwnsHeapMemory(td.struct_)) return true;
             },
-            .scalar, .enum_ => {},
+            .scalar, .enum_, .unsupported => {},
         }
     }
     return false;
@@ -7549,6 +7598,7 @@ fn valueParamOwnsHeapMemory(tr: ir.TypeRef) bool {
 fn resolveScalarBase(tr: ir.TypeRef) ast.BaseTypeSpec {
     return switch (tr) {
         .base => |b| b,
+        .fixed_pt => .double,
         .named => |td| switch (td) {
             .typedef => |t| resolveScalarBase(t.type_ref),
             else => unreachable,
@@ -7600,7 +7650,7 @@ fn seqStructElemKind(tr: ir.TypeRef) SeqStructElemKind {
     return switch (resolveMemberShape(elem)) {
         .nested_struct => .plain_struct,
         .seq_scalar, .seq_string, .seq_struct => .nested_seq,
-        .scalar, .string_, .enum_ => .unsupported, // e.g. sequence<SomeEnum> -- not needed today
+        .scalar, .string_, .enum_, .unsupported => .unsupported,
     };
 }
 
@@ -7643,6 +7693,7 @@ fn jniAccessorName(b: ast.BaseTypeSpec) []const u8 {
 fn javaFieldDescriptor(alloc: std.mem.Allocator, opts: interface.Options, stem_class: []const u8, cross_file: CrossFileResolver, tr: ir.TypeRef) ![]u8 {
     return switch (tr) {
         .base => |b| alloc.dupe(u8, &[_]u8{jniTypeDescriptorChar(b)}),
+        .fixed_pt => alloc.dupe(u8, "D"),
         .string, .wstring => alloc.dupe(u8, "Ljava/lang/String;"),
         .sequence => alloc.dupe(u8, "Ljava/util/List;"),
         .named => |td| switch (td) {
@@ -7695,6 +7746,15 @@ fn dataTypeBinaryClassName(alloc: std.mem.Allocator, opts: interface.Options, st
     if (eff_package.len > 0) {
         for (eff_package) |ch| try buf.append(alloc, if (ch == '.') '/' else ch);
         try buf.append(alloc, '/');
+    }
+    if (entry == null and opts.split_files) {
+        const simple = if (std.mem.lastIndexOf(u8, qualified_name, "::")) |sep|
+            qualified_name[sep + 2 ..]
+        else
+            qualified_name;
+        try buf.appendSlice(alloc, opts.type_prefix);
+        try buf.appendSlice(alloc, simple);
+        return buf.toOwnedSlice(alloc);
     }
     try buf.appendSlice(alloc, eff_stem_class);
     try buf.append(alloc, '$');
@@ -7892,6 +7952,7 @@ const StructMarshalGenerator = struct {
             .seq_scalar => try self.emitSeqScalarFromJava(m),
             .seq_string => try self.emitSeqStringFromJava(m),
             .seq_struct => try self.emitSeqStructFromJava(m),
+            .unsupported => unreachable, // rejected by validateJavaJniStructMembers
         }
     }
 
@@ -8054,6 +8115,7 @@ const StructMarshalGenerator = struct {
             .seq_scalar => try self.emitSeqScalarFillJava(m),
             .seq_string => try self.emitSeqStringFillJava(m),
             .seq_struct => try self.emitSeqStructFillJava(m),
+            .unsupported => unreachable, // rejected by validateJavaJniStructMembers
         }
     }
 
@@ -8812,7 +8874,7 @@ pub fn generateSplitFiles(
             var impl_buf = std.ArrayList(u8).empty;
             defer impl_buf.deinit(alloc);
             try generateImplFile(alloc, spec, iface, class_name, opts, &impl_buf);
-            const impl_filename = try std.fmt.allocPrint(alloc, "{s}Impl.java", .{iface.name});
+            const impl_filename = try std.fmt.allocPrint(alloc, "{s}{s}Impl.java", .{ opts.type_prefix, iface.name });
             defer alloc.free(impl_filename);
             try writeOutputFile(alloc, io, opts, impl_filename, impl_buf.items);
         }
@@ -11743,7 +11805,7 @@ test "java: emits bulk Float128 array, list, and skip codecs" {
         \\module Bulk {
         \\    typedef long double Real;
         \\    typedef long double Row[3];
-        \\    @mutable
+        \\    @appendable
         \\    struct Packet {
         \\        @key long double id;
         \\        long double vec[4];
@@ -11880,4 +11942,150 @@ test "java: boxed char and wchar unbox before narrowing casts in serialization" 
     try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)this.opt_wch);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)_e);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.putShort((short)(char)_e);") != null);
+}
+
+test "java: keyed mutable and nested structs omit selection helpers and project via deserializeFrom" {
+    const alloc = testing.allocator;
+    const idl =
+        \\@mutable struct MutKeyed { @key long id; string name; };
+        \\@nested struct NestedKeyed { @key long id; long val; };
+        \\@appendable struct TopicKeyed { @key long id; long val; };
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "mut_sel" }, &buf);
+    const out = buf.items;
+
+    const mut_start = std.mem.indexOf(u8, out, "public static class MutKeyed ") orelse return error.TestUnexpectedResult;
+    const nest_start = std.mem.indexOf(u8, out, "public static class NestedKeyed ") orelse return error.TestUnexpectedResult;
+    const topic_start = std.mem.indexOf(u8, out, "public static class TopicKeyed ") orelse return error.TestUnexpectedResult;
+
+    const mut_slice = out[mut_start..nest_start];
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "deserializeSelected") == null);
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "KEY_FIELD_MASK") == null);
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "MutKeyed _key = deserializeFrom(_in, 4, _xcdrVersion);") != null);
+
+    const nest_slice = out[nest_start..topic_start];
+    try testing.expect(std.mem.indexOf(u8, nest_slice, "deserializeSelected") == null);
+    try testing.expect(std.mem.indexOf(u8, nest_slice, "NestedKeyed _key = deserializeFrom(_in, 4, _xcdrVersion);") != null);
+
+    const topic_slice = out[topic_start..];
+    try testing.expect(std.mem.indexOf(u8, topic_slice, "TopicKeyed _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);") != null);
+    try testing.expect(std.mem.indexOf(u8, topic_slice, "public static int fieldIndex(") != null);
+}
+
+test "java: --generate-interfaces marshals fixed_pt and rejects unsupported struct member shapes" {
+    const alloc = testing.allocator;
+
+    // fixed<D,S> marshals as double in JNI without panicking (#172).
+    {
+        const idl =
+            \\struct Fix {
+            \\    fixed<5,2> f;
+            \\    fixed<5,2> arr[2];
+            \\    sequence<fixed<5,2>> seq;
+            \\};
+        ;
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var parser = parser_mod.Parser.init(idl, arena.allocator());
+        const ast_spec = try parser.parseSpecification();
+        var analyzer = try semantic_mod.Analyzer.init(alloc);
+        defer analyzer.deinit();
+        try analyzer.analyze(&ast_spec);
+        var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+        defer ir_spec.deinit();
+
+        var jni_buf = std.ArrayList(u8).empty;
+        defer jni_buf.deinit(alloc);
+        const opts = interface.Options{ .input_stem = "fix", .generate_interfaces = true };
+        try validateJavaMapping(alloc, &ir_spec, opts);
+        try generateJniSource(alloc, &ir_spec, opts, &jni_buf);
+        try testing.expect(std.mem.indexOf(u8, jni_buf.items, "CallDoubleMethod") != null);
+        try testing.expect(std.mem.indexOf(u8, jni_buf.items, "GetDoubleArrayRegion") != null);
+    }
+
+    // Unsupported struct member shapes fail cleanly instead of panicking.
+    const bad_cases = [_][]const u8{
+        "struct BadMap { map<string, long> m; };",
+        "union U switch (long) { case 1: long a; }; struct BadUnion { U u; };",
+        "struct BadStrArr { string a[2]; };",
+        "struct BadMat { long m[2][2]; };",
+        "struct BadAny { any a; };",
+        "typedef long Pair[2]; struct BadArrTd { Pair p; };",
+        "struct BadSeqMap { sequence<map<string, long>> s; };",
+    };
+    for (bad_cases) |idl| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var parser = parser_mod.Parser.init(idl, arena.allocator());
+        const ast_spec = try parser.parseSpecification();
+        var analyzer = try semantic_mod.Analyzer.init(alloc);
+        defer analyzer.deinit();
+        try analyzer.analyze(&ast_spec);
+        var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+        defer ir_spec.deinit();
+
+        try testing.expectError(
+            error.UnsupportedJavaInterfaceType,
+            validateJavaMapping(alloc, &ir_spec, .{ .input_stem = "bad", .generate_interfaces = true }),
+        );
+    }
+}
+
+test "java: split-files --generate-interfaces references top-level prefixed types" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module demo {
+        \\    struct Point { long x; };
+        \\    struct Box { Point p; };
+        \\    interface Service {
+        \\        long send(in Box b);
+        \\    };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    var ifaces = std.ArrayListUnmanaged(*const ir.Interface).empty;
+    defer ifaces.deinit(alloc);
+    try collectInterfaces(alloc, ir_spec.items, &ifaces);
+    try testing.expectEqual(@as(usize, 1), ifaces.items.len);
+
+    const opts = interface.Options{
+        .input_stem = "split_demo",
+        .split_files = true,
+        .generate_interfaces = true,
+        .type_prefix = "Pfx",
+        .java_package = "com.example",
+    };
+    var impl_buf = std.ArrayList(u8).empty;
+    defer impl_buf.deinit(alloc);
+    try generateImplFile(alloc, &ir_spec, ifaces.items[0], "SplitDemo", opts, &impl_buf);
+    try testing.expect(std.mem.indexOf(u8, impl_buf.items, "public class PfxServiceImpl implements PfxService {") != null);
+    try testing.expect(std.mem.indexOf(u8, impl_buf.items, "public int send(PfxBox b)") != null);
+
+    var jni_buf = std.ArrayList(u8).empty;
+    defer jni_buf.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, opts, &jni_buf);
+    try testing.expect(std.mem.indexOf(u8, jni_buf.items, "\"com/example/PfxPoint\"") != null);
+    try testing.expect(std.mem.indexOf(u8, jni_buf.items, "\"com/example/PfxService\"") != null);
+    try testing.expect(std.mem.indexOf(u8, jni_buf.items, "SplitDemo$demo$") == null);
 }

@@ -9,6 +9,19 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Selective CDR decoding for Python topics.** Final and appendable non-nested Python
+  structs now emit `KEY_FIELD_MASK`, `field_index`, and `deserialize_selected` (with
+  subclasses opting out of selection hiding inherited base helpers).
+- **Java backend fixes.**
+  - Gate `KEY_FIELD_MASK`, `fieldIndex`, and `deserializeSelected` on selectable structs so
+    keyed `@mutable` and `@nested` structs project keys via `deserializeFrom` rather than
+    `@final` selective framing.
+  - Apply `--type-prefix` to split-file `*Impl.java` filenames and resolve top-level split
+    class names in `*Impl.java` and `*_jni.c` when `--generate-interfaces` and
+    `--split-files` are combined (`#168`).
+  - Marshal `fixed<D,S>` struct members as `double` under `--generate-interfaces` and return
+    a diagnostic error (`UnsupportedJavaInterfaceType`) instead of panicking for unsupported
+    JNI struct member shapes (`#172`).
 - **Plugin requests say which structs have TypeObject constants.** Each struct in a
   `PluginRequest` now carries `has_type_metadata`: whether the core backend emits its XTypes
   TypeInformation and TypeObjects constants, so a middleware plugin's wrappers can register

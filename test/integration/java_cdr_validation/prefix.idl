@@ -2,4 +2,7 @@ module demo {
     @appendable struct Msg {
         @key long id;
     };
+    interface Service {
+        long ping(in long x);
+    };
 };

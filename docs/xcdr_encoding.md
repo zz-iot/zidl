@@ -29,9 +29,9 @@ The first two bytes encode the representation identifier (big-endian); the last 
 
 In XCDR2 the identifier follows the **top-level type's extensibility**: CDR2 for
 `@final`, D_CDR2 for `@appendable`, PL_CDR2 for `@mutable`. Implementations may reject
-a received sample whose identifier doesn't match the topic type, so the generated zzdds
-writers pick it by extensibility (Zig `writeEncapHeader` / `writeEncapHeaderDelimited` /
-`writeEncapHeaderMutable`; C `zidl_cdr_write_encap_kind`; Java `…DataWriter`). The
+a received sample whose identifier doesn't match the topic type, so writers pick it by
+extensibility (Zig `writeEncapHeader` / `writeEncapHeaderDelimited` /
+`writeEncapHeaderMutable`; C `zidl_cdr_write_encap_kind`). The
 readers accept all six XCDR2 identifiers. XCDR1 `@mutable` samples should be PL_CDR
 (a ParameterList encoding), which zidl does not generate yet; see `roadmap.md`.
 

@@ -1485,22 +1485,59 @@ const Generator = struct {
         if (supportsPythonSelection(s, all_fields)) {
             try self.write("\n");
             try self.emitSelection(s, py_name, all_fields);
+        } else if (try self.baseSupportsPythonSelection(s)) {
+            try self.write("\n");
+            try self.emitHideInheritedSelection(all_fields);
         }
 
         // ── Key-holder, wire key-only, hash, projection, checked ────────
         try self.emitStructKeyMethods(s, py_name, all_fields, key_fields_wire, has_key, key_supported);
     }
 
+    fn hasFieldNamed(fields: []const canonical.Field, name: []const u8) bool {
+        for (fields) |f| {
+            if (std.mem.eql(u8, f.member.name, name)) return true;
+        }
+        return false;
+    }
+
     // A dataclass field and a helper of the same name cannot coexist.
     // Preserve existing IDL attributes and use the ordinary codec in that case.
     fn supportsPythonSelection(s: *const ir.Struct, fields: []const canonical.Field) bool {
         if (!interface.supportsSelection(s)) return false;
-        for (fields) |f| {
-            for ([_][]const u8{ "field_index", "KEY_FIELD_MASK", "deserialize_selected" }) |name| {
-                if (std.mem.eql(u8, f.member.name, name)) return false;
-            }
+        for ([_][]const u8{ "field_index", "KEY_FIELD_MASK", "deserialize_selected" }) |name| {
+            if (hasFieldNamed(fields, name)) return false;
         }
         return true;
+    }
+
+    fn baseSupportsPythonSelection(self: *Generator, s: *const ir.Struct) !bool {
+        var cur = s.base;
+        while (cur) |base_decl| {
+            const base = switch (base_decl) {
+                .struct_ => |bs| bs,
+                else => return false,
+            };
+            const base_fields = try canonical.wireFields(self.alloc, base, false);
+            defer self.alloc.free(base_fields);
+            if (supportsPythonSelection(base, base_fields)) return true;
+            cur = base.base;
+        }
+        return false;
+    }
+
+    /// Hide selection helpers inherited from a selectable base class when this
+    /// subclass opts out (`@mutable`, `@nested`, or member-name collision).
+    fn emitHideInheritedSelection(self: *Generator, fields: []const canonical.Field) !void {
+        if (!hasFieldNamed(fields, "KEY_FIELD_MASK")) {
+            try self.writeI("KEY_FIELD_MASK: ClassVar[int | None] = None  # type: ignore[assignment]\n");
+        }
+        if (!hasFieldNamed(fields, "field_index")) {
+            try self.writeI("field_index: ClassVar[Any] = None  # type: ignore[assignment]\n");
+        }
+        if (!hasFieldNamed(fields, "deserialize_selected")) {
+            try self.writeI("deserialize_selected: ClassVar[Any] = None  # type: ignore[assignment]\n");
+        }
     }
 
     fn emitSelection(self: *Generator, s: *const ir.Struct, name: []const u8, fields: []const canonical.Field) !void {
@@ -3881,6 +3918,36 @@ test "python: nested @key structs use recursive serialize_key_value / deserializ
     try testing.expect(std.mem.indexOf(u8, out, "def deserialize_key_value(cls, _r: zidl_cdr.CdrReader)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "self.inner.serialize_key_value(_w)") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out.inner = NestedKeys.InnerKey.deserialize_key_value(_r)") != null);
+}
+
+test "python: subclasses opting out of selection hide inherited base selection helpers" {
+    const idl =
+        \\@final struct SelBase { @key long id; long x; };
+        \\@mutable struct MutChild : SelBase { string note; };
+        \\@nested struct NestedChild : SelBase { long y; };
+        \\@final struct CollideChild : SelBase { long field_index; };
+    ;
+    const out = try genPy(testing.allocator, idl, .{ .input_stem = "sub_sel" });
+    defer testing.allocator.free(out);
+
+    const mut_i = std.mem.indexOf(u8, out, "class MutChild(SelBase):") orelse return error.TestUnexpectedResult;
+    const nest_i = std.mem.indexOf(u8, out, "class NestedChild(SelBase):") orelse return error.TestUnexpectedResult;
+    const col_i = std.mem.indexOf(u8, out, "class CollideChild(SelBase):") orelse return error.TestUnexpectedResult;
+
+    const mut_slice = out[mut_i..nest_i];
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "KEY_FIELD_MASK: ClassVar[int | None] = None") != null);
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "field_index: ClassVar[Any] = None") != null);
+    try testing.expect(std.mem.indexOf(u8, mut_slice, "deserialize_selected: ClassVar[Any] = None") != null);
+
+    const nest_slice = out[nest_i..col_i];
+    try testing.expect(std.mem.indexOf(u8, nest_slice, "deserialize_selected: ClassVar[Any] = None") != null);
+
+    // CollideChild has a dataclass field named `field_index`: hide the other
+    // two inherited helpers without overwriting the dataclass field.
+    const col_slice = out[col_i..];
+    try testing.expect(std.mem.indexOf(u8, col_slice, "KEY_FIELD_MASK: ClassVar[int | None] = None") != null);
+    try testing.expect(std.mem.indexOf(u8, col_slice, "deserialize_selected: ClassVar[Any] = None") != null);
+    try testing.expect(std.mem.indexOf(u8, col_slice, "field_index: ClassVar[Any] = None") == null);
 }
 
 test {

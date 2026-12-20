@@ -586,12 +586,12 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
     { jmethodID mid = (*env)->GetMethodID(env, cls, "get_arr", "()[I");
        jintArray _a = (jintArray)(*env)->CallObjectMethod(env, obj, mid);
        (*env)->GetIntArrayRegion(env, _a, 0, 3, out->arr); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_clr", "()LTypes$Color;");
+    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_clr", "()LColor;");
        jobject _e = (*env)->CallObjectMethod(env, obj, mid);
        jclass _ecls = (*env)->GetObjectClass(env, _e);
        jmethodID _gv = (*env)->GetMethodID(env, _ecls, "getValue", "()I");
        out->clr = (*env)->CallIntMethod(env, _e, _gv); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nested", "()LTypes$Point;");
+    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nested", "()LPoint;");
        jobject _m = (*env)->CallObjectMethod(env, obj, mid);
        Point_from_java(env, _m, &out->nested);
        if ((*env)->ExceptionCheck(env)) return; }
@@ -634,17 +634,17 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
        (*env)->SetIntArrayRegion(env, _a, 0, 3, in->arr);
        jmethodID mid = (*env)->GetMethodID(env, cls, "set_arr", "([I)V");
        (*env)->CallVoidMethod(env, obj, mid, _a); }
-    { jclass _ecls = (*env)->FindClass(env, "Types$Color");
-       jmethodID _vo = (*env)->GetStaticMethodID(env, _ecls, "valueOf", "(I)LTypes$Color;");
+    { jclass _ecls = (*env)->FindClass(env, "Color");
+       jmethodID _vo = (*env)->GetStaticMethodID(env, _ecls, "valueOf", "(I)LColor;");
        jobject _e = (*env)->CallStaticObjectMethod(env, _ecls, _vo, (jint)in->clr);
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_clr", "(LTypes$Color;)V");
+       jmethodID mid = (*env)->GetMethodID(env, cls, "set_clr", "(LColor;)V");
        (*env)->CallVoidMethod(env, obj, mid, _e); }
-    { jclass _mc = (*env)->FindClass(env, "Types$Point");
+    { jclass _mc = (*env)->FindClass(env, "Point");
        jmethodID _ctor = (*env)->GetMethodID(env, _mc, "<init>", "()V");
        jobject _m = (*env)->NewObject(env, _mc, _ctor);
        Point_fill_java(env, &in->nested, _m);
        if ((*env)->ExceptionCheck(env)) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_nested", "(LTypes$Point;)V");
+       jmethodID mid = (*env)->GetMethodID(env, cls, "set_nested", "(LPoint;)V");
        (*env)->CallVoidMethod(env, obj, mid, _m); }
 }
 
@@ -693,7 +693,7 @@ jobject zidl_java_box_Greeter(JNIEnv *env, void *handle) {
     if (handle == NULL) return NULL;
     ZIDL_JAVA_OBSERVE_RETIRE();
     if (want == NULL) {
-        jclass local = (*env)->FindClass(env, "Types$Greeter");
+        jclass local = (*env)->FindClass(env, "Greeter");
         if (local == NULL) return NULL;
         want = (jclass)(*env)->NewGlobalRef(env, local);
         (*env)->DeleteLocalRef(env, local);
@@ -773,7 +773,7 @@ jobject zidl_java_box_AdvancedGreeter(JNIEnv *env, void *handle) {
     if (handle == NULL) return NULL;
     ZIDL_JAVA_OBSERVE_RETIRE();
     if (want == NULL) {
-        jclass local = (*env)->FindClass(env, "Types$AdvancedGreeter");
+        jclass local = (*env)->FindClass(env, "AdvancedGreeter");
         if (local == NULL) return NULL;
         want = (jclass)(*env)->NewGlobalRef(env, local);
         (*env)->DeleteLocalRef(env, local);
