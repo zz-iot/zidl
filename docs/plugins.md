@@ -99,7 +99,7 @@ compiler, add `--plugin-path zzdds=/path/to/zidl-gen-zzdds`.
 | Rust | Declare both `sensor` and `sensor_zzdds` modules and import wrappers from the latter. |
 
 The plugin owns middleware field lookup. Core codecs still provide key
-hashing and serialization. C, C++, Zig, Java and Python also emit selective decoding
+hashing and serialization. All six backends also emit selective decoding
 for final and appendable topics. Decoding a projection can skip fields and
 does not validate the whole sample.
 
@@ -131,3 +131,31 @@ helper, the generator preserves the field and omits the helpers.
 On eligible topics, `compute_key_hash_from_cdr` and `project_key_from_cdr`
 can skip non-key values. Use `process_sample_from_cdr` for checked processing
 and `deserialize_key` for an actual key-only wire payload.
+
+### Rust field selection
+
+For final and appendable topics, `field_index` returns an `Option<u32>`.
+The index is the zero-based declaration position of the original IDL name.
+Combine field bits in a `u64` mask to read several members in one pass.
+
+```rust
+let mut reader = zidl_cdr::CdrReader::from_bytes(payload)?;
+let frame = match CameraFrame::field_index("width") {
+    Some(index) => {
+        let mask = CameraFrame::KEY_FIELD_MASK | (1u64 << index);
+        CameraFrame::deserialize_selected(&mut reader, mask)?
+    }
+    None => CameraFrame::deserialize(&mut reader)?,
+};
+```
+
+Unknown names return `None`. Inherited, empty and wider-than-64-member
+topics return `None` for every name and use full decoding for every mask.
+Keyless topics have a zero key mask. On the selective path, unselected
+members retain their defaults and the reader advances over one complete
+sample. Skipping an imported type may invoke its full decoder for
+compatibility with previously generated modules.
+
+Full-sample key hashing and projection can skip non-key fields. Use
+`process_sample_from_cdr` for checked processing. A key-only wire payload
+has a different layout and still requires `deserialize_key`.

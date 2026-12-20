@@ -1330,8 +1330,220 @@ const Generator = struct {
         self.depth -= 1;
         try self.writeI("}\n");
 
+        try self.beginSkip(ext);
+        if (ext != .mutable) {
+            for (all_fields) |f| try self.emitSkipField(f);
+            try self.writeI("Ok(())\n");
+        }
+        self.depth -= 1;
+        try self.writeI("}\n\n");
+        if (interface.supportsSelection(s)) try self.emitSelection(s, all_fields);
+
         // ── Key-holder, key-only, hash, projection, checked ───
         try self.emitStructKeyMethods(s, all_fields, key_fields_wire, has_key, key_supported);
+    }
+
+    fn emitSelection(self: *Generator, s: *const ir.Struct, fields: []const canonical.Field) !void {
+        const masked = interface.usesFieldMask(s);
+        var key_mask: u64 = 0;
+        if (masked) {
+            for (fields, 0..) |f, i| {
+                if (f.member.annotations.is_key) key_mask |= @as(u64, 1) << @intCast(i);
+            }
+        }
+        try self.printI("pub const KEY_FIELD_MASK: u64 = {d};\n\n", .{key_mask});
+        try self.writeI("/// Declaration-order bit index for an IDL field name, if mask selection is available.\n");
+        try self.writeI("pub fn field_index(_name: &str) -> ::core::option::Option<u32> {\n");
+        self.depth += 1;
+        try self.writeI("match _name {\n");
+        self.depth += 1;
+        if (masked) {
+            for (fields, 0..) |f, i| {
+                try self.printI("\"{s}\" => ::core::option::Option::Some({d}),\n", .{ f.member.name, i });
+            }
+        }
+        try self.writeI("_ => ::core::option::Option::None,\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("}\n\n");
+
+        try self.writeI("/// Project fields from one full sample. Skipped content is not validated.\n");
+        try self.writeI("pub fn deserialize_selected(_r: &mut ::zidl_cdr::CdrReader<'_>, _field_mask: u64) -> ::zidl_cdr::Result<Self> {\n");
+        self.depth += 1;
+        if (masked) {
+            try self.writeI("let mut _out = Self::default();\n");
+            const framed = s.annotations.extensibility == .appendable;
+            if (framed) try self.beginSkipFrame();
+            for (fields, 0..) |f, i| {
+                try self.printI("if _field_mask & (1u64 << {d}) != 0 {{\n", .{i});
+                self.depth += 1;
+                try self.emitReadStructField(f.member.*, f.id);
+                self.depth -= 1;
+                try self.writeI("} else {\n");
+                self.depth += 1;
+                try self.emitSkipField(f);
+                self.depth -= 1;
+                try self.writeI("}\n");
+            }
+            if (framed) try self.endReaderScope();
+            try self.writeI("Ok(_out)\n");
+        } else {
+            try self.writeI("Self::deserialize(_r)\n");
+        }
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    fn beginSkipFrame(self: *Generator) !void {
+        try self.writeI("_r.dheader_scope_if_xcdr2(|_r| {\n");
+        self.depth += 1;
+    }
+
+    fn endReaderScope(self: *Generator) !void {
+        try self.writeI("Ok(())\n");
+        self.depth -= 1;
+        try self.writeI("})?;\n");
+    }
+
+    // A nested delimited value can be skipped by its validated frame extent.
+    // Final values and XCDR1 appendable values require a structural traversal.
+    fn beginSkip(self: *Generator, ext: ir.Extensibility) !void {
+        try self.write("\n");
+        try self.writeI("#[doc(hidden)]\n");
+        try self.writeI("pub fn __skip_cdr(_r: &mut ::zidl_cdr::CdrReader<'_>) -> ::zidl_cdr::Result<()> {\n");
+        self.depth += 1;
+        switch (ext) {
+            .mutable => {
+                try self.writeI("_r.require_xcdr2_mutable()?;\n");
+                try self.writeI("_r.dheader_scope(|_| Ok(()))\n");
+            },
+            .appendable => try self.writeI("if _r.version() == ::zidl_cdr::XcdrVersion::Xcdr2 { return _r.dheader_scope(|_| Ok(())); }\n"),
+            .final => {},
+        }
+    }
+
+    fn emitSkipField(self: *Generator, f: canonical.Field) !void {
+        if (f.member.annotations.is_optional) {
+            try self.printI("_r.optional_scope({d}, |_r| {{\n", .{f.id});
+            self.depth += 1;
+        }
+        try self.emitSkipValue(f.member.type_ref, f.member.dimensions);
+        if (f.member.annotations.is_optional) try self.endReaderScope();
+    }
+
+    fn emitSkipValue(self: *Generator, tr: ir.TypeRef, dims: []const u64) anyerror!void {
+        if (dims.len == 0 and cdr_skip.arrayTypedefOf(tr) == null) return self.emitSkipType(cdr_skip.resolveAlias(tr));
+        const flat = try self.collectFlatArrayDims(tr, dims);
+        defer self.alloc.free(flat.dims);
+        const framed = !cdr_skip.isPrimitiveElement(flat.elem);
+        if (framed) try self.beginSkipFrame();
+        if (cdr_skip.typeRefPrimWireSize(flat.elem)) |width| {
+            if (width > 1) try self.printI("_r.align({d})?;\n", .{width});
+            try self.printI("let _bytes = {d}usize;\n", .{width});
+            for (flat.dims) |n| {
+                try self.printI("let _bytes = _bytes.checked_mul({d}).ok_or(::zidl_cdr::CdrError::Overflow)?;\n", .{n});
+            }
+            try self.writeI("_r.skip(_bytes)?;\n");
+        } else {
+            for (flat.dims) |n| {
+                try self.printI("for _ in 0..{d}usize {{\n", .{n});
+                self.depth += 1;
+            }
+            try self.emitSkipType(flat.elem);
+            for (flat.dims) |_| {
+                self.depth -= 1;
+                try self.writeI("}\n");
+            }
+        }
+        if (framed) try self.endReaderScope();
+    }
+
+    fn emitSkipType(self: *Generator, tr: ir.TypeRef) anyerror!void {
+        if (cdr_skip.typeRefPrimWireSize(tr)) |size| {
+            if (size > 1) try self.printI("_r.align({d})?;\n", .{size});
+            return self.printI("_r.skip({d})?;\n", .{size});
+        }
+        switch (tr) {
+            .string, .wstring => |bound| {
+                // Measure the validated span without allocating a String or
+                // requiring a new runtime API for bounded string skips.
+                if (bound != null) {
+                    try self.writeI("_r.align(4)?;\n");
+                    try self.writeI("let _start = _r.pos();\n");
+                }
+                try self.printI("_r.skip_{s}()?;\n", .{if (tr == .wstring) "wstring" else "string"});
+                if (bound) |n| {
+                    const limit = if (tr == .wstring) 4 + 2 * @as(u64, n) else 5 + @as(u64, n);
+                    try self.printI("if (_r.pos() - _start) as u64 > {d} {{ return Err(::zidl_cdr::CdrError::Bounds); }}\n", .{limit});
+                }
+            },
+            .fixed_pt => |fp| try self.printI("_r.skip({d})?;\n", .{fp.digits / 2 + 1}),
+            .sequence => |seq| try self.emitSkipCollection(seq.element.*, null, seq.bound),
+            .map => |mp| try self.emitSkipCollection(mp.key.*, mp.value.*, mp.bound),
+            .named => |td| switch (td) {
+                .struct_, .union_, .bitset => {
+                    const qname = ir.typeDeclQualifiedName(td);
+                    const q = try self.qualifiedToRust(qname);
+                    defer self.alloc.free(q);
+                    // External modules may predate __skip_cdr. A bitset is a
+                    // single packed integer, with no owned storage to skip.
+                    const root = qname[0 .. std.mem.indexOf(u8, qname, "::") orelse qname.len];
+                    const external = for (self.spec.imports) |imp| {
+                        if (std.mem.eql(u8, imp, root)) break true;
+                    } else false;
+                    if (td == .bitset or self.findImportOverride(root) != null or external) {
+                        try self.printI("{s}::deserialize(_r)?;\n", .{q});
+                    } else {
+                        try self.printI("{s}::__skip_cdr(_r)?;\n", .{q});
+                    }
+                },
+                else => return error.UnsupportedOpaqueCdrValue,
+            },
+            else => return error.UnsupportedDynamicCdrValue,
+        }
+    }
+
+    fn emitSkipCollection(self: *Generator, elem: ir.TypeRef, value: ?ir.TypeRef, bound: ?u64) !void {
+        const framed = !cdr_skip.isPrimitiveElement(elem) or (value != null and !cdr_skip.isPrimitiveElement(value.?));
+        if (framed) try self.beginSkipFrame();
+        if (value == null) {
+            try self.emitSequenceCount(elem, bound, "_count");
+        } else if (bound) |n| {
+            try self.printI("let _count = _r.read_count(::core::option::Option::Some({d}), 1)?;\n", .{n});
+        } else {
+            try self.writeI("let _count = _r.read_count(::core::option::Option::None, 1)?;\n");
+        }
+        const width = if (value == null) cdr_skip.typeRefPrimWireSize(cdr_skip.resolveAlias(elem)) else null;
+        if (width) |size| {
+            if (size == 1) {
+                try self.writeI("_r.skip(_count)?;\n");
+            } else {
+                try self.printI("if _count != 0 {{ _r.align({d})?; }}\n", .{size});
+                try self.printI("_r.skip(_count.checked_mul({d}).ok_or(::zidl_cdr::CdrError::Overflow)?)?;\n", .{size});
+            }
+        } else {
+            try self.writeI("for _ in 0.._count {\n");
+            self.depth += 1;
+            try self.emitSkipValue(elem, &.{});
+            if (value) |v| try self.emitSkipValue(v, &.{});
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+        if (framed) try self.endReaderScope();
+    }
+
+    // Both projections and full reads must bound the count identically.
+    fn emitSequenceCount(self: *Generator, elem: ir.TypeRef, bound: ?u64, name: []const u8) !void {
+        const tr = cdr_skip.resolveAlias(elem);
+        const min_sz = minElemWireSize(tr, self.wire_key);
+        try self.printI("let {s} = _r.read_count(::core::option::Option::", .{name});
+        if (bound) |n| try self.print("Some({d})", .{n}) else try self.write("None");
+        if (tr == .named and tr.named == .struct_ and tr.named.struct_.annotations.extensibility == .appendable) {
+            try self.print(", if _r.version() == ::zidl_cdr::XcdrVersion::Xcdr2 {{ 4 }} else {{ {d} }})?;\n", .{min_sz});
+        } else {
+            try self.print(", {d})?;\n", .{min_sz});
+        }
     }
 
     fn emitStructKeyMethods(
@@ -1557,6 +1769,8 @@ const Generator = struct {
         self.depth -= 1;
         try self.writeI("}\n");
 
+        // Checked processing below must always decode the complete sample.
+        const project = interface.supportsSelection(s) and interface.usesFieldMask(s);
         // compute_key_hash_from_cdr
         try self.write("\n");
         try self.writeI("pub fn compute_key_hash_from_cdr(payload: &[u8]) -> ::zidl_cdr::Result<[u8; 16]> {\n");
@@ -1564,6 +1778,9 @@ const Generator = struct {
         if (!has_key) {
             try self.writeI("let _ = payload;\n");
             try self.writeI("Ok([0u8; 16])\n");
+        } else if (project) {
+            try self.writeI("let mut _r = ::zidl_cdr::CdrReader::from_bytes(payload)?;\n");
+            try self.writeI("Self::deserialize_selected(&mut _r, Self::KEY_FIELD_MASK)?.compute_key_hash()\n");
         } else {
             try self.writeI("Self::from_cdr(payload)?.compute_key_hash()\n");
         }
@@ -1589,7 +1806,7 @@ const Generator = struct {
         try self.writeI("pub fn project_key_from_cdr(payload: &[u8]) -> ::zidl_cdr::Result<::std::vec::Vec<u8>> {\n");
         self.depth += 1;
         try self.writeI("let mut _r = ::zidl_cdr::CdrReader::from_bytes(payload)?;\n");
-        try self.writeI("let _v = Self::deserialize(&mut _r)?;\n");
+        try self.writeI(if (project) "let _v = Self::deserialize_selected(&mut _r, Self::KEY_FIELD_MASK)?;\n" else "let _v = Self::deserialize(&mut _r)?;\n");
         try self.writeI("let mut _w = ::zidl_cdr::CdrWriter::new(_r.version(), _r.order());\n");
         try self.writeI("_w.write_encap(Self::EXTENSIBILITY)?;\n");
         try self.writeI("_v.serialize_key(&mut _w)?;\n");
@@ -2019,6 +2236,23 @@ const Generator = struct {
         self.depth += 1;
         try self.writeI("let mut _r = ::zidl_cdr::CdrReader::from_bytes(data)?;\n");
         try self.writeI("Self::deserialize(&mut _r)\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+
+        try self.beginSkip(ext);
+        if (ext != .mutable) {
+            try self.emitReadTypeRef(u.discriminant, "_d");
+            for (u.cases, 0..) |cas, i| {
+                const cond = try self.unionCaseCondition(u, cas, "_d");
+                defer self.alloc.free(cond);
+                try self.printI("{s}if {s} {{\n", .{ if (i == 0) "" else "} else ", cond });
+                self.depth += 1;
+                try self.emitSkipValue(cas.type_ref, cas.dimensions);
+                self.depth -= 1;
+            }
+            if (u.cases.len > 0) try self.writeI("}\n");
+            try self.writeI("Ok(())\n");
+        }
         self.depth -= 1;
         try self.writeI("}\n");
     }
@@ -2661,27 +2895,13 @@ const Generator = struct {
                     return;
                 }
                 const needs_dh = !cdr_skip.isPrimitiveElement(seq.element.*);
-                const min_sz = minElemWireSize(elem_r, self.wire_key);
-                const is_app_struct = (elem_r == .named and elem_r.named == .struct_ and elem_r.named.struct_.annotations.extensibility == .appendable);
                 if (needs_dh) {
                     try self.printI("let {s} = _r.dheader_scope_if_xcdr2(|_r| {{\n", .{var_name});
                     self.depth += 1;
                 }
                 const cvar = try std.fmt.allocPrint(self.alloc, "_n_{d}", .{self.coll_depth});
                 defer self.alloc.free(cvar);
-                if (is_app_struct) {
-                    if (seq.bound) |n| {
-                        try self.printI("let {s} = _r.read_count(::core::option::Option::Some({d}), if _r.version() == ::zidl_cdr::XcdrVersion::Xcdr2 {{ 4 }} else {{ {d} }})?;\n", .{ cvar, n, min_sz });
-                    } else {
-                        try self.printI("let {s} = _r.read_count(::core::option::Option::None, if _r.version() == ::zidl_cdr::XcdrVersion::Xcdr2 {{ 4 }} else {{ {d} }})?;\n", .{ cvar, min_sz });
-                    }
-                } else {
-                    if (seq.bound) |n| {
-                        try self.printI("let {s} = _r.read_count(::core::option::Option::Some({d}), {d})?;\n", .{ cvar, n, min_sz });
-                    } else {
-                        try self.printI("let {s} = _r.read_count(::core::option::Option::None, {d})?;\n", .{ cvar, min_sz });
-                    }
-                }
+                try self.emitSequenceCount(elem_r, seq.bound, cvar);
                 if (isBulkPrimitive(elem_r)) {
                     const ety = rustBaseType(elem_r.base);
                     if (needs_dh) {
@@ -2948,6 +3168,15 @@ fn parseAndGenerateRust(
     source: []const u8,
     opts: interface.Options,
 ) ![]u8 {
+    return parseAndGenerateRustWithImports(alloc, source, opts, &.{});
+}
+
+fn parseAndGenerateRustWithImports(
+    alloc: std.mem.Allocator,
+    source: []const u8,
+    opts: interface.Options,
+    imports: []const []const u8,
+) ![]u8 {
     const parser_mod = @import("../parser.zig");
     const semantic_mod = @import("../semantic/root.zig");
     var ast_arena = std.heap.ArenaAllocator.init(alloc);
@@ -2957,7 +3186,7 @@ fn parseAndGenerateRust(
     var analyzer = try semantic_mod.Analyzer.init(alloc);
     defer analyzer.deinit();
     try analyzer.analyze(&ast_spec);
-    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, imports);
     defer ir_spec.deinit();
     if (!opts.no_typesupport) {
         try codec_validation.validateWithOptions(alloc, &ir_spec, .{ .reject_long_double = false });
@@ -3019,6 +3248,70 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Point") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub const HAS_KEY: bool = true;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn compute_key_hash") != null);
+}
+
+test "rust backend: skipped imports can use older generated codecs" {
+    const testing = std.testing;
+    const src =
+        \\module Shared { @final struct Header { long id; }; };
+        \\@final struct Local { long value; };
+        \\@final struct Packet { Shared::Header hdr; Local body; };
+    ;
+    const out = try parseAndGenerateRustWithImports(testing.allocator, src, .{ .input_stem = "packet" }, &.{"Shared"});
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "Header::deserialize(_r)?;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "Header::__skip_cdr(") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "Local::__skip_cdr(_r)?;") != null);
+}
+
+test "rust backend: selective decoding supports bit 63 and falls back for wider topics" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    for ([_]usize{ 64, 65 }) |count| {
+        var src = std.ArrayList(u8).empty;
+        defer src.deinit(alloc);
+        try src.appendSlice(alloc, "@final struct Wide {");
+        for (0..count) |i| {
+            try src.print(alloc, "{s}long f{d};", .{ if (i == 63) "@key " else "", i });
+        }
+        try src.appendSlice(alloc, "};");
+        const code = try parseAndGenerateRust(alloc, src.items, .{ .input_stem = "wide" });
+        defer alloc.free(code);
+        if (count == 64) {
+            try testing.expect(std.mem.indexOf(u8, code, "KEY_FIELD_MASK: u64 = 9223372036854775808") != null);
+            try testing.expect(std.mem.indexOf(u8, code, "field_mask & (1u64 << 63)") != null);
+        } else {
+            try testing.expect(std.mem.indexOf(u8, code, "KEY_FIELD_MASK: u64 = 0") != null);
+            try testing.expect(std.mem.indexOf(u8, code, "field_mask &") == null);
+            try testing.expect(std.mem.indexOf(u8, code, "Self::deserialize(_r)") != null);
+        }
+    }
+}
+
+test "rust backend: non-owning skips use IDL names, checked sizes and scoped nested values" {
+    const testing = std.testing;
+    const src =
+        \\@nested @final struct Inner { wstring<8> name; };
+        \\typedef Inner Row[2];
+        \\@appendable struct Outer {
+        \\    @key long type;
+        \\    Row rows[3];
+        \\    sequence<long long, 4> values;
+        \\    map<string, Inner, 8> records;
+        \\    sequence<octet> blob;
+        \\    long double decimals[2];
+        \\};
+    ;
+    const out = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "select", .type_prefix = "P_" });
+    defer testing.allocator.free(out);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "pub fn deserialize_selected("));
+    for ([_][]const u8{
+        "\"type\" => ::core::option::Option::Some(0)",                "_out.r#type = _v;",
+        "P_Inner::__skip_cdr(_r)?",                                   "_r.skip_wstring()?",
+        "_bytes.checked_mul(2)",                                      "_count.checked_mul(8)",
+        "_r.skip(_count)?",                                           "_r.read_count(::core::option::Option::Some(8), 1)",
+        "Self::deserialize_selected(&mut _r, Self::KEY_FIELD_MASK)?",
+    }) |line| try testing.expect(std.mem.indexOf(u8, out, line) != null);
 }
 
 test "rust backend: a @mutable key member's EMHEADER carries must-understand, in the sample and the key" {

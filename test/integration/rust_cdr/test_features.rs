@@ -5,7 +5,169 @@ use zidl_cdr::{
     ByteOrder, CdrError, CdrWriter, Extensibility, Fixed, XcdrVersion,
 };
 
+fn test_selection() {
+    use features::PyFeat::*;
+    use zidl_cdr::CdrReader;
+
+    let frame = Frame {
+        camera_id: 123,
+        jpeg_data: vec![42; 49152],
+        version: 6,
+        flag: true,
+    };
+    let key = Frame {
+        camera_id: 123,
+        version: 6,
+        ..Frame::default()
+    };
+    assert_eq!(Frame::KEY_FIELD_MASK, 0b0101);
+    assert_eq!(Frame::field_index("version"), Some(2));
+    assert_eq!(Frame::field_index("missing"), None);
+    assert_eq!(Projection::KEY_FIELD_MASK, 0);
+    assert_eq!(Projection::field_index("from"), Some(8));
+    assert_eq!(Derived::field_index("name"), None);
+
+    for version in [XcdrVersion::Xcdr1, XcdrVersion::Xcdr2] {
+        for order in [ByteOrder::Big, ByteOrder::Little] {
+            let mut raw = frame.to_cdr(version, order).unwrap();
+            let project = |mask| {
+                let mut r = CdrReader::from_bytes(&raw).unwrap();
+                let value = Frame::deserialize_selected(&mut r, mask).unwrap();
+                assert_eq!(r.remaining(), 0);
+                value
+            };
+            assert_eq!(project(0), Frame::default());
+            assert_eq!(project(Frame::KEY_FIELD_MASK), key);
+            assert_eq!(project(u64::MAX), frame);
+            let hash = frame.compute_key_hash().unwrap();
+            assert_eq!(Frame::compute_key_hash_from_cdr(&raw), Ok(hash));
+            let mut w = CdrWriter::new(version, order);
+            w.write_encap(Frame::EXTENSIBILITY).unwrap();
+            frame.serialize_key(&mut w).unwrap();
+            assert_eq!(Frame::project_key_from_cdr(&raw).unwrap(), w.as_bytes());
+            assert_eq!(Frame::process_sample_from_cdr(w.as_bytes(), true), Ok(hash));
+
+            // The unselected boolean need not be valid. Checked admission must reject it.
+            *raw.last_mut().unwrap() = 2;
+            let select =
+                |mask| Frame::deserialize_selected(&mut CdrReader::from_bytes(&raw).unwrap(), mask);
+            assert_eq!(select(Frame::KEY_FIELD_MASK), Ok(key.clone()));
+            assert_eq!(
+                select(1 << Frame::field_index("flag").unwrap()),
+                Err(CdrError::InvalidData)
+            );
+            assert_eq!(
+                Frame::process_sample_from_cdr(&raw, false),
+                Err(CdrError::InvalidData)
+            );
+            raw.truncate(raw.len() - 4);
+            assert_eq!(
+                Frame::deserialize_selected(&mut CdrReader::from_bytes(&raw).unwrap(), 1),
+                Err(CdrError::Truncated)
+            );
+
+            // The final member follows nested collections, optional values and union arms.
+            for present in [false, true] {
+                let obj = Projection {
+                    lead: 3,
+                    values: if present { vec![1.25, 2.5] } else { vec![] },
+                    details: vec![
+                        Detail {
+                            note: Some("ok".into()),
+                            label: "Ω".into(),
+                            ..Detail::default()
+                        },
+                        Detail::default(),
+                    ],
+                    matrix: [[1, 2], [3, 4]],
+                    entries: BTreeMap::from([("x".into(), vec![4, 3]), ("y".into(), vec![])]),
+                    choice: BoolUnion::new_no_val("ignored".into()),
+                    state: EnumUnion::new_msg("warning".into()),
+                    counter: present.then_some(1234),
+                    from: 99,
+                };
+                let mut wire = obj.to_cdr(version, order).unwrap();
+                wire.extend_from_slice(b"tail");
+                let project = |mask| {
+                    let mut r = CdrReader::from_bytes(&wire).unwrap();
+                    let value = Projection::deserialize_selected(&mut r, mask).unwrap();
+                    assert_eq!(r.read_raw_bytes(4).unwrap(), b"tail");
+                    value
+                };
+                assert_eq!(project(0), Projection::default());
+                assert_eq!(
+                    project(1 << 8),
+                    Projection {
+                        from: 99,
+                        ..Projection::default()
+                    }
+                );
+                assert_eq!(project(u64::MAX), obj);
+            }
+        }
+    }
+
+    let envelope = Envelope {
+        item: MutableValue { value: 10 },
+        choice: MutUnion::new_s("mut".into()),
+        tail: 12,
+    };
+    let wire = envelope
+        .to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little)
+        .unwrap();
+    let mut r = CdrReader::from_bytes(&wire).unwrap();
+    assert_eq!(
+        Envelope::deserialize_selected(&mut r, 4).unwrap(),
+        Envelope {
+            tail: 12,
+            ..Envelope::default()
+        }
+    );
+
+    let mut wire = frame.to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little).unwrap();
+    wire[8..12].copy_from_slice(&49153u32.to_le_bytes());
+    assert_eq!(
+        Frame::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 1),
+        Err(CdrError::Bounds)
+    );
+
+    let mut wire = ShortKey {
+        id: 7,
+        tag: "abcd".into(),
+        payload: 0,
+    }
+    .to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little)
+    .unwrap();
+    // Replace the NUL with a fifth character and use the first padding byte as NUL.
+    wire[16] = b'e';
+    wire[8..12].copy_from_slice(&6u32.to_le_bytes());
+    assert_eq!(
+        ShortKey::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 0),
+        Err(CdrError::Bounds)
+    );
+
+    let mut wire = Projection::default()
+        .to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little)
+        .unwrap();
+    let size = wire.len() as u32 - 8 + 4;
+    wire[4..8].copy_from_slice(&size.to_le_bytes());
+    wire.extend_from_slice(b"moretail");
+    let mut r = CdrReader::from_bytes(&wire).unwrap();
+    assert_eq!(
+        Projection::deserialize_selected(&mut r, 0).unwrap(),
+        Projection::default()
+    );
+    assert_eq!(r.read_raw_bytes(4).unwrap(), b"tail");
+
+    wire[4..8].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        Projection::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 0),
+        Err(CdrError::Truncated)
+    );
+}
+
 fn main() {
+    test_selection();
     use features::OuterMod;
     use features::PyFeat;
 
@@ -60,6 +222,9 @@ fn main() {
 
             let decoded = PyFeat::Derived::from_cdr(&wire).unwrap();
             assert_eq!(decoded, sample);
+            // Inheritance falls back to full decoding even for an empty mask.
+            let mut reader = zidl_cdr::CdrReader::from_bytes(&wire).unwrap();
+            assert_eq!(PyFeat::Derived::deserialize_selected(&mut reader, 0).unwrap(), sample);
             assert_eq!(decoded.state.as_raw(), 777);
 
             // Key hash & projection & checked processing parity
