@@ -108,6 +108,13 @@ pub const Registry = struct {
         return self.entries[@backingInt(eq)].get(declKey(td)).?;
     }
 
+    /// Whether XTypes 1.3 can describe struct `s`: whether it has metadata.
+    pub fn describes(self: *Registry, s: *const ir.Struct) Allocator.Error!bool {
+        const md = (try self.metadataIfDescribable(.{ .struct_ = @constCast(s) })) orelse return false;
+        md.deinit(self.alloc);
+        return true;
+    }
+
     /// `metadata`, or null for a type XTypes 1.3 cannot describe (the CLI
     /// warns about those, `warnUndescribable`).
     pub fn metadataIfDescribable(self: *Registry, td: ir.TypeDecl) Allocator.Error!?Metadata {

@@ -28,12 +28,13 @@ Features*.
 - **XCDR1 `@mutable` data is not PL_CDR.** Peers expect a ParameterList (PL_CDR)
   encoding for XCDR1 samples of mutable types; zidl writes plain CDR1 framing with a
   CDR1 identifier. XCDR2 mutable types are correct (PL_CDR2, EMHEADERs).
-- **TypeObject metadata is generated but not yet registered.** `src/xtypes/` builds
+- **TypeObject metadata outside generated code is partial.** `src/xtypes/` builds
   minimal and complete TypeObjects for every type kind, including recursive types, and
   checks them against two independent implementations. `Registry.metadata` also builds each
   struct's TypeInformation (checked against one implementation, for non-recursive types) and
-  TypeObject table, which every backend emits as constants. Still to come: handing them to
-  zzdds (`docs/xtypes_typeobject.md`).
+  TypeObject table, which every backend emits as constants. Plugin requests mark the structs
+  that have them (`has_type_metadata`), for a middleware's wrappers to register
+  (`docs/xtypes_typeobject.md`).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
   exports a separate minimal-object table for its supported final/bounded subset;
   broader coverage, complete metadata and reusable DDS integration remain open.

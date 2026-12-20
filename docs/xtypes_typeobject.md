@@ -496,4 +496,4 @@ needed.
 | Recursive types | Strongly connected components (above) |
 | TypeInformation, TypeObject table | `Registry.metadata` (above) |
 | Generated constants | Every backend: a struct's `type_information` and `type_objects`; in Zig also its minimal `type_object` and `equivalence_hash` unless it is recursive |
-| zzdds registration | Planned |
+| Middleware registration | Plugin requests give each struct `has_type_metadata` (`plugins.md`); the middleware's plugin registers the constants |

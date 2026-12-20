@@ -8,6 +8,16 @@ Notable changes to zidl, newest first. For current capability and known limitati
 Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig version.
 
 ## Unreleased
+
+- **Plugin requests say which structs have TypeObject constants.** Each struct in a
+  `PluginRequest` now carries `has_type_metadata`: whether the core backend emits its XTypes
+  TypeInformation and TypeObjects constants, so a middleware plugin's wrappers can register
+  them with the type support. It is false with `--no-typeobject-support` or `--profile xrce`,
+  outside Zig with `--no-typesupport`, for structs declared inside an interface, and for
+  types XTypes 1.3 cannot describe.
+
+## v0.6.0-zig.0.17.1 — 2026-12
+
 - **Breaking change for zzdds consumers.** Use `--plugin zzdds` with
   `zidl-gen-zzdds` from the zzdds SDK in place of `--generate-zzdds-wrappers`.
   Typed topic wrappers and field lookup now live in the plugin. See the
