@@ -384,6 +384,12 @@ pub fn supportsSelection(s: *const ir.Struct) bool {
     return !s.annotations.is_nested and s.annotations.extensibility != .mutable;
 }
 
+/// Dataclass attributes cannot share names with the selection helpers.
+pub fn shadowsPythonSelection(name: []const u8) bool {
+    return std.mem.eql(u8, name, "field_index") or std.mem.eql(u8, name, "KEY_FIELD_MASK") or
+        std.mem.eql(u8, name, "deserialize_selected");
+}
+
 /// A flat, non-empty struct fits a 64-bit mask. Otherwise use the full codec.
 pub fn usesFieldMask(s: *const ir.Struct) bool {
     return s.base == null and s.members.len > 0 and s.members.len <= 64;

@@ -9,6 +9,12 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Selective CDR decoding for Rust topics.** Select fields in one pass with
+  `field_index`, `KEY_FIELD_MASK` and `deserialize_selected`. Key projection and
+  hashing skip non-key fields on supported layouts.
+- **Plugin requests report field mask support.** Check `has_field_mask` on each
+  struct before generating selective reads. A missing flag means plugins
+  should use the full decoder for compatibility with older generators.
 - **Selective CDR decoding for Python topics.** Final and appendable non-nested Python
   structs now emit `KEY_FIELD_MASK`, `field_index`, and `deserialize_selected` (with
   subclasses opting out of selection hiding inherited base helpers).
