@@ -42,7 +42,16 @@ forwarded to `zidl`'s stderr.
   - `items`: top-level modules, declarations, and constants in source order
   - `type_table`: flat `qualified_name -> TypeDecl` lookup map (including imported types)
 
-Every struct carries `has_key` and `has_type_metadata`. `has_type_metadata`
+Every struct carries `has_key`, `has_field_mask` and `has_type_metadata`.
+
+`has_field_mask` tells plugins when they can request individual fields with
+the backend's 64-bit selective decoder. It requires type support and a final
+or appendable, non-nested struct with no base and 1–64 members. It is false
+inside interfaces and for Python fields that shadow selection helpers.
+When false or missing, use full decoding. Some backends still emit helpers
+that fall back to full decoding for layouts that cannot use a mask.
+
+`has_type_metadata`
 says whether the core backend emits the struct's XTypes TypeInformation and
 TypeObjects constants, which a wrapper registers with the type's support. It
 is false:
@@ -54,9 +63,9 @@ is false:
 A derived struct can be false while its base is true. Some backends then hide
 the inherited constants, so check the field instead of looking the constants
 up by name. For an imported type, the field describes the imported file's
-output with the same options. With `--plugin-only` it still describes a core
-backend run with the same options. Older zidl releases leave the field out;
-treat a missing field as false.
+output with the same options. The same rule applies to `has_field_mask`.
+With `--plugin-only` both flags describe a core backend run with the same
+options. Treat either missing flag from older zidl releases as false.
 
 Every struct member, union case, and typedef carries both `type` (as written)
 and `resolved_type` (with dimensionless typedef chains expanded). Integer

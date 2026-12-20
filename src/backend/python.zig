@@ -1505,9 +1505,7 @@ const Generator = struct {
     // Preserve existing IDL attributes and use the ordinary codec in that case.
     fn supportsPythonSelection(s: *const ir.Struct, fields: []const canonical.Field) bool {
         if (!interface.supportsSelection(s)) return false;
-        for ([_][]const u8{ "field_index", "KEY_FIELD_MASK", "deserialize_selected" }) |name| {
-            if (hasFieldNamed(fields, name)) return false;
-        }
+        for (fields) |f| if (interface.shadowsPythonSelection(f.member.name)) return false;
         return true;
     }
 

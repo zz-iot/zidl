@@ -121,6 +121,8 @@ pub fn serializeRequest(alloc: std.mem.Allocator, ctx: RequestContext) ![]u8 {
     defer interfaces.deinit(alloc);
     try writeSpec(.{
         .alloc = alloc,
+        .language = ctx.language,
+        .no_typesupport = ctx.options.no_typesupport,
         // Outside Zig the constants come with the type support.
         .no_typeobject_support = ctx.options.no_typeobject_support or
             ctx.options.profile == .xrce or
@@ -167,6 +169,8 @@ fn writeOptions(jw: *std.json.Stringify, opts: backend.Options) !void {
 /// What writing a type declaration needs beyond the declaration.
 const DeclContext = struct {
     alloc: std.mem.Allocator,
+    language: []const u8,
+    no_typesupport: bool,
     /// Whether the core backend leaves out TypeObject constants.
     no_typeobject_support: bool,
     /// `has_type_metadata` of each struct written: a struct is written in
@@ -179,15 +183,28 @@ const DeclContext = struct {
     /// filled by `writeSpec` before any struct is written.
     interfaces: *std.StringHashMapUnmanaged(void),
 
-    fn hasTypeMetadata(dc: DeclContext, s: *const ir.Struct) !bool {
-        if (dc.no_typeobject_support) return false;
+    fn insideInterface(dc: DeclContext, s: *const ir.Struct) bool {
         // Backends disagree on whether a struct declared inside an interface
-        // gets constants, and some don't generate it at all. No module shares
+        // gets helpers, and some don't generate it at all. No module shares
         // an interface's qualified name (the analyzer rejects it), so a prefix
         // match means the struct is nested in that interface.
         if (std.mem.lastIndexOf(u8, s.qualified_name, "::")) |i| {
-            if (dc.interfaces.contains(s.qualified_name[0..i])) return false;
+            return dc.interfaces.contains(s.qualified_name[0..i]);
         }
+        return false;
+    }
+
+    fn hasFieldMask(dc: DeclContext, s: *const ir.Struct) bool {
+        if (dc.no_typesupport or dc.insideInterface(s) or !backend.supportsSelection(s) or !backend.usesFieldMask(s)) return false;
+        // usesFieldMask excludes inheritance, so these are all the fields.
+        if (std.mem.eql(u8, dc.language, "python")) {
+            for (s.members) |m| if (backend.shadowsPythonSelection(m.name)) return false;
+        }
+        return true;
+    }
+
+    fn hasTypeMetadata(dc: DeclContext, s: *const ir.Struct) !bool {
+        if (dc.no_typeobject_support or dc.insideInterface(s)) return false;
         if (dc.metadata_cache.get(s)) |known| return known;
         const has = try dc.registry.describes(s);
         try dc.metadata_cache.put(dc.alloc, s, has);
@@ -343,6 +360,7 @@ fn writeTypeDecl(dc: DeclContext, jw: *std.json.Stringify, td: ir.TypeDecl) anye
             try jw.objectField("base");
             if (s.base) |b| try jw.write(ir.typeDeclQualifiedName(b)) else try jw.write(null);
             try fieldBool(jw, "has_key", structHasKey(s));
+            try fieldBool(jw, "has_field_mask", dc.hasFieldMask(s));
             // Whether the core backend emits the struct's TypeInformation and
             // TypeObjects, for a wrapper to register with its type support.
             try fieldBool(jw, "has_type_metadata", try dc.hasTypeMetadata(s));
@@ -1031,6 +1049,7 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     const parser_mod = @import("../parser.zig");
     const semantic_mod = @import("../semantic/root.zig");
     const src =
+        \\@appendable struct GlobalSample { long id; };
         \\module Demo {
         \\  typedef unsigned long long U64;
         \\  typedef long Matrix[2][3];
@@ -1047,6 +1066,9 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
         \\  const char C_CH = 'A';
         \\  const wchar C_WCH = L'Z';
         \\  const string C_STR = "hi";
+        \\  @final struct Collision { long field_index; };
+        \\  @mutable struct MutableSample { long id; };
+        \\  @nested struct NestedSample { long id; };
         \\  const wstring C_WSTR = L"yo";
         \\  const Color C_ENUM = RED;
         \\  typedef fixed<10, 2> Price;
@@ -1135,6 +1157,10 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
     try std.testing.expectEqualStrings("cpp", root.get("language").?.string);
     try std.testing.expectEqualStrings("true", root.get("plugin_options").?.object.get("views").?.string);
     const type_table = root.get("spec").?.object.get("type_table").?.object;
+    const first = root.get("spec").?.object.get("items").?.array.items[0].object;
+    try std.testing.expectEqualStrings("GlobalSample", first.get("name").?.string);
+    try std.testing.expect(first.get("has_field_mask").?.bool);
+    try std.testing.expect(type_table.get("GlobalSample").?.object.get("has_field_mask").?.bool);
     try std.testing.expect(type_table.get("Demo::Reading") != null);
     try std.testing.expect(type_table.get("Demo::U64") != null);
     try std.testing.expect(type_table.get("Demo::Choice") != null);
@@ -1178,6 +1204,27 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
         const tt = req.value.object.get("spec").?.object.get("type_table").?.object;
         try std.testing.expectEqual(case[2], tt.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
     }
+
+    for ([_][]const u8{ "rust", "python", "zig", "java", "c", "cpp" }) |lang| {
+        const bytes = try serializeRequest(alloc, .{
+            .zidl_version = "dev",
+            .language = lang,
+            .input_stem = "reading",
+            .input_path = "idl/reading.idl",
+            .options = .{ .input_stem = "reading", .no_typeobject_support = true },
+            .spec = &ir_spec,
+        });
+        defer alloc.free(bytes);
+        var req = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
+        defer req.deinit();
+        const tt = req.value.object.get("spec").?.object.get("type_table").?.object;
+        try std.testing.expect(tt.get("Demo::Base").?.object.get("has_field_mask").?.bool);
+        try std.testing.expectEqual(!std.mem.eql(u8, lang, "python"), tt.get("Demo::Collision").?.object.get("has_field_mask").?.bool);
+        for ([_][]const u8{ "Demo::Reading", "Demo::Service::Arg", "Demo::MutableSample", "Demo::NestedSample" }) |name| {
+            try std.testing.expect(!tt.get(name).?.object.get("has_field_mask").?.bool);
+        }
+    }
+    try std.testing.expect(!no_to_table.get("Demo::Base").?.object.get("has_field_mask").?.bool);
 
     // XRCE profile also suppresses TypeObject metadata even when called directly.
     {
