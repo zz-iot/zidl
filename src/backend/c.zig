@@ -704,9 +704,6 @@ const Generator = struct {
         try self.print("{s}{s}int {s}_deserialize(ZidlCdrReader *_r, {s} *_v);\n", .{ em, sp, c_name, c_name });
         try self.write("/* Structural traversal only; success is not sample admission. */\n");
         try self.print("{s}{s}int {s}_skip(ZidlCdrReader *_r);\n", .{ em, sp, c_name });
-        // Keyless structs still get these prototypes when wrappers were
-        // requested -- see the matching `else if` in emitStructFns, which
-        // emits trivial (constant-zero-hash) bodies for them.
         if (!self.opts.c_no_free or !structHasSequenceFields(s)) {
             try self.write("/* Checked ordinary decode and hash; output is untouched on failure. */\n");
             try self.print("{s}{s}int {s}_process_sample_from_cdr(const uint8_t *, size_t, int key_only, uint8_t hash[16]);\n", .{ em, sp, c_name });
@@ -3053,7 +3050,9 @@ const CdrGenerator = struct {
             defer self.alloc.free(name);
             try cdr_skip.emitReadFunction(self, name, c_name, true, if (appendable and !fallback) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         }
-        try self.printI("*_v = ({s}){{0}};\n", .{c_name});
+        if (s.members.len > 0 or s.base != null) {
+            try self.printI("*_v = ({s}){{0}};\n", .{c_name});
+        }
         if (fallback) {
             try self.writeI("(void)_want;\n");
             try self.printI("return {s}_deserialize(_r, _v);\n", .{c_name});
@@ -7544,4 +7543,11 @@ test "c_backend: a constant default too long for its bounded string is refused" 
     try testing.expectError(error.DefaultStringTooLong, testGenCdr(
         \\module M { const string NAME = "toolong"; struct T { @default(NAME) string<3> b; }; };
     , "m"));
+}
+
+test "c_backend: empty struct deserialize_selected omits invalid zero compound literal" {
+    var out = try testGenCdr("struct Empty {};", "empty");
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "Empty_deserialize_selected"));
+    try testing.expect(!has(out.items, "*_v = (Empty){0};"));
 }

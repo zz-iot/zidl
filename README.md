@@ -36,7 +36,7 @@ zig build -Doptimize=ReleaseFast  # optimised release build
 |---|---|
 | `<file> [<file>...]` | Input IDL file(s) |
 | `-o <dir>` | Output directory |
-| `-b <backend>` | Target language (`c`, `cpp`, `java`, `zig`) |
+| `-b <backend>` | Target language (`c`, `cpp`, `java`, `python`, `rust`, `zig`) |
 | `-I <dir>` | Preprocessor include path (repeatable) |
 | `-D <MACRO>[=value]` | Define preprocessor macro (repeatable) |
 | `-E` | Preprocess only; emit expanded IDL |

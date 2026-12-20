@@ -123,6 +123,7 @@ pub fn serializeRequest(alloc: std.mem.Allocator, ctx: RequestContext) ![]u8 {
         .alloc = alloc,
         // Outside Zig the constants come with the type support.
         .no_typeobject_support = ctx.options.no_typeobject_support or
+            ctx.options.profile == .xrce or
             (ctx.options.no_typesupport and !std.mem.eql(u8, ctx.language, "zig")),
         .metadata_cache = &metadata_cache,
         .registry = &registry,
@@ -1176,6 +1177,23 @@ test "serializeRequest encodes full IR constructs and inferCoreFiles covers all 
         defer req.deinit();
         const tt = req.value.object.get("spec").?.object.get("type_table").?.object;
         try std.testing.expectEqual(case[2], tt.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
+    }
+
+    // XRCE profile also suppresses TypeObject metadata even when called directly.
+    {
+        const bytes = try serializeRequest(alloc, .{
+            .zidl_version = "0.5.5",
+            .language = "zig",
+            .input_stem = "reading",
+            .input_path = "idl/reading.idl",
+            .options = .{ .input_stem = "reading", .profile = .xrce },
+            .spec = &ir_spec,
+        });
+        defer alloc.free(bytes);
+        var req = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
+        defer req.deinit();
+        const tt = req.value.object.get("spec").?.object.get("type_table").?.object;
+        try std.testing.expect(!tt.get("Demo::Base").?.object.get("has_type_metadata").?.bool);
     }
 
     // inferCoreFiles coverage across all backends + flags

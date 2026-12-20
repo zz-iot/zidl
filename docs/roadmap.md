@@ -50,7 +50,7 @@ Features*.
   `concurrency-reference-support` branch, not in `main`; it is not a supported ABI.
   Needed by zzdds only for its advanced concurrency extension objects (runtime owners/refs,
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
-  stay outside zidl; plugin extraction remains the separate later project below.
+  stay outside zidl via the subprocess plugin protocol.
 
 - **Boolean union switch in Java** remains a backend limitation (`java.zig:1052`).
 - **`--generate-interfaces` without `--generate-c-api` / an impl override** — richer-than-
@@ -392,8 +392,8 @@ The zzdds repository maintains typed topic wrappers for all six backends.
 
 Zidl and zzdds now consume `zidl_cdr` and `zidl_bindings` directly. The
 transitional `zidl-rt` package and `zidl_rt` export have been removed. The old C
-codec remains only as a test reference. Shared Java runtime extraction is a
-separate pending effort.
+codec remains only as a test reference. The shared Java CDR runtime (`zidl-cdr-java`)
+has also been extracted under `packages/zidl-cdr-java`.
 
 ## Deferred / Out of Scope
 

@@ -773,7 +773,7 @@ pub fn build(b: *std.Build) void {
             // javac requires the split filename to match the prefixed public class.
             for ([_]bool{ false, true }) |split| {
                 const gen = gens.run();
-                gen.addArgs(&.{ "-b", "java", "--type-prefix", "Pfx" });
+                gen.addArgs(&.{ "-b", "java", "--type-prefix", "Pfx", "--generate-interfaces" });
                 if (split) gen.addArg("--split-files");
                 gen.addArg("-o");
                 const generated = gen.addOutputDirectoryArg("java-prefix");
@@ -783,7 +783,12 @@ pub fn build(b: *std.Build) void {
                 if (split) {
                     compile_java.addFileArg(generated.path(b, "PrefixCdrUtils.java"));
                     compile_java.addFileArg(generated.path(b, "PfxMsg.java"));
-                } else compile_java.addFileArg(generated.path(b, "Prefix.java"));
+                    compile_java.addFileArg(generated.path(b, "PfxService.java"));
+                    compile_java.addFileArg(generated.path(b, "PfxServiceImpl.java"));
+                } else {
+                    compile_java.addFileArg(generated.path(b, "Prefix.java"));
+                    compile_java.addFileArg(generated.path(b, "PfxServiceImpl.java"));
+                }
                 java_validation_step.dependOn(&compile_java.step);
             }
             for (0..3) |mode| {

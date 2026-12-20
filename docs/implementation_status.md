@@ -222,7 +222,7 @@ Key behavior:
   The full pipeline (preprocess → parse → semantic → IR → backend) runs once per
   file; types defined in one input file are not visible to another.
 - `-E` flag: preprocess only, emit expanded IDL to stdout, exit.
-- Backend selection: `-b c` / `-b cpp` / `-b java` / `-b zig`.
+- Backend selection: `-b c` / `-b cpp` / `-b java` / `-b python` / `-b rust` / `-b zig`.
 - `--split-files`: passed through to backend; semantics are backend-specific.
 - `SOURCE_DATE_EPOCH`: when set, drives deterministic UTC `__DATE__` / `__TIME__`
   expansion in the preprocessor; invalid values are rejected before generation.
