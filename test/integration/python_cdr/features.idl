@@ -78,6 +78,42 @@ module PyFeat {
         @id(20) case L'\u03a9': string omega_val;
     };
 
+    @final struct Collision { @key long id; long field_index; };
+
+    @final struct Frame {
+        @key unsigned long camera_id;
+        sequence<octet, 49152> jpeg_data;
+        @key unsigned short version;
+        boolean flag;
+    };
+
+    @final struct Detail {
+        @optional string<12> note;
+        wstring<12> label;
+        fixed<9, 2> cost;
+        Bits flags;
+        Guid identity;
+    };
+
+    @appendable struct Projection {
+        octet lead;
+        sequence<double> values;
+        sequence<Detail> details;
+        long matrix[2][2];
+        map<string, sequence<long> > entries;
+        BoolUnion choice;
+        EnumUnion state;
+        @optional long long counter;
+        @default(7) long from;
+    };
+
+    @mutable struct MutableValue { @id(1) long value; };
+    @final struct Envelope {
+        MutableValue item;
+        MutUnion choice;
+        long tail;
+    };
+
     @final struct ShortKey {
         @key unsigned long id;
         @key string<4> tag;

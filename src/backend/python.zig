@@ -1475,8 +1475,208 @@ const Generator = struct {
         try self.writeI("return cls.deserialize(_r)\n");
         self.depth -= 1;
 
+        try self.emitSkipHeader(ext);
+        if (ext != .mutable) {
+            if (all_fields.len == 0) try self.writeI("pass\n");
+            for (all_fields) |f| try self.emitSkipField(f);
+        }
+        self.depth -= 1;
+
+        if (supportsPythonSelection(s, all_fields)) {
+            try self.write("\n");
+            try self.emitSelection(s, py_name, all_fields);
+        }
+
         // ── Key-holder, wire key-only, hash, projection, checked ────────
         try self.emitStructKeyMethods(s, py_name, all_fields, key_fields_wire, has_key, key_supported);
+    }
+
+    // A dataclass field and a helper of the same name cannot coexist.
+    // Preserve existing IDL attributes and use the ordinary codec in that case.
+    fn supportsPythonSelection(s: *const ir.Struct, fields: []const canonical.Field) bool {
+        if (!interface.supportsSelection(s)) return false;
+        for (fields) |f| {
+            for ([_][]const u8{ "field_index", "KEY_FIELD_MASK", "deserialize_selected" }) |name| {
+                if (std.mem.eql(u8, f.member.name, name)) return false;
+            }
+        }
+        return true;
+    }
+
+    fn emitSelection(self: *Generator, s: *const ir.Struct, name: []const u8, fields: []const canonical.Field) !void {
+        const masked = interface.usesFieldMask(s);
+        var key_mask: u64 = 0;
+        if (masked) {
+            for (fields, 0..) |f, i| {
+                if (f.member.annotations.is_key) key_mask |= @as(u64, 1) << @intCast(i);
+            }
+        }
+        try self.printI("KEY_FIELD_MASK: ClassVar[int] = {d}\n\n", .{key_mask});
+        try self.writeI("@staticmethod\n");
+        try self.writeI("def field_index(name: str) -> int:\n");
+        self.depth += 1;
+        if (masked) {
+            for (fields, 0..) |f, i| {
+                try self.printI("if name == \"{s}\": return {d}\n", .{ f.member.name, i });
+            }
+        }
+        try self.writeI("return -1\n\n");
+        self.depth -= 1;
+        try self.writeI("@classmethod\n");
+        try self.printI("def deserialize_selected(cls, _r: zidl_cdr.CdrReader, field_mask: int) -> {s}:\n", .{name});
+        self.depth += 1;
+        defer self.depth -= 1;
+        try self.writeI("\"\"\"Project fields from one full sample. Skipped content is not validated.\"\"\"\n");
+        if (!masked) return self.writeI("return cls.deserialize(_r)\n");
+        try self.writeI("_out = cls()\n");
+        const delimited = s.annotations.extensibility == .appendable;
+        if (delimited) {
+            try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
+            self.depth += 1;
+        }
+        for (fields, 0..) |f, i| {
+            try self.printI("if field_mask & (1 << {d}):\n", .{i});
+            self.depth += 1;
+            try self.emitReadStructField(f.member.*, f.id);
+            self.depth -= 1;
+            try self.writeI("else:\n");
+            self.depth += 1;
+            try self.emitSkipField(f);
+            self.depth -= 1;
+        }
+        if (delimited) self.depth -= 1;
+        try self.writeI("return _out\n");
+    }
+
+    // A nested aggregate needs its own traversal even if it is not a topic.
+    // Calling through the generated type also handles recursive sequences.
+    fn emitSkipHeader(self: *Generator, ext: ir.Extensibility) !void {
+        try self.write("\n");
+        try self.writeI("@staticmethod\n");
+        try self.writeI("def _skip_cdr(_r: zidl_cdr.CdrReader) -> None:\n");
+        self.depth += 1;
+        if (ext == .mutable) {
+            try self.writeI("_r.require_xcdr2_mutable()\n");
+            try self.writeI("with _r.dheader_scope():\n");
+            self.depth += 1;
+            try self.writeI("return\n");
+            self.depth -= 1;
+        } else if (ext == .appendable) {
+            try self.writeI("if _r.version == zidl_cdr.XcdrVersion.XCDR2:\n");
+            self.depth += 1;
+            try self.writeI("with _r.dheader_scope():\n");
+            self.depth += 1;
+            try self.writeI("return\n");
+            self.depth -= 2;
+        }
+    }
+
+    fn emitSkipField(self: *Generator, f: canonical.Field) !void {
+        if (f.member.annotations.is_optional) {
+            try self.printI("with _r.optional_scope({d}) as _present:\n", .{f.id});
+            self.depth += 1;
+            try self.writeI("if _present:\n");
+            self.depth += 1;
+        }
+        try self.emitSkipValue(f.member.type_ref, f.member.dimensions);
+        if (f.member.annotations.is_optional) self.depth -= 2;
+    }
+
+    fn emitSkipValue(self: *Generator, tr: ir.TypeRef, dims: []const u64) anyerror!void {
+        if (dims.len == 0 and cdr_skip.arrayTypedefOf(tr) == null) return self.emitSkipType(cdr_skip.resolveAlias(tr));
+        const flat = try self.collectFlatArrayDims(tr, dims);
+        defer self.alloc.free(flat.dims);
+        const framed = !cdr_skip.isPrimitiveElement(flat.elem);
+        if (framed) {
+            try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
+            self.depth += 1;
+        }
+        if (cdr_skip.typeRefPrimWireSize(flat.elem)) |size| {
+            if (size > 1) try self.printI("_r.align({d})\n", .{size});
+            try self.ind();
+            try self.print("_r.skip({d}", .{size});
+            for (flat.dims) |n| try self.print(" * {d}", .{n});
+            try self.write(")\n");
+        } else {
+            for (flat.dims) |n| {
+                try self.printI("for _ in range({d}):\n", .{n});
+                self.depth += 1;
+            }
+            try self.emitSkipType(flat.elem);
+            self.depth -= flat.dims.len;
+        }
+        if (framed) self.depth -= 1;
+    }
+
+    fn emitSkipType(self: *Generator, tr: ir.TypeRef) anyerror!void {
+        if (cdr_skip.typeRefPrimWireSize(tr)) |size| {
+            if (size > 1) try self.printI("_r.align({d})\n", .{size});
+            return self.printI("_r.skip({d})\n", .{size});
+        }
+        switch (tr) {
+            .string, .wstring => |bound| {
+                // Existing readers check the span and terminator. Measure from
+                // the aligned length word to enforce the IDL bound as well.
+                if (bound != null) {
+                    try self.writeI("_r.align(4)\n");
+                    try self.writeI("_start = _r.pos\n");
+                }
+                try self.printI("_r.skip_{s}()\n", .{if (tr == .wstring) "wstring" else "string"});
+                if (bound) |n| {
+                    const limit = if (tr == .wstring) 4 + 2 * @as(u64, n) else 5 + @as(u64, n);
+                    try self.printI("if _r.pos - _start > {d}:\n", .{limit});
+                    self.depth += 1;
+                    try self.writeI("raise zidl_cdr.CdrBoundsError(\"skipped string exceeds bound\")\n");
+                    self.depth -= 1;
+                }
+            },
+            .fixed_pt => |fp| try self.printI("_r.skip({d})\n", .{fp.digits / 2 + 1}),
+            .sequence => |seq| try self.emitSkipCollection(seq.element.*, null, seq.bound),
+            .map => |mp| try self.emitSkipCollection(mp.key.*, mp.value.*, mp.bound),
+            .named => |td| switch (td) {
+                .struct_, .union_ => {
+                    const q = try qualifiedToPy(self.alloc, ir.typeDeclQualifiedName(td), self.opts.type_prefix, true);
+                    defer self.alloc.free(q);
+                    // Imported modules may have been generated before selection.
+                    try self.printI("getattr({0s}, \"_skip_cdr\", {0s}.deserialize)(_r)\n", .{q});
+                },
+                .bitset => |bs| try self.printI("_r.{s}()\n", .{unsignedReadFn(backingIntWidthForBits(bitsetTotalBits(bs)))}),
+                else => return error.UnsupportedOpaqueCdrValue,
+            },
+            else => return error.UnsupportedDynamicCdrValue,
+        }
+    }
+
+    fn emitSkipCollection(self: *Generator, elem: ir.TypeRef, value: ?ir.TypeRef, bound: ?u64) !void {
+        const framed = !cdr_skip.isPrimitiveElement(elem) or (value != null and !cdr_skip.isPrimitiveElement(value.?));
+        if (framed) {
+            try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
+            self.depth += 1;
+        }
+        const min_size = if (value != null) 1 else minElemWireSize(elem);
+        if (bound) |n| {
+            try self.printI("_count = _r.read_count(bound={d}, elem_min_size={d})\n", .{ n, min_size });
+        } else {
+            try self.printI("_count = _r.read_count(elem_min_size={d})\n", .{min_size});
+        }
+        const width = if (value == null) cdr_skip.typeRefPrimWireSize(cdr_skip.resolveAlias(elem)) else null;
+        if (width) |size| {
+            // Empty sequences have no element alignment padding.
+            if (size > 1) {
+                try self.writeI("if _count:\n");
+                self.depth += 1;
+                try self.printI("_r.align({d})\n", .{size});
+                self.depth -= 1;
+            }
+            try self.printI("_r.skip(_count * {d})\n", .{size});
+        } else {
+            try self.writeI("for _ in range(_count):\n");
+            self.depth += 1;
+            try self.emitSkipValue(elem, &.{});
+            if (value) |v| try self.emitSkipValue(v, &.{});
+            self.depth -= 1;
+        }
+        if (framed) self.depth -= 1;
     }
 
     fn emitStructKeyMethods(
@@ -1714,6 +1914,9 @@ const Generator = struct {
         }
         self.depth -= 1;
 
+        // Only project full wire samples. Checked admission below must
+        // still decode all fields, including those outside the key mask.
+        const project = supportsPythonSelection(s, all_fields) and interface.usesFieldMask(s);
         // compute_key_hash_from_cdr
         try self.write("\n");
         try self.writeI("@classmethod\n");
@@ -1721,6 +1924,9 @@ const Generator = struct {
         self.depth += 1;
         if (!has_key) {
             try self.writeI("return b\"\\x00\" * 16\n");
+        } else if (project) {
+            try self.writeI("_r = zidl_cdr.CdrReader.from_bytes(payload)\n");
+            try self.writeI("return cls.deserialize_selected(_r, cls.KEY_FIELD_MASK).compute_key_hash()\n");
         } else {
             try self.writeI("return cls.from_cdr(payload).compute_key_hash()\n");
         }
@@ -1745,7 +1951,7 @@ const Generator = struct {
         try self.writeI("def project_key_from_cdr(cls, payload: bytes | bytearray | memoryview) -> bytes:\n");
         self.depth += 1;
         try self.writeI("_r = zidl_cdr.CdrReader.from_bytes(payload)\n");
-        try self.writeI("_v = cls.deserialize(_r)\n");
+        try self.writeI(if (project) "_v = cls.deserialize_selected(_r, cls.KEY_FIELD_MASK)\n" else "_v = cls.deserialize(_r)\n");
         try self.writeI("_w = zidl_cdr.CdrWriter(version=_r.version, order=_r.order)\n");
         try self.writeI("_w.write_encap_header(cls.EXTENSIBILITY)\n");
         try self.writeI("_v.serialize_key(_w)\n");
@@ -2101,6 +2307,20 @@ const Generator = struct {
                 self.depth -= 1;
                 try self.writeI("return cls(_d, _val)\n");
             },
+        }
+        self.depth -= 1;
+
+        try self.emitSkipHeader(ext);
+        if (ext != .mutable) {
+            try self.emitReadTypeRef(u.discriminant, "_d");
+            for (u.cases, 0..) |cas, i| {
+                const cond = try self.unionCaseCondition(u, cas, "_d");
+                defer self.alloc.free(cond);
+                try self.printI("{s} {s}:\n", .{ if (i == 0) "if" else "elif", cond });
+                self.depth += 1;
+                try self.emitSkipValue(cas.type_ref, cas.dimensions);
+                self.depth -= 1;
+            }
         }
         self.depth -= 1;
 
@@ -3319,6 +3539,51 @@ test "python: full typesupport emits zidl_cdr API check, codecs, and key hash" {
     try testing.expect(std.mem.indexOf(u8, out, "KEY_HASH_FORCE_MD5: ClassVar[bool] = True") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def compute_key_hash(self) -> bytes:") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def process_sample_from_cdr(") != null);
+}
+
+test "python: field mask limit, key bit 63 and full decode fallback" {
+    const alloc = testing.allocator;
+    for ([_]usize{ 64, 65 }) |count| {
+        var src = std.ArrayList(u8).empty;
+        defer src.deinit(alloc);
+        try src.appendSlice(alloc, "@final struct Wide {");
+        for (0..count) |i| {
+            try src.print(alloc, "{s}long f{d};", .{ if (i == 63) "@key " else "", i });
+        }
+        try src.appendSlice(alloc, "};");
+        const code = try genPy(alloc, src.items, .{ .input_stem = "wide" });
+        defer alloc.free(code);
+        if (count == 64) {
+            try testing.expect(std.mem.indexOf(u8, code, "KEY_FIELD_MASK: ClassVar[int] = 9223372036854775808") != null);
+            try testing.expect(std.mem.indexOf(u8, code, "if field_mask & (1 << 63)") != null);
+        } else {
+            try testing.expect(std.mem.indexOf(u8, code, "KEY_FIELD_MASK: ClassVar[int] = 0") != null);
+            try testing.expect(std.mem.indexOf(u8, code, "if field_mask") == null);
+            try testing.expect(std.mem.indexOf(u8, code, "return cls.deserialize(_r)") != null);
+        }
+    }
+}
+
+test "python: selective traversal of nested types, aliases and nonprimitive arrays" {
+    const src =
+        \\@nested @final struct Inner { wstring<8> name; };
+        \\typedef Inner Row[2];
+        \\@appendable struct Outer {
+        \\    @key long id;
+        \\    Row rows[3];
+        \\    sequence<long long, 4> values;
+        \\    map<string, Inner, 8> records;
+        \\    sequence<octet> blob;
+        \\    long double decimals[2];
+        \\};
+    ;
+    const out = try genPy(testing.allocator, src, .{ .input_stem = "select", .type_prefix = "P_" });
+    defer testing.allocator.free(out);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "def deserialize_selected("));
+    for ([_][]const u8{
+        "getattr(P_Inner, \"_skip_cdr\", P_Inner.deserialize)(_r)", "_r.skip_wstring()",                       "_r.skip(16 * 2)",
+        "_r.read_count(bound=4, elem_min_size=8)",                  "_r.read_count(bound=8, elem_min_size=1)", "cls.deserialize_selected(_r, cls.KEY_FIELD_MASK)",
+    }) |line| try testing.expect(std.mem.indexOf(u8, out, line) != null);
 }
 
 test "python: keyword escaping and dynamic codec rejection" {

@@ -12,6 +12,95 @@ import subprocess
 import sys
 
 
+def test_selection(types, cdr):
+    from unittest import TestCase
+    from unittest.mock import patch
+
+    raises = TestCase().assertRaises
+    frame = types.Frame(camera_id=123, jpeg_data=b"x" * 49152, version=6, flag=True)
+    assert types.Frame.KEY_FIELD_MASK == 0b0101
+    assert types.Frame.field_index("version") == 2
+    assert types.Frame.field_index("missing") == -1
+    assert types.Projection.field_index("from") == 8
+    assert types.Projection.KEY_FIELD_MASK == 0
+    assert not hasattr(types.MutableValue, "deserialize_selected")
+    collision = types.Collision(id=10, field_index=23)
+    assert types.Collision.from_cdr(collision.to_cdr()) == collision
+    assert collision.compute_key_hash_from_cdr(collision.to_cdr()) == collision.compute_key_hash()
+
+    def project(sample, mask, version, order):
+        raw = sample.to_cdr(version=version, order=order)
+        reader = cdr.CdrReader.from_bytes(memoryview(raw + b"sentinel"))
+        result = sample.deserialize_selected(reader, mask)
+        assert reader.read_raw_bytes(reader.remaining) == b"sentinel"
+        return result
+
+    for version in (1, 2):
+        for order in (cdr.ByteOrder.BIG, cdr.ByteOrder.LITTLE):
+            raw = frame.to_cdr(version=version, order=order)
+            key = types.Frame(camera_id=123, version=6)
+            writer = cdr.CdrWriter(version=version, order=order)
+            writer.write_encap_header(frame.EXTENSIBILITY)
+            frame.serialize_key(writer)
+            with patch.object(cdr.CdrReader, "read_octet_sequence", side_effect=AssertionError):
+                assert project(frame, frame.KEY_FIELD_MASK, version, order) == key
+                assert project(frame, 0, version, order) == types.Frame()
+                assert frame.compute_key_hash_from_cdr(raw) == frame.compute_key_hash()
+                assert frame.project_key_from_cdr(raw) == writer.to_bytes()
+            assert project(frame, 0xf, version, order) == frame
+            assert frame.process_sample_from_cdr(writer.to_bytes(), True) == frame.compute_key_hash()
+
+            # Structural skips can ignore an invalid boolean, checked admission cannot.
+            bad = raw[:-1] + b"\\x02"
+            assert frame.deserialize_selected(cdr.CdrReader.from_bytes(bad), 1).camera_id == 123
+            with raises(cdr.CdrInvalidDataError):
+                frame.process_sample_from_cdr(bad)
+            with raises(cdr.CdrTruncatedError):
+                frame.deserialize_selected(cdr.CdrReader.from_bytes(raw[:-4]), 1)
+
+            obj = types.Projection(
+                lead=3, values=[1.25, 2.5],
+                details=[types.Detail(note="ok", label="Ω"), types.Detail()],
+                matrix=[[1, 2], [3, 4]], entries={"x": [4, 3], "y": []},
+                choice=types.BoolUnion(False, "ignored"),
+                state=types.EnumUnion(types.Status.WARN, "warning"),
+                counter=1234, from_=99,
+            )
+            assert project(obj, 0, version, order) == types.Projection()
+            assert project(obj, 1 << 8, version, order) == types.Projection(from_=99)
+            assert project(obj, 0x1ff, version, order) == obj
+            obj.values = []
+            obj.counter = None
+            assert project(obj, 1 << 8, version, order).from_ == 99
+            # Inherited types use the full codec even for the empty mask.
+            derived = types.Derived(tenant_id=17, name="inherited")
+            assert derived.field_index("name") == -1
+            assert project(derived, 0, version, order) == derived
+
+    # Extra appendable members are skipped within the declared DHEADER.
+    raw = bytearray(types.Projection(from_=42).to_cdr())
+    struct.pack_into("<I", raw, 4, len(raw) - 8 + 4)
+    reader = cdr.CdrReader.from_bytes(raw + b"moretail")
+    assert types.Projection.deserialize_selected(reader, 1 << 8).from_ == 42
+    assert reader.read_raw_bytes(4) == b"tail"
+    struct.pack_into("<I", raw, 4, 1)
+    with raises(cdr.CdrTruncatedError):
+        types.Projection.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0)
+
+    # A skipped bounded string still has to fit its declared wire bound.
+    raw = bytearray(types.ShortKey(tag="abcd").to_cdr())
+    struct.pack_into("<I", raw, 8, 6)
+    with raises(cdr.CdrBoundsError):
+        types.ShortKey.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0)
+
+    envelope = types.Envelope(types.MutableValue(10), types.MutUnion(1, 11), 12)
+    assert project(envelope, 4, 2, cdr.ByteOrder.LITTLE) == types.Envelope(tail=12)
+    raw = bytearray(frame.to_cdr())
+    struct.pack_into("<I", raw, 8, 49153)
+    with raises(cdr.CdrBoundsError):
+        frame.deserialize_selected(cdr.CdrReader.from_bytes(raw), 1)
+
+
 def main() -> int:
     if len(sys.argv) != 4:
         print("usage: test_features.py <zidl_cdr_src_dir> <generated_dir> <decl_only_dir>", file=sys.stderr)
@@ -38,6 +127,8 @@ def main() -> int:
 
     import zidl_cdr  # noqa: E402
     from features import PyFeat, OuterMod, IfaceOnlyMod  # noqa: E402
+
+    test_selection(PyFeat, zidl_cdr)
 
     # UTF-8 constant preservation
     assert PyFeat.UTF8_TAG == "caf\u00e9-\u03a9"
