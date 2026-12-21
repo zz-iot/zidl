@@ -10,4 +10,9 @@ module sample {
     };
     @mutable struct MutableNames { long KEY_FIELD_MASK; };
     @nested struct NestedNames { long fieldIndex; long deserializeSelected; };
+
+    bitset Pair { bitfield<4> a; bitfield<4> b; };
+    typedef Pair Alias;
+    @final struct Direct { Pair flags; };
+    @final struct Indirect { Alias flags; };
 };

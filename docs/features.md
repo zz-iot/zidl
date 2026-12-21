@@ -93,7 +93,7 @@ metadata availability.
 
 | Feature | Status |
 |---|---|
-| Bitsets | [Padding and allocator issues](roadmap.md#zig-backend) can prevent compilation. |
+| Bitsets | [Unnamed padding](roadmap.md#zig-backend) can prevent compilation. |
 | PL_CDR (RTPS ParameterList) | Only via `--zig-pl-cdr` flag; distinct from the default XCDR2 EMHEADER path |
 | TypeObject constants | Emitted for structs only; other types are in `type_objects` as dependencies |
 

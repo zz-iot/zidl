@@ -143,8 +143,6 @@ series and require a separate consumer-driven investigation. See
 
 ### Zig backend
 
-- **Bitset members** can make a generated reader discard an allocator it
-  also forwards to the bitset codec. Zig rejects this pointless discard.
 - **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;
   bitfield<4>; bitfield<4> c; }` becomes an 8-bit packed struct with `c` at bit 4 (the
   reserved bits are only a comment), while its codec bit-casts to `u12`, which does not

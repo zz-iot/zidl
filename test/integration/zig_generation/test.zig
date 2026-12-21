@@ -20,3 +20,24 @@ test "split root exposes types and allows names of omitted helpers" {
     try t.expect(@hasField(sample.MutableNames, "KEY_FIELD_MASK"));
     try t.expect(@hasField(sample.NestedNames, "deserializeSelected"));
 }
+
+test "direct and aliased bitset members forward the allocator in all readers" {
+    inline for (.{ sample.Direct, sample.Indirect }) |S| {
+        var buffer: [32]u8 = undefined;
+        var w = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, .little);
+        try w.writeEncapHeader();
+        try S.serialize(&w, .{ .flags = .{ .a = 3, .b = 10 } });
+        try t.expectEqualSlices(u8, &.{0xa3}, w.bytes()[4..]);
+        inline for (.{ S.deserializeInto, S.deserializeKeyValueInto }) |read| {
+            var r = try cdr.CdrReader.init(w.bytes());
+            var value: S = .{};
+            try read(&value, &r, t.allocator);
+            try t.expectEqual(3, value.flags.a);
+            try t.expectEqual(10, value.flags.b);
+        }
+        var r = try cdr.CdrReader.init(w.bytes());
+        var value: S = .{};
+        try S.deserializeSelected(&r, 1, &value, t.allocator);
+        try t.expectEqual(10, value.flags.b);
+    }
+}

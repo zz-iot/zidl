@@ -8889,13 +8889,9 @@ fn typeRefNeedsAllocator(tr: ir.TypeRef) bool {
         // forward allocator. Match emitSequenceElementRead's supported shapes.
         .sequence => |seq| seq.bound == null or sequenceElementUsesAllocator(seq.element.*),
         .named => |td| switch (td) {
-            // Conservatively: may have nested strings/seqs. A union case can
-            // just as easily own a string/sequence as a struct field can --
-            // omitting it here previously left a struct field's
-            // deserializeInto emitting a stale `_ = allocator;` discard right
-            // before actually using it (to forward into a union member's own
-            // deserializeInto), which fails to compile.
-            .struct_, .union_, .exception => true,
+            // The nested deserializeInto signature takes an allocator even
+            // for a bitset, whose codec never allocates.
+            .struct_, .union_, .exception, .bitset => true,
             .typedef => |t| typeRefNeedsAllocator(t.type_ref),
             else => false,
         },
@@ -8935,7 +8931,8 @@ fn typeRefIsCExternCompatible(tr: ir.TypeRef) bool {
         .map => false,
         .named => |td| switch (td) {
             .enum_ => true,
-            .bitmask, .bitset => true,
+            .bitmask => true,
+            .bitset => false, // A packed struct with inferred backing cannot be an extern field.
             .struct_ => |s| structIsCExternCompatible(s),
             .exception => |e| blk: {
                 for (e.members) |m| {
