@@ -1,43 +1,48 @@
 # Implementation Status and Design Notes
 
 > **Contributor reference.** This document is internal developer documentation:
-> per-source-file design notes, test counts, key invariants, and known limitations.
+> per-source-file design notes, verification targets, key invariants, and known limitations.
 > For the pipeline architecture and design decisions at each stage, see
 > [`architecture.md`](architecture.md). For what each backend generates and its
 > current feature coverage, see [`features.md`](features.md). For planned work see
 > [`roadmap.md`](roadmap.md); for the change history see [`../CHANGELOG.md`](../CHANGELOG.md);
 > for stable design decisions see [`decisions.md`](decisions.md).
 
-Current verification inventory:
-- `zig build test`: 783 tests passed (771 library tests, 1 CLI test, 11 Zig integration tests) plus golden-output comparison. C/C++/Java integration tests run separately via `zig build integration-test`.
-- `zig build integration-test`: compile-and-run integration for generated C, C++, and Java code.
-- `zig build interop-test`: 10 committed CDR interop vector tests.
-- `packages/zidl-cdr`: native codec tests.
-- `packages/zidl-bindings`: ownership, entity, allocator and authoring tests.
-- `packages/zidl-cdr/c-api`: C ABI/native agreement and C reference tests.
+See the [testing guide](testing.md) for build targets, runtime checks and
+toolchain prerequisites. Run `zig build test integration-test interop-test --summary all`
+to see the checks run, cached or skipped on your host.
+
+## Selective decoding
+
+All six backends can decode requested fields of keyed and keyless topics.
+In `src/backend/interface.zig`, `supportsSelection` identifies non-nested final
+and appendable structs. `usesFieldMask` checks that a struct has no base and
+1–64 members. A generated helper can fall back to full decoding for inherited
+or wider structs. Skipped fields do not receive complete validation.
+
+Plugins should use [`has_field_mask`](plugins.md) and fall back to full
+decoding when absent or false. This also covers disabled type support,
+structs inside interfaces and Python fields that shadow helper names.
 
 ---
 
 ## src/backend/c.zig
 
-**Output:** One `.h` file (declarations) + one `.c` file (CDR serialize/deserialize).
+Ordinary output pairs a `.h` header with a `_cdr.c` codec source file.
 
 **Key decisions:**
-- C structs map IDL struct members 1-to-1. No struct inheritance; base members
-  are manually inlined (base struct embedded as first field named `_base`).
-- `typedef struct _Foo { … } Foo;` pattern for all structs.
-- Enum: `typedef enum { … } Foo;` → CDR encodes as `uint32_t` always.
-- Sequence: `typedef struct { T* data; uint32_t size; uint32_t maximum; } FooSeq;`
+- `typedef struct Foo_s { … } Foo;` embeds an inherited base as `_base`.
+- Enumerations use `typedef enum`. The wire width follows `@bit_bound`.
+- Sequences contain `uint32_t _maximum`, `uint32_t _length`, `T *_buffer` and `bool _release`.
 - CDR serialize functions: `int Foo_serialize(ZidlCdrWriter* w, const Foo* v)`.
 - CDR deserialize functions: `int Foo_deserialize(ZidlCdrReader* r, Foo* v)`. Unbounded strings and sequences are heap-allocated by `zidl_cdr_read_string` / `zidl_cdr_read_seq_*` through the registered `ZidlAllocator` (libc `malloc` if none registered — see `zidl_cdr_set_allocator`); callers free them via `zidl_cdr_free_str` / `zidl_cdr_free_wstr` / `zidl_cdr_free`. The allocator is a single process-wide global; per-type / per-reader overrides are not supported.
 - Keyed structs emit `Foo_serialize_key`, `Foo_deserialize_key`, and
   `Foo_compute_key_hash`. Key hashes serialize keys as canonical PLAIN_CDR2
-  big-endian, then apply the RTPS <=16-byte padding / MD5 rule via `zidl-cdr`.
+  big-endian, then use the [maximum key size](features.md#key-serialization-all-backends) to select padding or MD5.
 - `@optional` members: `uint64_t _present` bitmask (bit N = optional member N, counted in declaration order). Max 64 per struct (error at codegen); `_has_NAME(p)` and `_set_NAME(p, v)` macros; `_set_` suppressed for array-backed members (fixed arrays and bounded strings/wstrings). Deserialize clears `_present` before reading.
-- `@default` on `@optional` members: emits `void Foo_apply_defaults(Foo *v)` that fills absent optional members with their IDL defaults. `@default` on non-optional members is rejected at codegen time (`error.DefaultOnNonOptionalNotSupportedInCBackend`).
-- Include guards: `#ifndef PREFIX_FOO_H` / `#define PREFIX_FOO_H` / `#endif`.
-
-**Tests:** 87.
+- `Foo_default` initializes fresh storage. Free owned fields before reinitializing.
+  `Foo_apply_defaults` overlays defaults on an existing value, replacing
+  non-optional fields with declared defaults and filling absent optional fields.
 
 ---
 
@@ -48,7 +53,8 @@ Current verification inventory:
 interface implementations.
 
 **Key decisions:**
-- C++11 target (formal/25-03-03 IDL4-native mapping).
+- C++11 baseline. Features such as `std::optional`, views, `--cpp-generate-impl` and PMR containers
+  require C++17. See the [C++ reference](backend_cpp.md).
 - Namespaces: IDL modules → C++ namespaces, nested correctly.
 - Structs: plain `struct` with public member fields, default member initializers.
 - Inheritance: `: public Base`.
@@ -56,42 +62,37 @@ interface implementations.
 - Strings: `std::string` for both unbounded and bounded variants (bound enforced
   at CDR serialize time; no separate C++ bounded-string type is generated; default
   allocator, or `std::pmr::string` with `--cpp-pmr-containers`).
-- Enums: `enum class Foo : uint32_t { … }`.
+- Scoped enums use an unsigned underlying type sized by `@bit_bound`.
 - Optional members: `std::optional<T>`.
 - Serialize/deserialize declared as C ABI-friendly free functions
   `Foo_serialize(w, &v)` / `Foo_deserialize(r, &v)` and defined in `_cdr.cpp`.
 - Keyed structs emit C ABI helpers `Foo_serialize_key`, `Foo_deserialize_key`,
   and `Foo_compute_key_hash` using the same canonical PLAIN_CDR2 big-endian key
   hash rule as C.
-- The C++ backend emits selective decoding helpers for final and appendable topics.
-- `--generate-interfaces` emits abstract interface classes plus C ABI-backed
-  `Impl` classes. Primitive and string operation signatures are adapted; richer
-  signatures still need explicit adapter support.
-- Generated C++ implementation classes now use the `FooImpl` suffix; older
-  generated output used `FooZigImpl`.
-- `@verbatim` annotations are preserved in the IR as raw annotations but are not
-  yet acted on by the C++ backend (planned: injection at `BEGIN_FILE`,
-  `BEFORE_DECLARATION`, etc. filtered by `language == "c++"` or `language == "*"`).
-
-**Tests:** 88.
+- `--generate-interfaces` generates abstract classes. C ABI adapters cover
+  scalar values, input strings, entities, supported structs and sequence
+  typedefs, and input listeners. The [roadmap](roadmap.md#c-backend-1)
+  lists remaining stubs.
 
 ---
 
 ## src/backend/java.zig
 
-**Output:** One `.java` file per top-level IDL module or one per type (split mode).
+Ordinary output wraps declarations in a class named after the input stem
+with the first letter capitalized. Modules become nested classes. Split
+output maps modules to packages and emits separate files for types.
+`--java-package` supplies a package prefix.
 
-**Key decisions:**
-- IDL4-to-Java mapping (formal/21-08-01 v1.0).
-- Modules → Java packages (`--java-package` prepended).
-- Structs → Java classes with public fields, default constructor, copy constructor.
-- Enums → Java `enum` with a numeric `value` field, `fromValue(int)` factory.
-- Sequences → `java.util.ArrayList<T>`.
-- CDR serialize/deserialize: `public static void serialize(ZidlCdrWriter w, T v)`
-  and `public static T deserialize(ZidlCdrReader r)`.
-- Keyed structs emit `serializeKey`, `deserializeKey`, `deserializeKeyInto`, and
-  `computeKeyHash`; MD5 uses `java.security.MessageDigest`.
-- JNI bridge: when `--generate-interfaces`, emits a `*Impl.java` class with
+- Structs have private fields, `get_name` and `set_name` accessors, a default
+  constructor and a member constructor for populated structs.
+- Enums expose `getValue()` and `valueOf(int)`. Sequences use `java.util.List<T>`
+  backed by `ArrayList`. Bitsets have integer storage and generated codecs.
+  Boolean unions dispatch with conditional expressions or branches.
+- The instance method `serialize(ByteBuffer, int, int)` and static
+  `deserializeFrom(ByteBuffer, int, int)` take a buffer, CDR base and XCDR
+  version. Generated code uses `packages/zidl-cdr-java`.
+- Keyed structs emit `serializeKey`, `deserializeKey` and `computeKeyHash`.
+- With `--generate-interfaces`, the backend emits implementation classes with
   `System.loadLibrary(jni_library)` plus a real native `<stem>_jni.c` bridge —
   entity params/returns are boxed/unboxed via `GetLongField`/`NewObject`
   against each `*Impl`'s `long ptr_` field (with multi-hop `_as_<Base>`
@@ -106,24 +107,44 @@ interface implementations.
   this backend can't yet marshal (a bare `sequence<T>` param not inside a
   struct) generate a Java stub throwing `UnsupportedOperationException`
   instead of a native call.
-- Both keyed and keyless final and appendable topics have `deserializeSelected`.
-- Package annotation: `package com.example;` header per file.
 
-**Tests:** 71 (`src/backend/java.zig`) plus a compiled-and-linked entity JNI
-integration test (`test/integration/java/`, run via `zig build
-integration-test`) that exercises real entity box/unbox against a
-hand-written native backing — not just golden-output text comparison.
+The JNI integration fixture in `test/integration/java/` tests entity boxing
+and unboxing against a native implementation.
+
+---
+
+## src/backend/python.zig
+
+The [Python backend](design/python-cdr-plan.md) generates Python 3.10+
+dataclasses, enums, unions, bitmasks, bitsets and XCDR1/XCDR2 codecs.
+`fixed<D,S>` maps to `decimal.Decimal`. Options include `--split-files`,
+`--python-package` and `--python-import-package`. The standard-library-only
+`zidl_cdr` runtime in `packages/zidl-cdr-python` exposes API level 3.
+
+`python_capi.zig` generates `abi3` extensions (`Py_LIMITED_API 0x030A0000`)
+with handle retirement outside the GIL and callbacks from native threads.
+
+---
+
+## src/backend/rust.zig
+
+The [Rust backend](design/rust-cdr-plan.md) emits owned values and XCDR1/XCDR2
+codecs with `--split-files` and `--no-typesupport` options. The dependency-free
+`packages/zidl-cdr-rust` runtime supports `no_std` with `alloc` and forbids
+unsafe code. Writers target vectors, fixed buffers, `CountingOutput` or
+`KeyHashWriter`.
+
+`rust_capi.zig` emits C ABI declarations and safe wrappers, including panic
+containment for listener callbacks and reference-counted registrations.
 
 ---
 
 ## src/backend/zig.zig
 
 Zig language mapping backend. See `docs/backend_zig.md` for comprehensive reference.
-Keyed structs emit `serializeKey`, `deserializeKey`, `deserializeKeyInto`, and
+Keyed structs emit `serializeKey`, `deserializeKeyInto`, and
 `computeKeyHash`. `computeKeyHash` uses `zidl_cdr.KeyHashWriter` for canonical
 PLAIN_CDR2 big-endian key serialization and RTPS key-hash finalization.
-
-**Tests:** 132.
 
 ### PL_CDR (`--zig-pl-cdr`)
 
@@ -182,33 +203,25 @@ Emits `applyToml(alloc, table: anytype) !void` per struct, driven by the IR (inc
 `table` is duck-typed, see `docs/backend_zig.md` §TOML config application for the full accessor
 contract and supported field-type subset. Built for `zzdds`'s config-file support.
 
-**Tests:** 10 codegen (`backend/zig.zig`), plus full functional verification (compile + run
-against a hand-written duck-typed table, all field kinds and both error paths) done out-of-tree
-during development, not committed as an in-repo test.
+Code generation tests live in `src/backend/zig.zig`.
 
 ---
 
 ## src/backend/zig_typeobject.zig
 
-TypeObject/TypeIdentifier encoder. See `docs/xtypes_typeobject.md` for the
-XTypes stream format. Key implementation notes:
+`src/xtypes` is the shared [XTypes encoder](xtypes_typeobject.md).
+Its `Registry` builds minimal and complete TypeObjects, including aliases
+and recursive types. `Registry.metadata` builds a struct's TypeInformation
+and TypeObject table. All six backends emit these constants for eligible
+structs. Other declarations can appear as dependencies in the table.
+See [`has_type_metadata`](plugins.md) for exclusions.
 
-- `Encoder` struct writes into a growing `std.ArrayList(u8)`.
-- `writeEncapHeader()`: writes 4-byte encap header, resets `pos` to 0 so all
-  subsequent alignment is relative to CDR payload start (not buffer start).
-- `nameHash(name)`: MD5 of UTF-8 name bytes, returns `[4]u8`.
-- `computeEquivalenceHash(bytes)`: first 14 bytes of MD5 of the serialized
-  TypeObject payload, excluding the encapsulation header; returns `[14]u8`.
-- `computeTypeIdentifier(bytes)`: SHA-256 of type object bytes, returns `[32]u8`.
-- `encodeMinimalStruct`, `encodeMinimalEnum`, `encodeMinimalUnion`,
-  `encodeMinimalBitmask`, and `encodeMinimalBitset` produce spec-compliant
-  MinimalTypeObject streams verified against Cyclone DDS.
-- `src/backend/zig_typeobject_proto.zig`: prototype/scratch file used during
-  initial implementation; not part of production pipeline.
-- **Housekeeping**: `zig_typeobject.zig` imports the `zidl-xtypes` package for
-  all `TK_*`/`EK_*`/`IS_*` constants.
-
-**Tests:** 29.
+`zig_typeobject.zig` wraps the minimal encoder for Zig and the experimental
+typesupport library. Zig also exposes `type_object` with a four-byte XCDR2
+little-endian encapsulation header and `equivalence_hash`, the first 14
+bytes of the MD5 of the payload excluding that header. `type_identifier`
+is a separate zidl convention (SHA-256). `zig_typeobject_proto.zig` remains
+a prototype outside the generation pipeline.
 
 ---
 
@@ -223,6 +236,8 @@ Key behavior:
   file; types defined in one input file are not visible to another.
 - `-E` flag: preprocess only, emit expanded IDL to stdout, exit.
 - Backend selection: `-b c` / `-b cpp` / `-b java` / `-b python` / `-b rust` / `-b zig`.
+- `--plugin` invokes [protocol v1](plugins.md) subprocesses with resolved IR.
+  zzdds owns the typed topic wrappers for all six backends.
 - `--split-files`: passed through to backend; semantics are backend-specific.
 - `SOURCE_DATE_EPOCH`: when set, drives deterministic UTC `__DATE__` / `__TIME__`
   expansion in the preprocessor; invalid values are rejected before generation.
@@ -232,7 +247,7 @@ Key behavior:
 ## src/root.zig
 
 Library root for use as a Zig package. Re-exports submodules: `ast`, `lexer`,
-`preprocessor`, `parser`, `semantic`, `ir`, `backend`, `test_corpus`. Also
+`preprocessor`, `parser`, `semantic`, `ir`, `xtypes`, `backend`, `plugin`, `test_corpus`. Also
 has a top-level `test` block that calls `refAllDecls` to ensure every submodule's
 test blocks are discovered by `zig build test`.
 
@@ -249,9 +264,8 @@ test blocks are discovered by `zig build test`.
 
 Generated Zig code imports `zidl_cdr` and `zidl_bindings` directly. Native suites
 cover codec and binding tests. C ABI tests and the
-independent C reference live in `packages/zidl-cdr/c-api/` and cover 103 contracts.
-Agreement between adapters alone is not independent wire-format validation;
-known-answer vectors and the separate C reference remain in use.
+independent C reference live in `packages/zidl-cdr/c-api/`. Known-answer
+vectors provide independent wire checks.
 
 See `docs/runtime_libraries.md` and `docs/xcdr_encoding.md` for the APIs.
 
@@ -266,23 +280,13 @@ No tests — pure constant definitions.
 
 ---
 
-## interop/
+## interop/ and test/
 
-Cyclone DDS interoperability harness. Requires a Cyclone DDS checkout.
-`make -C interop test` compiles zidl-generated C code alongside Cyclone DDS
-and verifies byte-for-byte CDR stream equality.
-
-**Tests:** 10.
-
----
-
-## test/
-
-Integration tests. Run with `zig build integration-test`.
-Compile-and-run tests for generated C, C++, and Java backends. Zig generated-code
-integration tests run as part of `zig build test`.
-
-**Tests:** 11 integration tests (Zig integration tests run as part of `zig build test`; C/C++/Java integration tests run via `zig build integration-test`).
+`zig build interop-test` checks committed byte vectors without Cyclone DDS.
+The [Cyclone harness](testing.md#cyclone-dds-interop-harness) captures fresh
+reference bytes separately. `zig build test` includes golden comparisons,
+Zig integration and language runtime and generated-code checks.
+`zig build integration-test` runs the C, C++ and available Java/JNI fixtures.
 
 ---
 
@@ -293,22 +297,20 @@ integration tests run as part of `zig build test`.
 | C backend: `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback adapters remain explicitly rejected |
 | C backend: `@optional` > 64 members | Returns `error.TooManyOptionalMembers` at codegen time |
 | C backend: `_set_` macro for array-backed `@optional` | Not emitted — use direct field assignment + manual `_present` bit update |
-| C backend: `@default` on non-optional member | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |
-| C backend: `@optional` `_set_` macro shape-aware setter | No `memcpy`-based setter for fixed arrays / bounded strings — future work |
 | C backend: user-supplied allocator | Implemented (`ZidlAllocator` + `zidl_cdr_set_allocator`); process-wide only, no per-type / per-reader / per-call override |
 | C++ backend: container allocators | `--cpp-pmr-containers` (opt-in) emits `std::pmr` containers through the process-wide `zidl::setCppAllocator` resource; without it, default STL allocators. No per-container allocator template-parameter support. |
 | MicroZig output | Partially implemented: bounded strings/sequences use fixed-capacity `zidl_cdr.BoundedArray`; full freestanding/no-heap runtime path remains planned |
-| `--generate-interfaces` C++: complex-type adaptation | Primitive and string operation signatures are adapted; richer signatures emit `/* TODO */` stubs |
+| C++ interface adapters | Unsupported parameter and return shapes can generate stubs. See [remaining cases](roadmap.md#c-backend-1). |
 | Const type-checking | Checks primitive and supported template types through typedefs, including integer, single-precision float, and string bounds, enum membership, and imported aliases |
 | Union validation | Checks discriminant types through imported typedef chains, case value compatibility and range, enum membership, duplicate labels, and unreachable defaults |
-| TypeObject for typedef/alias | Deferred |
-| value_dcl / component_dcl / home_dcl / template modules | Parsed, silently dropped + warning diagnostic |
+| TypeObject for typedef/alias | Encoded as `TK_ALIAS` dependencies. Standalone constants are struct-only. |
+| value_dcl / component_dcl / home_dcl / template modules | Parsed and dropped with a warning |
 | Transitive imports | Quoted imports resolve recursively with cycle diagnostics; scoped-name imports (`import ::Foo;`) rejected |
-| `@verbatim` and validation/codegen annotations (`@range`/`@min`/`@max`/`@unit`/…) | Parsed into the IR, no backend acts on them |
-| C-ABI entity identity across views | Phase 1 (`Condition` family, via `@shared_c_abi_box`) shipped in v0.3.5; `Entity`/`TopicDescription`/`DomainParticipantFactory` families and embedded-substruct impls open — see [`design/binding-c-abi-identity.md`](design/binding-c-abi-identity.md) |
-| Java `--generate-interfaces` residual stubs | A few parameter/return shapes (by-value `value_struct` return, anonymous inline `sequence<T>` param, `sequence<enum>` param, non-`get_listener` `.callback` return) throw `UnsupportedOperationException`; none occur in dcps.idl/zzdds.idl. QoS/status struct params + listener JNI upcalls are implemented |
-| `@standalone` construction | C, Zig, C++ and Java generate constructors, ownership and release-once from `@constructor`/`@destructor`/`@finalizer`; no Java garbage-collection fallback yet, and no constructors on a shared-box family root — see [`design/standalone-construction.md`](design/standalone-construction.md) |
-| `@static` operations | C, Zig, C++ and Java generate operations with no receiver, whose interface results are borrowed — see [`design/static-operations.md`](design/static-operations.md) |
+| `@verbatim`, `@range`, `@min`, `@max`, `@unit` | Complete TypeObject metadata. Source injection and runtime range checks remain open. |
+| C ABI identity across views | zzdds uses `@shared_c_abi_box` for Condition, Entity, TopicDescription and DomainParticipantFactory. Secondary bases retain independent boxes. See [identity design](design/binding-c-abi-identity.md). |
+| Java JNI | [Unsupported signatures](roadmap.md#java-backend) can throw `UnsupportedOperationException`. |
+| `@standalone` construction | All six backends have constructor paths. Java owners require explicit close. Constructors on shared-box family roots remain open. See [construction design](design/standalone-construction.md). |
+| `@static` operations | All six backends support receiver-free operations. See [static operations](design/static-operations.md) for borrowed results. |
 
 ### Experimental wire typesupport libraries
 

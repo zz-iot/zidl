@@ -19,22 +19,16 @@ Forward-looking only: known gaps, planned features, and open design questions.
 
 ## Known Gaps & Deferred Work
 
-Existing-backend gaps with a `// TODO` or deferred marker in code or docs, not intentionally
-omitted. Language backends that don't exist yet have their own section under *Planned
-Features*.
+These gaps affect existing backends. See *Planned Features* for proposed languages.
 
 ### All backends
 
-- **XCDR1 `@mutable` data is not PL_CDR.** Peers expect a ParameterList (PL_CDR)
-  encoding for XCDR1 samples of mutable types; zidl writes plain CDR1 framing with a
-  CDR1 identifier. XCDR2 mutable types are correct (PL_CDR2, EMHEADERs).
-- **TypeObject metadata outside generated code is partial.** `src/xtypes/` builds
-  minimal and complete TypeObjects for every type kind, including recursive types, and
-  checks them against two independent implementations. `Registry.metadata` also builds each
-  struct's TypeInformation (checked against one implementation, for non-recursive types) and
-  TypeObject table, which every backend emits as constants. Plugin requests mark the structs
-  that have them (`has_type_metadata`), for a middleware's wrappers to register
-  (`docs/xtypes_typeobject.md`).
+- **Ordinary mutable XCDR1** requires ParameterList framing. Native codecs reject
+  mandatory DHEADER operations under XCDR1 (`UnsupportedEncoding` in Zig,
+  `ZIDL_CDR_INVALID` in C/C++). Java mutable codecs also reject version 1.
+  Appendable XCDR1 and Zig discovery PL_CDR remain available.
+- **Metadata outside generated code** remains partial. See the
+  [shared encoder and generated constants](implementation_status.md#srcbackendzig_typeobjectzig).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
   exports a separate minimal-object table for its supported final/bounded subset;
   broader coverage, complete metadata and reusable DDS integration remain open.
@@ -52,31 +46,22 @@ Features*.
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
   stay outside zidl via the subprocess plugin protocol.
 
-- **Boolean union switch in Java** remains a backend limitation (`java.zig:1052`).
-- **`--generate-interfaces` without `--generate-c-api` / an impl override** — richer-than-
-  scalar/string/entity operation signatures are emitted as `/* TODO: adapt … */` stubs
-  (C++ `ImplGenerator`, `cpp.zig`) or opaque-handle typedefs + free-function decls only
-  (C). Dead code for zzdds (which always uses `--cpp-generate-impl` / `--cpp-impl-override`);
-  a live limitation for any other `--generate-interfaces` consumer. `features.md`,
-  `implementation_status.md`.
-- **`@verbatim` and other IDL4 annotations are parsed into the IR but no backend's code
-  acts on them.** `@verbatim` should inject its text at `BEGIN_FILE` / `BEFORE_`/`BEGIN_`/
-  `END_`/`AFTER_DECLARATION` / `END_FILE` when `language` matches. `@verbatim`, `@range`,
-  `@min`, `@max` and `@unit` reach complete TypeObjects only, and `@external` only the
-  TypeObject member flags. Inert:
-  `@position` / `@value` / `@default_literal` / `@service` / `@oneway` / `@ami`.
-  `idl4_annotations.md`.
-- **`fixed<D,S>` is mapped to `f64`** (approximate/lossy) in the Zig, Java, and C++
-  backends. This limits lossless high-precision wire roundtrips and canonical key
-  hashing from decoded values; an exact decimal value mapping remains open.
-  `zig.zig:32`.
-- **`any` / `object` / `value_base`** CDR read/write is unsupported — C and Zig emit a
-  `// unsupported` marker; Java emits `// TODO: any/object` and its skip path throws
-  `IllegalArgumentException`. `c.zig:4428`, `zig.zig:6539`, `java.zig:2363`.
+- **Generated names** can collide with IDL members in Zig and Java
+  ([#176](https://github.com/zz-iot/zidl/issues/176)). For example, a field
+  named `KEY_FIELD_MASK` conflicts when the backend also emits that constant.
+- **Annotation semantics** — complete TypeObjects carry metadata such as
+  `@verbatim`, `@range`, `@min`, `@max` and `@unit`. Source injection and
+  generated range checks remain open. See [IDL4 annotations](idl4_annotations.md).
+- **Exact decimals** — C, C++, Java and Zig use floating-point values for
+  `fixed<D,S>`. Rounding can affect round trips and key hashes.
+- **Dynamic and opaque payloads** — C, C++ and Zig reject unsupported codec
+  values with `UnsupportedDynamicCdrValue` or `UnsupportedOpaqueCdrValue`.
+  Declarations-only generation remains available. Java lacks dynamic value
+  codecs and its skip path throws `IllegalArgumentException`.
 - **IDL4 declaration kinds dropped by the IR builder** — `value_dcl`/`valuetype`,
   `component_dcl`, `home_dcl`, `event_dcl`, `porttype_dcl`, `connector_dcl`, template
   modules, `annotation_dcl`, `type_id_dcl`, `type_prefix_dcl` are parsed then discarded with
-  a per-construct stderr warning; no output. `ir/builder.zig:428`, `ir/types.zig:424`.
+  a warning for each construct.
 - **Import limitations** — quoted file imports are recursive and report cycles.
   Scoped-name imports (`import ::Foo;`) are rejected with a diagnostic to use a
   quoted file import. Cross-module *entity*-interface flattening remains backend-specific
@@ -109,9 +94,9 @@ keep STL/PMR as the C++ mapping. Alternate C++ containers are outside this harde
 series and require a separate consumer-driven investigation. See
 [backend policy](decisions.md#backend-policy).
 
-- **C map binding adapters** — typed primitive/non-primitive map value codecs
-  are implemented. Interface/callback and middleware wrapper adapters remain
-  explicitly rejected; they need a separate ownership/conversion slice.
+- **C maps** — [typed codecs](design/map-codec-hardening.md) support primitive
+  and non-primitive values. Duplicate checks are quadratic for large maps.
+  Interface and callback adapters still need ownership and conversion rules.
 - **`@optional` `_set_` macro** is not emitted for array-backed members (fixed arrays,
   bounded strings/wstrings) — callers do direct assignment + manual `_present` bit update.
   No memcpy-based shape-aware setter. `backend_c.md`.
@@ -129,11 +114,11 @@ series and require a separate consumer-driven investigation. See
 
 ### C++ backend
 
-- **`--generate-c-api` complex-type adapter (`ConcreteImplGenerator`)** — the largest single
-  gap. Non-adaptable parameter/return types (bare/nested sequences, complex QoS structs,
-  array-typedef fields, unnamed sequence params, `wstring`, `map`, callback interfaces)
-  emit `/* TODO: adapt … */` / `/* TODO: return type not adaptable */` stubs (formalised as
-  `AdaptKind.todo`). `cpp.zig:4455`+.
+- **C ABI adapters** — `paramAdaptKindForTypeRef` handles simple structs,
+  some complex structs, supported sequence typedefs and input listeners.
+  Bare sequences, array typedefs, `wstring`, maps and output callbacks still
+  require adapters. Check `returnAdaptKind` separately for return values.
+  Unsupported signatures can produce `TODO` stubs.
 - **Custom STL allocators** — `std::string` / `std::vector` / `std::map` use default
   allocators unless `--cpp-pmr-containers` is passed; allocator-template-parameter support
   is not implemented. `backend_cpp.md`.
@@ -144,39 +129,26 @@ series and require a separate consumer-driven investigation. See
 - **`nativeHandleBase` / cross-file entity-base handling** trusts "different root module" as
   a proxy for "the base owns its own handle" — no cross-file registry. A wrong assumption
   for some future IDL would surface as a loud C++ compile error, not silent breakage.
-  `cpp.zig:5952`.
-- **Resolved: per-type condition operations now accept C++ conditions.**
-  `take_w_condition`, `read_w_condition`, `take_next_instance_w_condition`, and
-  `read_next_instance_w_condition` accept `std::shared_ptr<::DDS::ReadCondition>`;
-  `QueryCondition` arguments upcast implicitly. The implementations delegate to
-  the generated `DataReaderImpl` raw operations, reusing their null-safe entity
-  adaptation and preserving existing condition wrappers and family-cache identity.
-  A direct `ReadCondition::native_handle()` call is not valid for the full DDS
-  hierarchy: the abstract base omits it so derived interfaces can expose their
-  own opaque handle types. Compiled regression coverage checks all four adapters,
-  query/read/null arguments, shared ownership through the `Condition` family cache,
-  and rejection of guard/status conditions as read conditions. Downstream callers
-  must regenerate their topic bindings and replace raw-handle arguments with C++
-  condition objects (zzdds migrated in zzdds#95).
 
 ### Java backend
 
-- **`bitset` CDR** — no standard Java CDR mapping; emits `// TODO: bitset`. (The bitset
-  *type* is generated as a real class.)
-- **`.seq_struct` interface parameter whose element is an enum** stays in the
-  `UnsupportedOperationException` stub bucket.
-- **`--generate-interfaces` residual stub-bucket cases** — an op generates an
-  `UnsupportedOperationException` throw (not a native call) for: a `value_struct` returned
-  *by value*, a `.callback` return other than `get_listener()`, an anonymous inline
-  `sequence<T>` param (no typedef), or a `sequence<enum>` param. None occur in
-  dcps.idl/zzdds.idl today. QoS/status struct *params* and listener JNI upcalls are
-  implemented. `java.zig:4213`.
-- **Cross-file most-derived-box dispatcher** (`mostDerivedBoxFnName` / `familyOf`)
-  deliberately does not cross a file boundary — falls back to safe per-view behaviour;
-  caught only by rebuilding zzdds's Java binding. `java.zig:3940`.
+- **Enclosing names** — ordinary output for `reading.idl` containing
+  `struct Reading` declares `Reading.Reading`, which javac rejects.
+  Change the file stem or use `--split-files`.
+- **JNI** — methods returning a value struct or a callback other than
+  `get_listener()`, or taking an anonymous sequence or sequence of enums,
+  can throw `UnsupportedOperationException`. Struct parameters and listener
+  upcalls have generated adapters.
+- **Cross-file dispatch** — `mostDerivedBoxFnName` and `familyOf` fall back
+  to per-view behavior at file boundaries.
 
 ### Zig backend
 
+- **Split output** — a module matching the input stem can be overwritten
+  by the root file. For example, `module sample` in `sample.idl` produces
+  a self-importing `sample.zig`.
+- **Bitset members** can make a generated reader discard an allocator it
+  also forwards to the bitset codec. Zig rejects this pointless discard.
 - **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;
   bitfield<4>; bitfield<4> c; }` becomes an 8-bit packed struct with `c` at bit 4 (the
   reserved bits are only a comment), while its codec bit-casts to `u12`, which does not
@@ -187,48 +159,27 @@ series and require a separate consumer-driven investigation. See
   schema-maximum storage; allocator-backed/borrowed bounded storage remains a
   separate consumer-driven mapping investigation.
 
-- **`wstring` constants** emit only a comment — `[]const u16` literals are unsupported.
+- **Named `wstring` constants** emit only a comment. Referencing one in
+  `@default` leaves an undeclared identifier. Literal wide defaults work.
 - **`--zig-generate-toml-config`** (`applyToml`) — fixed-size arrays (incl. array typedefs),
   unions, bitmasks, bounded strings, and sequences of non-string turn the whole generated
-  body into one `@compileError`. Full functional verification was done out-of-tree, not
-  committed as an in-repo test. `zig.zig:5162`, `interface.zig:182`.
+  body into one `@compileError`.
 - **C-ABI mirror struct** — an `@optional` non-scalar field emits
   `@compileError("C-ABI mirror: @optional non-scalar field … not supported")`.
-  `zig.zig:1978`.
 - **Entity-sequence out-param `{Type}_free()`** has no entity parameter, so its allocation
   must match the process-wide `zidl_cdr_set_allocator` choice — only correct while an
   entity's own `_with_allocator` allocator equals the process-wide one; not structurally
-  enforced. A full fix needs a C-ABI shape change. `zig.zig:2747`.
-- **Unbounded `wstring` struct/union fields have no generated cleanup at all** —
-  `typeRefHasUnboundedString` only recognizes `.string`, never `.wide_string`, so a `wstring`
-  member never contributes to `structNeedsCleanup`/`memberNeedsCleanup` and no free/reset is
-  ever emitted for it (independent of the deinit-idempotency fix in `CHANGELOG.md`). Bundle
-  with the wider `wstring` support gap (`wstring` constants also emit only a comment — see
-  the "All backends" section above) rather than fixing in isolation.
-- **Wider mutable validation audit** — Zig union initialization and omitted-arm
-  defaults are covered by compiled lifecycle tests. Generic skip traversal and
-  other backend union codecs still need their own validation/flag audit.
-
+  enforced. A full fix needs a C ABI change.
 - **Idiomatic slice-friendly wrapper layer** over the generated C-ABI vtable — a planned
   ergonomic addition, not yet generated. `ecosystem.md`.
-- **`as_{Base}` convenience method for pure-Zig callers** — decided (emit a top-level
-  wrapper, not just the vtable slot) so Zig-native code gets the same upcast ergonomics as
-  C/C++/Java, which already have it. Not implemented.
 
-### C-ABI entity identity (`design/binding-c-abi-identity.md`)
+### C-ABI entity identity
 
-Phase 1 (the Condition family) shipped in `v0.3.5`. Open:
+The [shared-box design](design/binding-c-abi-identity.md) is used in zzdds
+for Condition, Entity, TopicDescription and DomainParticipantFactory.
 
-- **Extend `@shared_c_abi_box` to the remaining families** — `Entity`, `TopicDescription`,
-  `DomainParticipantFactory`.
-- **Embedded-substruct impls** — `QueryConditionImpl` embeds a `ReadConditionImpl` by
-  value; a shared box must pick one canonical `ptr` and have the leaf dispatch do its own
-  offset math. Needs its own pass when that family is converted.
-- **`DDS_ReadCondition_as_DDS_QueryCondition`** still returns null — a distinguishing signal
-  now exists, but the downcast is deliberately left unimplemented.
-- **Secondary bases** (`Topic`'s `TopicDescription` view) permanently keep an
-  independently-cached box — see `decisions.md`. Not a bug, recorded so it isn't
-  rediscovered.
+- **Secondary bases** such as Topic's TopicDescription view keep an
+  independently cached box by design. See [decisions](decisions.md).
 - **Listener trampolines** may carry a latent version of the same cross-view identity gap
   (listener-delivered entity args go through `_getOrCreate`-style wrapping) — not confirmed,
   not investigated.
@@ -248,15 +199,10 @@ Phase 1 (the Condition family) shipped in `v0.3.5`. Open:
 
 ### Listener / condition keep-alive across GC'd bindings
 
-- **One shared per-language runtime helper** (per-registration keyed, mirroring Java's
-  `zidl_java_release_listener_data`) for each future binding that needs it — template only,
-  blocked on the Python / C# / Rust / Haskell backends existing. See `decisions.md` for why
-  keying must be per-registration.
-- **No C-ABI equivalent of `release_listener_data` for `WaitSet`-attached conditions.** The
-  memory-safety half is handled internally (a destroyed condition drops cleanly from every
-  attached `WaitSet`), but there is no C-ABI-visible signal, so a GC'd binding's
-  `GuardCondition` wrapper must do its own acquire-on-attach / release-on-detach
-  bookkeeping unaided. A condition-side equivalent hook is possible future work.
+Future bindings need to keep listener data alive per registration. See
+[decisions](decisions.md) and the Python and Rust implementations. For
+attached conditions, zzdds exposes `zzdds_waitset_attach_condition_with_release`
+so bindings can release their references when the registration ends.
 
 ### PL_CDR in non-Zig backends — not planned
 
@@ -277,15 +223,6 @@ OMG C PSM companion struct for unions; fixed-width `uint16_t *` for `wstring`;
 `zidl_fixed_t` for `fixed<D,S>`; opaque `ZidlMap` handle for `map`) live in
 [`design/cabi-type-coverage.md`](design/cabi-type-coverage.md).
 
-### TypeObject constants
-
-`src/xtypes/` computes them. Every backend emits a struct's TypeInformation and TypeObject
-table (outside Zig, with the type support); only Zig also emits the minimal `type_object` /
-`equivalence_hash`.
-Constants are emitted for structs only. The opt-in typesupport library still uses the
-minimal encoder through `zig_typeobject.zig`. `src/backend/zig_typeobject_proto.zig` is a
-spike (one hardcoded `@final struct Point`).
-
 ### Embedded / MicroZig / XRCE
 
 `--profile xrce` exists and validates XRCE constraints (only `@final`, bounded strings/
@@ -304,19 +241,10 @@ is the first MicroZig-enabling slice, not a complete freestanding output mode. R
 6. Keep DDS-XRCE agent/broker work out of zidl unless codegen needs explicit hooks — zidl
    generates client-side type support only.
 
-### Python backend (`-b python`) — implemented
+### Python acceleration
 
-Status: implemented per the [Python CDR & backend design plan](design/python-cdr-plan.md).
-`packages/zidl-cdr-python/` (`zidl_cdr`, API level 1, stdlib-only `py3-none-any` wheel/sdist),
-`src/backend/python.zig` (Python 3.10+ dataclasses/enums/unions/bitmasks/bitsets, XCDR1/XCDR2
-codecs, exact `decimal.Decimal` `fixed<D,S>`, `--split-files`, `--python-package`,
-`--python-import-package`), and `src/backend/python_capi.zig`
-(`--generate-interfaces` emitting `Py_LIMITED_API 0x030A0000` `abi3` C extensions with
-GIL-free handle retirement and foreign-thread callback trampolines) are built and tested in
-`zig build test` (`test-python-runtime`, `test-python-cdr`, `test-python-interfaces`).
-
-Optional future follow-up: an optional native-accelerated backend underneath the same
-`zidl_cdr` API if representative benchmarks justify it.
+Benchmark representative workloads before introducing an optional native
+implementation behind the existing `zidl_cdr` API.
 
 ### C# / .NET backend (`-b csharp`)
 
@@ -338,19 +266,6 @@ primitives. XCDR2 LE baseline; DHEADER/EMHEADER rules as Java.
 CDR + inline `CdrWriter`/`CdrReader`; (3) appendable/mutable/sequences/arrays/maps;
 (4) `@key`/`DeserializeKey`/`ComputeKeyHash`/`@optional`/wstring/fixed-pt; (5) `--split-files`
 + `--dotnet-namespace <ns>` + tests + golden; (6) compile + roundtrip via `dotnet run`.
-
-### Rust backend (`-b rust`)
-
-Status: **Implemented** ([Rust CDR & backend design plan](design/rust-cdr-plan.md)).
-
-Pure-Rust, zero-dependency, `#![forbid(unsafe_code)]`, `no_std + alloc`-capable `zidl-cdr`
-crate (`packages/zidl-cdr-rust/`) with generic output targets (`Vec<u8>`, fixed `&mut [u8]`,
-zero-allocation `CountingOutput`, and streaming `KeyHashWriter`) paired with `-b rust`
-(`src/backend/rust.zig`, `src/backend/rust_capi.zig`) generating owned Rust values, XCDR1/XCDR2
-codecs, `--split-files`, `--no-typesupport`, and
-`--generate-interfaces` C-ABI FFI + safe wrappers (panic-safe listener trampolines, refcounted
-listener registrations, handle retirement, and compiled C-vs-Rust layout probes). Verified in
-`zig build test` (`test-rust-runtime`, `test-rust-cdr`, `test-rust-interfaces`).
 
 ### Haskell backend (`-b haskell`) — future consideration, not scheduled
 
@@ -383,18 +298,6 @@ reducing the risk of signature drift. Questions to answer:
 - How the instantiated IDL handles `DataSeq` and loans, which the raw ops already cover.
 - What existing generated callers (zzdds's examples, bindings and tests) have to change.
 
-### Subprocess plugins
-
-[Protocol v1](plugins.md) passes resolved IR to implementation-owned generators.
-The zzdds repository maintains typed topic wrappers for all six backends.
-
-## Native runtime retirement complete
-
-Zidl and zzdds now consume `zidl_cdr` and `zidl_bindings` directly. The
-transitional `zidl-rt` package and `zidl_rt` export have been removed. The old C
-codec remains only as a test reference. The shared Java CDR runtime (`zidl-cdr-java`)
-has also been extracted under `packages/zidl-cdr-java`.
-
 ## Deferred / Out of Scope
 
 - **DDS-RPC request/reply codegen** — a separate future `--rpc` path; architecture must not
@@ -402,34 +305,9 @@ has also been extracted under `packages/zidl-cdr-java`.
 - **Non-CDR wire encodings** (XCDR↔JSON, XCDR↔XML, MQTT bridge) and DynamicType /
   DynamicData / TypeObjectFactory — belong in a DDS runtime, not zidl.
 
-### Mutable union audit follow-up
+### Structural traversal
 
-Discriminator MU flags and member admission are corrected across C/C++/Java/Zig.
-The [mutable union audit](design/mutable-union-audit.md) records validation,
-ownership and evolution-default contracts. Generic skip paths remain structural
-traversal; they do not establish complete-message admission.
-
-### C map coverage follow-up
-
-Typed C value/codec maps now cover primitive and non-primitive framing, string
-keys, owning values and nested collections. Interface/middleware binding adapters
-remain separate, as planned. Quadratic duplicate validation may need a more
-scalable policy if consumers require very large maps. C++/Java/Zig map framing,
-bounds, duplicate rejection and recursive ownership are covered by the
-[map codec audit](design/map-codec-hardening.md), including independent wire
-witnesses for non-primitive XCDR2 maps.
-
-### Unsupported native codec values
-
-C/C++/Zig reject dynamic (`any`, `Object`, `ValueBase`) and opaque payload values
-with `UnsupportedDynamicCdrValue` / `UnsupportedOpaqueCdrValue`. Declarations-only
-mode is available when no wire codec is requested. This is a focused diagnostics
-slice, not a claim that every unsupported type family or backend is audited.
-
-### Ordinary XCDR1 mutable encoding
-
-Native mandatory DHEADER operations now reject XCDR1 (`UnsupportedEncoding` in
-Zig, `ZIDL_CDR_INVALID` in C/C++). Java mutable codecs similarly reject version 1.
-The previous DHEADER/EMHEADER output was not PL_CDR and must not be advertised as
-XCDR1 mutable support. Appendable XCDR1 and the discovery-specific PL_CDR helpers
-remain supported. Implementing ordinary PL_CDR mutable codecs is a separate feature.
+The [mutable union audit](design/mutable-union-audit.md) covers discriminator
+flags, member admission, ownership and evolution defaults in C/C++/Java/Zig.
+Generic skip paths only traverse the encoding. Use full validation when
+accepting a message.
