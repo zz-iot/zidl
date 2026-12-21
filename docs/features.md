@@ -8,7 +8,8 @@ signatures and options.
 
 ## Shared Baseline (all backends)
 
-All four backends generate the same core set of outputs for every IDL input:
+The six backends share these capabilities. Supported shapes and generated
+names vary by language. See the [testing guide](testing.md) for verification.
 
 | Feature | Status |
 |---|---|
@@ -23,28 +24,27 @@ All four backends generate the same core set of outputs for every IDL input:
 | `sequence<T, N>` (bounded) | Implemented |
 | `T[N]` fixed-size arrays | Implemented |
 | `string` (unbounded and bounded) | Implemented |
-| `map<K, V>` | C: not supported (error); C++/Java/Zig: implemented |
+| `map<K, V>` | Value codecs implemented. C interface and callback adapters reject maps. |
 | `@key` → `serializeKey` | Implemented |
 | `@key` → `deserializeKey` | Implemented |
 | `@key` → `computeKeyHash` (RTPS PLAIN_CDR2 + MD5 rule) | Implemented |
-| `@optional` members | C: `uint64_t _present` bitmask + `_has_`/`_set_` macros (max 64 per struct); C++: `std::optional<T>`; Zig: `?T`; Java: nullable field |
-| `@default(value)` on members | C++/Zig/Java: inline field initializer (optional and non-optional); C: `apply_defaults()` function for `@optional` members only — `@default` on non-optional C members is rejected at codegen time |
+| `@optional` members | C presence mask (up to 64), C++ `std::optional<T>`, Zig `?T`, nullable Java and Python fields, Rust `Option<T>` |
+| `@default(value)` | Supported on optional and non-optional fields. C provides `Foo_default` and `Foo_apply_defaults`. |
 | CDR `@final` (no framing) | Implemented |
-| CDR `@appendable` (DHEADER) | Implemented |
+| CDR `@appendable` | XCDR1 plain, XCDR2 DHEADER |
 | CDR `@mutable` (XCDR2 EMHEADER) | Implemented in all backends |
-| CDR `@mutable` (PL_CDR / RTPS ParameterList) | Zig only, via `--zig-pl-cdr` flag; `.lenient`/`.strict` decode; `@pl_retain_unknown` for lossless round trip |
-| `--generate-interfaces` DCPS binding layer | Zig/C/Java: implemented; C++ abstract classes plus primitive/string C ABI adapters implemented, complex adapters remain TODO stubs |
+| Mutable XCDR1 | Ordinary mutable encoding remains unsupported. Zig `--zig-pl-cdr` supplies separate discovery helpers. |
+| Selective decoding | [Field masks and fallback](implementation_status.md#selective-decoding) for final and appendable topics |
+| `--generate-interfaces` | Language-specific bindings with [adapter limitations](roadmap.md) |
 | `--plugin <name>` | External companion file generators, including [zzdds](plugins.md#zzdds-migration) |
 | `--zig-generate-c-api` bare `sequence<EntityInterface>` operation params (Zig backend) | Boxes each result element to the C ABI's single-opaque-pointer sequence layout (previously reused the native `{ptr,vtable}` fat-pointer layout directly as the exported function's parameter type — a binary layout corruption for any binding calling `Subscriber.get_datareaders`/`WaitSet.wait`/`get_conditions` through the real C ABI) |
 | `--zig-generate-c-api` C-ABI export functions (Zig backend) | Implemented — trivial forwarders from `DDS_*` C symbols to vtable |
-| `--split-files` (one file per type) | Implemented |
+| `--split-files` | Implemented with backend-specific layouts |
 | `deinit(alloc)` on types with sequence fields (Zig) | Implemented |
 | `clone(alloc)` deep copy on types with sequence fields (Zig) | Implemented |
 
-**TypeObjects and TypeInformation** (all backends): each struct XTypes 1.3 can describe
-gets its TypeInformation and TypeObject table as constants (outside Zig, with the type
-support). See
-[TypeObjects](#typeobjects-and-typeinformation) below.
+See [TypeObjects and TypeInformation](#typeobjects-and-typeinformation) for
+metadata availability.
 
 ---
 
@@ -53,7 +53,6 @@ support). See
 **Reference**: [`backend_zig.md`](backend_zig.md)  
 **Output**: `.zig` source  
 **Runtime**: `zidl-cdr` and `zidl-bindings` (included in this repo)
-**Tests**: 132 codegen + 11 integration + 61 runtime + 30 PL_CDR (codegen + native codec + compile-and-run) + 10 interop
 
 ### IDL → Zig type mapping
 
@@ -75,7 +74,7 @@ support). See
 | `fixed<D,S>` | `f64` |
 | `string` (unbounded) | `[]const u8` |
 | `string<N>` (bounded) | `zidl_cdr.BoundedArray(u8, N)` |
-| `wstring` (unbounded) | `[]const u16` (`u16` literals unsupported — emits comment) |
+| `wstring` (unbounded) | `[]const u16` |
 | `wstring<N>` (bounded) | `zidl_cdr.BoundedArray(u16, N)` |
 | `sequence<T>` | `extern struct { _maximum: u32, _length: u32, _buffer: ?[*]T, _release: bool }` (C PSM layout; named typedef if via `typedef sequence<T>`) |
 | `sequence<T, N>` | `zidl_cdr.BoundedArray(T, N)` |
@@ -83,30 +82,28 @@ support). See
 | `map<K,V>` (non-string key) | `std.AutoArrayHashMapUnmanaged(K, V)` |
 | `map<string,V>` | `std.StringArrayHashMapUnmanaged(V)` |
 | `@optional T` | `?T` |
-| `enum` | `enum(u32) { ... }` |
-| `bitmask` | `packed struct(UNN) { ... }` |
-| `bitset` | `packed struct(UNN) { ... }` |
+| `enum` | `enum(u32)` by default, sized by `@bit_bound` |
+| `bitmask` | Unsigned integer alias with named bit constants |
+| `bitset` | `packed struct { ... }` |
 | `struct` | `pub const Foo = extern struct { ... }` when all fields are C-compatible; `struct` otherwise |
-| `union` | `pub const Foo = union(enum) { ... }` |
+| `union` | `struct` containing discriminant `_d` and union `_u` |
 | IDL module | Zig namespace (`pub const Foo = struct { ... }`) |
 
 ### Known limitations
 
 | Feature | Status |
 |---|---|
-| `wstring` constants | Emits comment — `[]const u16` literals not supported in Zig |
+| Named `wstring` constants | The generator emits a comment. Literal defaults and owned wide-string cleanup work. |
+| Bitsets | [Padding and allocator issues](roadmap.md#zig-backend) can prevent compilation. |
 | PL_CDR (RTPS ParameterList) | Only via `--zig-pl-cdr` flag; distinct from the default XCDR2 EMHEADER path |
 | TypeObject constants | Emitted for structs only; other types are in `type_objects` as dependencies |
-| Union discriminant `wstring` / `fixed_pt` type | Emits TODO comment |
 
 ---
 
 ## C Backend (`-b c`)
 
 **Reference**: [`backend_c.md`](backend_c.md)  
-**Output**: `.h` (declarations) + `.c` (CDR serialize/deserialize)  
-**Runtime**: `zidl-cdr` (included in this repo)  
-**Tests**: 87 codegen + C integration suite + 44 cross-validation
+**Output** uses a `.h` header and `_cdr.c` source with the `zidl-cdr` runtime.
 
 ### IDL → C type mapping
 
@@ -130,15 +127,15 @@ support). See
 | `string<N>` (bounded) | `char[N+1]` |
 | `wstring` (unbounded) | `uint16_t *` |
 | `wstring<N>` (bounded) | `uint16_t[N+1]` |
-| `sequence<T>` | `typedef struct { T *data; uint32_t size; uint32_t maximum; } FooSeq;` |
+| `sequence<T>` | `uint32_t _maximum`, `uint32_t _length`, `T *_buffer`, `bool _release` |
 | `T[N]` | `T name[N]` |
 | `map<K,V>` | Typed `{ K key; V value; }` entry array + CDR codecs (standalone types; interface/wrapper adapters rejected) |
 | `@optional T` | Supported — `uint64_t _present` bitmask; `_has_`/`_set_` macros |
-| `enum` | `typedef enum { ... } Foo; ` (CDR: `uint32_t`) |
+| `enum` | `typedef enum { ... } Foo;` with wire width determined by `@bit_bound` |
 | `bitmask` | `typedef uint8/16/32/64_t Foo;` (storage sized by `@bit_bound`) |
-| `bitset` | `typedef uint8/16/32/64_t Foo;` |
-| `struct` | `typedef struct _Foo { ... } Foo;` |
-| `union` | `typedef struct _Foo { ... } Foo;` (discriminant + data union) |
+| `bitset` | Struct with C bit-fields |
+| `struct` | `typedef struct Foo_s { ... } Foo;` |
+| `union` | `typedef struct Foo_s { ... } Foo;` (discriminant and data union) |
 | IDL module | C name prefix (e.g. `Ns_Foo`) |
 
 ### Known limitations
@@ -148,9 +145,7 @@ support). See
 | `map<K,V>` | Supported in standalone C types and CDR codecs; interface/callback adapters remain explicitly rejected |
 | `@optional`: more than 64 members per struct | Returns `error.TooManyOptionalMembers` at codegen time |
 | `@optional`: `_set_` macro omitted for array-backed members | Use direct field assignment + manual `_present` bit update |
-| `@default` on non-optional members | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |
 | User-supplied allocator for strings/sequences | Implemented (`ZidlAllocator` + `zidl_cdr_set_allocator`); process-wide only, no per-type / per-reader / per-call override |
-| Union discriminant: complex types | Emits `/* TODO: unsupported discriminant */` |
 | `--generate-interfaces`: full DDS object/resource adaptation | Opaque handle typedefs + free function declarations are generated; richer DDS object binding semantics remain runtime-specific future work |
 
 ---
@@ -160,7 +155,7 @@ support). See
 **Reference**: [`backend_cpp.md`](backend_cpp.md)  
 **Output**: `.hpp` + `_cdr.cpp` (`_impl.cpp` when `--generate-interfaces` is enabled)  
 **Runtime**: `zidl-cdr` (included in this repo)  
-**Tests**: 88 codegen + C++ integration suite
+C++11 is the baseline. Optional fields, views, `--cpp-generate-impl` and PMR containers require C++17.
 
 ### IDL → C++ type mapping
 
@@ -187,9 +182,9 @@ support). See
 | `T[N]` | `std::array<T, N>` |
 | `map<K,V>` | `std::map<K, V>` |
 | `@optional T` | `std::optional<T>` |
-| `enum` | `enum class Foo : uint32_t { ... }` |
-| `bitmask` | `enum class Foo : uint8/16/32/64_t { ... }` |
-| `bitset` | `struct Foo` with integer storage member |
+| `enum` | Scoped enum with unsigned storage sized by `@bit_bound` |
+| `bitmask` | Unsigned integer alias with `constexpr` bit constants |
+| `bitset` | `struct Foo` with C++ bit-fields |
 | `struct` | `struct Foo` (with `: public Base` for inheritance) |
 | `union` | `class Foo` with `_d()` accessor + anonymous union |
 | IDL module | C++ namespace |
@@ -200,17 +195,15 @@ support). See
 |---|---|
 | Container allocators | `--cpp-pmr-containers` (opt-in) emits `std::pmr::string` / `std::pmr::vector` / `std::pmr::wstring` / `std::pmr::map` routed through `zidl::setCppAllocator`'s process-wide default resource; without the flag, default STL allocators. Per-container allocator template parameters are not supported. |
 | `@verbatim` annotations | Parsed and stored in IR but not yet injected into generated output |
-| Union discriminant: complex types | Emits `/* TODO: unsupported discriminant */` |
-| `--generate-interfaces`: complex-type adaptation | Primitive and string operation signatures are adapted; richer signatures emit `/* TODO: adapt C++ types */` stubs |
+| Interface adapters | Supported structs, sequence typedefs and input callbacks have adapters. See [remaining stubs](roadmap.md#c-backend-1). |
 
 ---
 
 ## Java Backend (`-b java`)
 
 **Reference**: [`backend_java.md`](backend_java.md)  
-**Output**: `.java` (one file per module or one per type with `--split-files`)  
-**Runtime**: none — CDR is inline  
-**Tests**: 68 codegen + Java integration suite
+**Output** uses a wrapper class per input or separate files with `--split-files`.
+Generated codecs depend on the `zidl-cdr-java` runtime JAR.
 
 ### IDL → Java type mapping
 
@@ -229,18 +222,18 @@ support). See
 | `float` | `float` |
 | `double` | `double` |
 | `long double` | `io.zidl.cdr.Float128` |
-| `fixed<D,S>` | emits literal value |
+| `fixed<D,S>` | `double` |
 | `string` / `wstring` | `String` |
-| `sequence<T>` | `java.util.ArrayList<T>` |
+| `sequence<T>` | `java.util.List<T>` backed by `ArrayList` |
 | `T[N]` | `T[]` |
 | `map<K,V>` | `java.util.Map<K, V>` |
 | `@optional T` | nullable field (`T` with `null` default) |
-| `enum` | Java `enum` with `int value` field and `fromValue(int)` factory |
-| `bitmask` | Java `enum` with `int value` field |
+| `enum` | Java `enum` with `getValue()` and `valueOf(int)` |
+| `bitmask` | Integer values with constants in a final class |
 | `bitset` | `class` with integer storage field |
-| `struct` | Java `class` (public fields, default constructor, copy constructor) |
+| `struct` | Class with private fields and public accessors |
 | `union` | Java `class` with discriminant field + typed case accessors |
-| IDL module | Java package (prepended with `--java-package` prefix) |
+| IDL module | Nested class in ordinary output, package in split output |
 
 ### Known limitations
 
@@ -250,19 +243,26 @@ support). See
 
 ---
 
+## Python Backend (`-b python`)
+
+Python 3.10+ dataclasses use the pure Python `zidl_cdr` runtime. Interface
+generation adds an `abi3` C extension. See [Python implementation notes](implementation_status.md#srcbackendpythonzig).
+
+## Rust Backend (`-b rust`)
+
+Generated owned values use the pure Rust `zidl-cdr` crate. Interface generation
+adds C ABI bindings and safe wrappers. See [Rust implementation notes](implementation_status.md#srcbackendrustzig).
+
 ## Key Serialization (all backends)
 
-For every struct with at least one `@key` member, all backends emit three additional functions:
+Names vary by language. For keyed topics, distinguish the key-only wire
+representation from the canonical key holder used for hashing.
 
-| Function | Purpose |
+| Operation | Purpose |
 |---|---|
-| `serializeKey` | Serializes only `@key` members as canonical PLAIN_CDR2 big-endian |
-| `deserializeKey` | Reads only `@key` members from a full CDR stream; skips non-key fields |
-| `computeKeyHash` | Applies the RTPS §9.6.4.8 rule: key ≤ 16 bytes → zero-pad; key > 16 bytes → MD5 |
-
-MD5 dependency per language: `std.crypto.hash.Md5` (Zig), the native-backed
-`zidl_md5` C ABI (C/C++),
-`java.security.MessageDigest` (Java).
+| `serializeKey` | Writes a key-only payload in the selected wire encoding |
+| `deserializeKey` | Reads a key-only payload. Use projection to extract keys from a full sample. |
+| `computeKeyHash` | Serializes the canonical key holder as big-endian PLAIN_CDR2. If the maximum size exceeds 16 bytes, use MD5 even for short values. Otherwise zero-pad to 16 bytes. |
 
 ---
 
@@ -270,9 +270,9 @@ MD5 dependency per language: `std.crypto.hash.Md5` (Zig), the native-backed
 
 `src/xtypes/root.zig` computes minimal and complete XTypes 1.3 TypeObjects for structs,
 unions, enums, bitmasks, bitsets and aliases, recursive types included. A type XTypes 1.3
-cannot describe gets none, and the CLI warns. Each other struct gets, as constants in every
-backend (with the type support, outside Zig), its TypeInformation (the PID_TYPE_INFORMATION
-value) and the TypeObjects of it and its dependencies. Zig structs also carry their minimal `type_object`, `equivalence_hash` (the
+cannot describe gets none, and the CLI warns. For eligible structs, each backend emits TypeInformation
+(the PID_TYPE_INFORMATION value) and a table of TypeObjects including dependencies.
+See [plugin metadata flags](plugins.md) for exclusions. Zig structs also carry their minimal `type_object`, `equivalence_hash` (the
 on-wire EquivalenceHash) and `type_identifier` (a SHA-256 fingerprint for out-of-band
 tooling, not transmitted). Names per backend and the encoding are in
 [`xtypes_typeobject.md`](xtypes_typeobject.md).
