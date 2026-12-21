@@ -34,3 +34,16 @@ module wide {
         long value;
     };
 };
+
+module literals {
+    const wstring Greeting = L"Hi😀";
+    const wstring<2> Empty = L"";
+    struct Holder {
+        @default(Greeting) wstring text;
+        @default(Empty) wstring blank;
+        @default(Greeting) wstring<4> bounded;
+    };
+};
+module other {
+    struct Scoped { @default(literals::Greeting) wstring text; };
+};

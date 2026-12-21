@@ -624,7 +624,7 @@ const Generator = struct {
         for (s.members, 0..) |m, index| {
             if (memberHasBorrowedStringDefault(m)) {
                 try self.emitBorrowedDefaultField(s, m, index);
-            } else try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, m.annotations.default_value);
+            } else try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, memberDefault(m));
         }
         if (self.plRetainsUnknown(s)) {
             try self.opts.checkMemberNames("Zig", s, &.{"unknown_params"}, "retained parameter field", error.PlRetainUnknownFieldCollision);
@@ -645,7 +645,7 @@ const Generator = struct {
             defer self.alloc.free(name);
             const mapped = try self.typeRefToZig(m.type_ref);
             defer self.alloc.free(mapped);
-            const initial = try self.formatDefaultValueZig(m.annotations.default_value.?, m.type_ref);
+            const initial = try self.formatDefaultValueZig(memberDefault(m).?, m.type_ref);
             defer self.alloc.free(initial);
             try self.ind();
             try self.print("    const {s}: {s} = {s};\n", .{ name, mapped, initial });
@@ -4335,10 +4335,11 @@ const Generator = struct {
                 "pub const {s}: u16 = 0x{X:0>4};\n",
                 .{ c.name, wc },
             ),
-            .wide_string => try self.print(
-                "// {s}: wide string const — []const u16 literal not supported\n",
-                .{c.name},
-            ),
+            .wide_string => |cps| {
+                const literal = try self.formatDefaultValueZig(.{ .wide_string = cps }, c.type_ref);
+                defer self.alloc.free(literal);
+                try self.print("pub const {s}: []const u16 = {s};\n", .{ c.name, literal });
+            },
             .fixed_pt => |fp| try self.print(
                 "// {s}: fixed-point const {s}\n",
                 .{ c.name, fp },
@@ -4450,7 +4451,7 @@ const Generator = struct {
                 if (memberHasBorrowedStringDefault(m)) {
                     try self.emitBorrowedDefaultField(s, m, index);
                 } else {
-                    try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, m.annotations.default_value);
+                    try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, memberDefault(m));
                 }
                 continue;
             }
@@ -4659,7 +4660,7 @@ const Generator = struct {
                 .owned => if (memberHasBorrowedStringDefault(m)) {
                     try self.emitBorrowedDefaultField(s, m, index);
                 } else {
-                    try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, m.annotations.default_value);
+                    try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, memberDefault(m));
                 },
                 .primitives => {
                     try self.ind();
@@ -12808,6 +12809,15 @@ test "zig_backend: unsupported map keys fail before output even without codecs" 
     }
 }
 
+/// Resolve named wide defaults in IDL scope. This also lets fieldDefaultZig
+/// check bounded fields in UTF-16 units, just as it does for inline literals.
+fn memberDefault(m: ir.StructMember) ?ir.AnnotationParamValue {
+    if (m.annotations.default_constant) |value| {
+        if (value == .wide_string) return value;
+    }
+    return m.annotations.default_value;
+}
+
 /// A string or wide string member whose `@default` is static: a non-empty
 /// literal, or a constant it names. Decoded and cloned values are allocated,
 /// so `deinit` tells them apart from it by identity and frees only those.
@@ -13243,6 +13253,13 @@ test "zig_backend: a bounded string or wide string @default fills its BoundedArr
     try testing.expect(has(s, "text: zidl_cdr.BoundedArray(u8, 4) = zidl_cdr.BoundedArray(u8, 4).fromSlice(\"abc\") catch unreachable,"));
     try testing.expect(has(s, "wide: zidl_cdr.BoundedArray(u16, 2) = zidl_cdr.BoundedArray(u16, 2).fromSlice(&[_:0]u16{ 0x0078 }) catch unreachable,"));
     try testing.expect(has(s, "opt: ?zidl_cdr.BoundedArray(u8, 1) = zidl_cdr.BoundedArray(u8, 1).fromSlice(\"o\") catch unreachable,"));
+}
+
+test "zig_backend: named wide defaults check UTF-16 bounds" {
+    try testing.expectError(error.DefaultStringTooLong, testGen(
+        "const wstring Face = L\"\u{1F600}\"; struct S { @default(Face) wstring<1> text; };",
+        "face",
+    ));
 }
 
 test "zig_backend: a bounded @default longer than its bound is refused" {

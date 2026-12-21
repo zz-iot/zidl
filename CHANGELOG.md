@@ -9,6 +9,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Zig emits named `wstring` constants as UTF-16 slices and checks bounded
+  member defaults in UTF-16 code units, including references across modules.
+
 - Zig split output rejects a root filename that would replace a module file.
   Key projection also compiles inside a module named `sample`.
 

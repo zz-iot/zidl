@@ -155,8 +155,6 @@ series and require a separate consumer-driven investigation. See
   schema-maximum storage; allocator-backed/borrowed bounded storage remains a
   separate consumer-driven mapping investigation.
 
-- **Named `wstring` constants** emit only a comment. Referencing one in
-  `@default` leaves an undeclared identifier. Literal wide defaults work.
 - **`--zig-generate-toml-config`** (`applyToml`) — fixed-size arrays (incl. array typedefs),
   unions, bitmasks, bounded strings, and sequences of non-string turn the whole generated
   body into one `@compileError`.

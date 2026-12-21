@@ -111,3 +111,22 @@ test "wide strings round-trip, clone and free, in both XCDR versions" {
         if (Wide.deserializeInto(&failed, &r, t.allocator)) |_| return error.DecodedTruncatedSample else |_| {}
     }
 }
+
+test "named wide strings use UTF-16 and defaults remain borrowed until cloned" {
+    const literals = @import("fixture").literals;
+    const expected = [_]u16{ 'H', 'i', 0xd83d, 0xde00 };
+    try t.expectEqualSlices(u16, &expected, literals.Greeting);
+    try t.expectEqual(0, literals.Empty.len);
+    var value: literals.Holder = .{};
+    defer value.deinit(t.allocator);
+    try t.expectEqualSlices(u16, &expected, value.text);
+    try t.expectEqualSlices(u16, &expected, value.bounded.slice());
+    try t.expectEqual(0, value.blank.len);
+    var copy = try value.clone(t.allocator);
+    defer copy.deinit(t.allocator);
+    try t.expectEqualSlices(u16, &expected, copy.text);
+    try t.expect(copy.text.ptr != value.text.ptr);
+    var scoped: @import("fixture").other.Scoped = .{};
+    defer scoped.deinit(t.allocator);
+    try t.expectEqualSlices(u16, &expected, scoped.text);
+}

@@ -74,7 +74,7 @@ metadata availability.
 | `fixed<D,S>` | `f64` |
 | `string` (unbounded) | `[]const u8` |
 | `string<N>` (bounded) | `zidl_cdr.BoundedArray(u8, N)` |
-| `wstring` (unbounded) | `[]const u16` |
+| `wstring` (unbounded) | `[]const u16` (UTF-16, including named constants) |
 | `wstring<N>` (bounded) | `zidl_cdr.BoundedArray(u16, N)` |
 | `sequence<T>` | `extern struct { _maximum: u32, _length: u32, _buffer: ?[*]T, _release: bool }` (C PSM layout; named typedef if via `typedef sequence<T>`) |
 | `sequence<T, N>` | `zidl_cdr.BoundedArray(T, N)` |
@@ -93,7 +93,6 @@ metadata availability.
 
 | Feature | Status |
 |---|---|
-| Named `wstring` constants | The generator emits a comment. Literal defaults and owned wide-string cleanup work. |
 | Bitsets | [Padding and allocator issues](roadmap.md#zig-backend) can prevent compilation. |
 | PL_CDR (RTPS ParameterList) | Only via `--zig-pl-cdr` flag; distinct from the default XCDR2 EMHEADER path |
 | TypeObject constants | Emitted for structs only; other types are in `type_objects` as dependencies |
