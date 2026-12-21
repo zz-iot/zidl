@@ -46,9 +46,6 @@ These gaps affect existing backends. See *Planned Features* for proposed languag
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
   stay outside zidl via the subprocess plugin protocol.
 
-- **Generated names** can collide with IDL members in Zig and Java
-  ([#176](https://github.com/zz-iot/zidl/issues/176)). For example, a field
-  named `KEY_FIELD_MASK` conflicts when the backend also emits that constant.
 - **Annotation semantics** — complete TypeObjects carry metadata such as
   `@verbatim`, `@range`, `@min`, `@max` and `@unit`. Source injection and
   generated range checks remain open. See [IDL4 annotations](idl4_annotations.md).
@@ -132,6 +129,8 @@ series and require a separate consumer-driven investigation. See
 
 ### Java backend
 
+- **Generated names** can collide with fields such as `KEY_FIELD_MASK`
+  ([#176](https://github.com/zz-iot/zidl/issues/176)).
 - **Enclosing names** — ordinary output for `reading.idl` containing
   `struct Reading` declares `Reading.Reading`, which javac rejects.
   Change the file stem or use `--split-files`.

@@ -161,7 +161,13 @@ pub fn generateSplitFiles(
     opts: interface.Options,
 ) !void {
     try validateCodecMapping(alloc, spec, opts);
-    // Collect names of non-empty top-level modules and emit their files.
+    // Finish generation before touching any output. A later module or the
+    // root can still report a declaration collision.
+    var sources: std.ArrayList([]u8) = .empty;
+    defer {
+        for (sources.items) |source| alloc.free(source);
+        sources.deinit(alloc);
+    }
     var module_names = std.ArrayListUnmanaged([]const u8).empty;
     defer module_names.deinit(alloc);
 
@@ -199,9 +205,8 @@ pub fn generateSplitFiles(
         try gen.emitCApiMirrorPreamble();
         try gen.emitItems(m.items);
 
-        const filename = try std.fmt.allocPrint(alloc, "{s}.zig", .{m.name});
-        defer alloc.free(filename);
-        try writeOutputFile(alloc, io, opts, filename, content.items);
+        try sources.ensureUnusedCapacity(alloc, 1);
+        sources.appendAssumeCapacity(try content.toOwnedSlice(alloc));
     }
 
     // Build the root stem file: re-exports + any non-module items.
@@ -255,6 +260,11 @@ pub fn generateSplitFiles(
         try gen.write("\n");
     }
 
+    for (module_names.items, sources.items) |name, source| {
+        const filename = try std.fmt.allocPrint(alloc, "{s}.zig", .{name});
+        defer alloc.free(filename);
+        try writeOutputFile(alloc, io, opts, filename, source);
+    }
     const stem_filename = try std.fmt.allocPrint(alloc, "{s}.zig", .{opts.input_stem});
     defer alloc.free(stem_filename);
     try writeOutputFile(alloc, io, opts, stem_filename, root.items);
@@ -567,13 +577,15 @@ const Generator = struct {
 
     // ── Struct ────────────────────────────────────────────────────────────────
 
+    fn checkNames(self: *Generator, s: *const ir.Struct, names: []const []const u8, kind: []const u8) !void {
+        try self.opts.checkMemberNames("Zig", s, names, kind, error.GeneratedNameCollision);
+    }
+
     fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{"default"}, "initializer");
+        if (s.base != null) try self.checkNames(s, &.{"_base"}, "base field");
         if (self.opts.zig_generate_authoring) {
-            for (s.members) |m| {
-                inline for (.{ "toml_fields", "tomlSpec", "decodeToml", "decodeTomlFrom" }) |reserved| {
-                    if (std.mem.eql(u8, m.name, reserved)) return error.TomlGeneratedNameCollision;
-                }
-            }
+            try self.opts.checkMemberNames("Zig", s, &.{ "toml_fields", "tomlSpec", "decodeToml", "decodeTomlFrom" }, "TOML declaration", error.TomlGeneratedNameCollision);
         }
         const pfx = self.opts.type_prefix;
         try self.ind();
@@ -592,12 +604,7 @@ const Generator = struct {
             } else try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, m.annotations.default_value);
         }
         if (self.plRetainsUnknown(s)) {
-            // The generated retention field would shadow an identically named
-            // IDL member. Only a concern here — where the field is actually
-            // emitted (`@mutable` + `--zig-pl-cdr`), not for every backend.
-            for (s.members) |m| {
-                if (std.mem.eql(u8, m.name, "unknown_params")) return error.PlRetainUnknownFieldCollision;
-            }
+            try self.opts.checkMemberNames("Zig", s, &.{"unknown_params"}, "retained parameter field", error.PlRetainUnknownFieldCollision);
             try self.ind();
             try self.write("    /// PL_CDR parameters with no member here, kept verbatim by\n");
             try self.ind();
@@ -4395,6 +4402,7 @@ const Generator = struct {
     /// `View`, the struct decoded in place (`cdr_skip.viewKind`), with its
     /// `deinit`, and `deserializeView`.
     fn emitStructView(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{ "View", "deserializeView", "deinit" }, "view declaration");
         try self.write("\n");
         try self.ind();
         try self.write("    /// This struct decoded in place: primitive sequences and arrays view the CDR\n");
@@ -4603,6 +4611,7 @@ const Generator = struct {
     /// place is reserved, borrowed or nested here, and key members are always
     /// as declared.
     fn emitStructBuilder(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{ "Builder", "commit", "computeKeyHash" }, "builder declaration");
         try self.write("\n");
         try self.ind();
         try self.write("    /// This struct written in place: primitive sequences and arrays are\n");
@@ -5409,6 +5418,10 @@ const Generator = struct {
     }
 
     fn emitStructSerializeFns(self: *Generator, s: *const ir.Struct) anyerror!void {
+        try self.checkNames(s, &.{
+            "serializeKeyHolder", "has_key",           "deserializeValidated",    "serialize",
+            "deserializeInto",    "serializeKeyValue", "deserializeKeyValueInto", "skip",
+        }, "codec declaration");
         const ext = s.annotations.extensibility;
         const mutable = ext == .mutable;
         const appendable = ext == .appendable; // true only for strictly @appendable
@@ -5466,6 +5479,7 @@ const Generator = struct {
 
         // serializeKey (only if has_key)
         if (has_key) {
+            try self.checkNames(s, &.{ "KEY_HASH_FORCE_MD5", "serializeKey", "deserializeKeyInto", "computeKeyHash", "computeKeyHashChecked" }, "key declaration");
             const previous_wire_key = self.wire_key;
             self.wire_key = true;
             defer self.wire_key = previous_wire_key;
@@ -5504,6 +5518,7 @@ const Generator = struct {
 
             self.wire_key = previous_wire_key;
             if (interface.supportsSelection(s)) {
+                try self.checkNames(s, &.{ "computeKeyHashFromCdr", "computeKeyHashFromCdrKeyOnly", "keyCdr", "projectKeyFromCdr" }, "key projection method");
                 try self.emitComputeKeyHashFromCdr(s);
                 try self.emitComputeKeyHashFromCdrKeyOnly(s);
                 try self.emitSelectiveFns(s);
@@ -5515,6 +5530,7 @@ const Generator = struct {
 
         // PL_CDR functions (only for @mutable types when --zig-pl-cdr is set)
         if (mutable and self.opts.pl_cdr) {
+            try self.checkNames(s, &.{ "serializePlCdr", "deserializeFromPlCdr" }, "PL_CDR method");
             try self.write("\n");
             try self.ind();
             try self.write("    pub fn serializePlCdr(writer: anytype, value: @This()) !void {\n");
@@ -5932,6 +5948,7 @@ const Generator = struct {
     /// a struct with a base type, or with more than 64 members. `@mutable`
     /// never reaches here (not a Topic type).
     fn emitSelectiveFns(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{ "FieldMask", "KEY_FIELD_MASK", "fieldIndex", "deserializeSelected", "deinitSelected" }, "field selection declaration");
         const ext = s.annotations.extensibility;
         const appendable = ext == .appendable;
         const fallback = !interface.usesFieldMask(s);
@@ -6171,6 +6188,7 @@ const Generator = struct {
     /// unconditional dupe, or — under `--zig-generate-toml-config` —
     /// `applyToml`'s). See `memberNeedsCleanup`.
     fn emitStructDeinitFn(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{ "clone", "deinit" }, "lifecycle method");
         try self.ind();
         try self.write("    pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {\n");
         if (s.base) |base| switch (base) {
@@ -6695,6 +6713,7 @@ const Generator = struct {
     ///     in the base already fails to compile when the base's own
     ///     `applyToml` is generated, independently of this struct.
     fn emitStructApplyTomlFn(self: *Generator, s: *const ir.Struct) !void {
+        try self.checkNames(s, &.{"applyToml"}, "TOML method");
         try self.ind();
         try self.write("    pub fn applyToml(self: *@This(), alloc: std.mem.Allocator, table: anytype) !void {\n");
 
@@ -7109,11 +7128,8 @@ const Generator = struct {
         // A recursive type's identifier is its component's, not a hash of
         // its own object; type_information and type_objects describe it.
         const recursive = (try self.xtypes.?.get(.minimal, td)).ident == .scc;
-        for (s.members) |m| {
-            inline for (.{ "type_information", "type_objects", "type_object", "equivalence_hash", "type_identifier" }, 0..) |name, i| {
-                if ((i < 2 or !recursive) and std.mem.eql(u8, m.name, name)) return error.TypeObjectGeneratedNameCollision;
-            }
-        }
+        const names = [_][]const u8{ "type_information", "type_objects", "type_object", "equivalence_hash", "type_identifier" };
+        try self.opts.checkMemberNames("Zig", s, names[0..if (recursive) @as(usize, 2) else names.len], "TypeObject constant", error.TypeObjectGeneratedNameCollision);
         try self.write("\n");
 
         // type_information — XCDR2 LE TypeInformation, the PID_TYPE_INFORMATION value
@@ -9261,6 +9277,7 @@ fn testGen(source: []const u8, stem: []const u8) !std.ArrayList(u8) {
 }
 
 fn testGenOpts(source: []const u8, stem: []const u8, extra_opts: struct {
+    diagnostic: ?*std.Io.Writer = null,
     no_typesupport: bool = false,
     no_typeobject_support: bool = false,
     generate_interfaces: bool = false,
@@ -9296,6 +9313,7 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra_opts: struct {
 
     const opts = interface.Options{
         .input_stem = stem,
+        .diagnostic = extra_opts.diagnostic,
         .no_typesupport = extra_opts.no_typesupport,
         .no_typeobject_support = extra_opts.no_typeobject_support,
         .generate_interfaces = extra_opts.generate_interfaces,
@@ -9311,6 +9329,41 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra_opts: struct {
     };
     try generateFile(alloc, &ir_spec, opts, &out);
     return out;
+}
+
+test "zig_backend: declaration collisions identify the owner and keep specialized errors" {
+    var detail: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer detail.deinit();
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts(
+        "module clash { struct MaskName { long KEY_FIELD_MASK; }; };",
+        "sample",
+        .{ .diagnostic = &detail.writer },
+    ));
+    try testing.expect(has(detail.written(), "Zig: clash::MaskName.KEY_FIELD_MASK"));
+    try testing.expect(has(detail.written(), "Rename the IDL member"));
+    try testing.expectError(error.GeneratedNameCollision, testGen("struct S { long _default; };", "s"));
+    try testing.expectError(error.GeneratedNameCollision, testGen("struct S { string x; long clone; };", "s"));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("struct S { string x; long deinit; };", "s", .{ .no_typesupport = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("struct S { long commit; };", "s", .{ .generate_views = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("struct S { long deinit; };", "s", .{ .generate_views = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("struct S { long applyToml; };", "s", .{ .zig_generate_toml_config = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("@mutable struct S { long serializePlCdr; };", "s", .{ .no_typesupport = true, .pl_cdr = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGenOpts("struct S { long serialize; };", "s", .{ .no_typesupport = true, .pl_cdr = true }));
+    try testing.expectError(error.GeneratedNameCollision, testGen("struct B {long x;}; struct D : B { long KEY_FIELD_MASK; };", "s"));
+    try testing.expectError(error.GeneratedNameCollision, testGen("struct S { @key long k; long projectKeyFromCdr; };", "s"));
+    try testing.expectError(error.GeneratedNameCollision, testGen("struct S { @key long k; long KEY_HASH_FORCE_MD5; };", "s"));
+}
+
+test "zig_backend: names of omitted declarations remain legal" {
+    var out = try testGenOpts("struct S { long serialize; long type_object; long KEY_FIELD_MASK; };", "s", .{ .no_typesupport = true, .no_typeobject_support = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "KEY_FIELD_MASK: i32"));
+    var plain = try testGen(
+        \\struct S { long clone; long deinit; long View; long Builder; long commit; long computeKeyHash; long decodeToml; long applyToml; };
+        \\@mutable struct M { @key long id; long fieldIndex; long projectKeyFromCdr; long serializePlCdr; };
+        \\@nested struct N { long deserializeSelected; };
+    , "s");
+    defer plain.deinit(testing.allocator);
 }
 
 fn has(haystack: []const u8, needle: []const u8) bool {

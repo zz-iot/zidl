@@ -495,16 +495,20 @@ pub fn main(init: std.process.Init) !void {
     // Process each input file.
     var had_error = false;
     for (opts.inputs.items) |input_path| {
+        var diagnostic: Io.Writer.Allocating = .init(arena);
+        defer diagnostic.deinit();
         processFile(
             arena,
             io,
             input_path,
             &opts,
             &be,
+            &diagnostic.writer,
             stdout,
             stderr,
         ) catch |err| {
-            try stderr.print("error: {s}: {s}\n", .{ input_path, @errorName(err) });
+            const detail = diagnostic.written();
+            try stderr.print("error: {s}: {s}\n", .{ input_path, if (detail.len == 0) @errorName(err) else detail });
             try stderr.flush();
             had_error = true;
         };
@@ -645,6 +649,7 @@ fn processFile(
     path: []const u8,
     opts: *const Opts,
     be: *zidl.backend.Backend,
+    diagnostic: *Io.Writer,
     stdout: *Io.Writer,
     stderr: *Io.Writer,
 ) !void {
@@ -880,6 +885,7 @@ fn processFile(
     var emitted_core: zidl.backend.EmittedFiles = .{ .alloc = alloc };
     defer emitted_core.deinit();
     var run_opts = gen_opts;
+    run_opts.diagnostic = diagnostic;
     if (!opts.plugin_only and opts.plugins.items.len > 0) {
         run_opts.emitted_files = &emitted_core;
     }

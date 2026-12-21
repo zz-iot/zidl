@@ -9,6 +9,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Zig reports an error when an IDL member conflicts with a generated declaration
+  on its struct, view or builder (#176). The diagnostic identifies the member
+  and the conflicting declaration before any files for that input are written.
+
 - **Selective CDR decoding for Rust topics.** Select fields in one pass with
   `field_index`, `KEY_FIELD_MASK` and `deserialize_selected`. Key projection and
   hashing skip non-key fields on supported layouts.

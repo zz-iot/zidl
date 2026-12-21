@@ -61,6 +61,9 @@ pub const Options = struct {
     output_dir: []const u8 = "",
     /// Optional sink recording every relative file path written by the backend.
     emitted_files: ?*EmittedFiles = null,
+    /// Optional caller-owned writer for details accompanying a generation error.
+    /// The caller supplies the input path and handles presentation and flushing.
+    diagnostic: ?*std.Io.Writer = null,
     /// Basename stem of the input file (e.g. `"foo"` from `"foo.idl"`).
     /// Used to derive output filenames such as `"foo.h"` or `"Foo.java"`.
     input_stem: []const u8,
@@ -364,6 +367,26 @@ pub const Options = struct {
     /// only `--zig-generate-c-api` exports `_free`, nothing else exports the
     /// others, so there's nothing to collide with there.
     c_no_free: bool = false,
+
+    pub fn checkMemberNames(
+        self: Options,
+        language: []const u8,
+        s: *const ir.Struct,
+        names: []const []const u8,
+        kind: []const u8,
+        collision: anyerror,
+    ) !void {
+        for (s.members) |m| {
+            for (names) |name| {
+                if (!std.mem.eql(u8, m.name, name)) continue;
+                if (self.diagnostic) |writer| try writer.print(
+                    "{s}: {s}.{s} conflicts with generated {s} '{s}'. Rename the IDL member.",
+                    .{ language, s.qualified_name, m.name, kind, name },
+                );
+                return collision;
+            }
+        }
+    }
 
     pub fn validateHandleRetirement(self: Options) !void {
         for (self.listener_failure_report, 0..) |c, i| {
