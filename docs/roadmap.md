@@ -143,9 +143,6 @@ series and require a separate consumer-driven investigation. See
 
 ### Zig backend
 
-- **Split output** — a module matching the input stem can be overwritten
-  by the root file. For example, `module sample` in `sample.idl` produces
-  a self-importing `sample.zig`.
 - **Bitset members** can make a generated reader discard an allocator it
   also forwards to the bitset codec. Zig rejects this pointless discard.
 - **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;

@@ -148,6 +148,24 @@ fn writeOutputFile(
 
 // ── Split-file mode ───────────────────────────────────────────────────────────
 
+// Use the host's usual filename comparison for ASCII IDL names. In
+// particular, app.zig and App.zig normally alias on Windows and macOS.
+fn sameOutputName(a: []const u8, b: []const u8) bool {
+    return switch (@import("builtin").os.tag) {
+        .windows, .macos => std.ascii.eqlIgnoreCase(a, b),
+        else => std.mem.eql(u8, a, b),
+    };
+}
+
+fn checkSplitRoot(opts: interface.Options, name: []const u8) !void {
+    if (!sameOutputName(opts.input_stem, name)) return;
+    if (opts.diagnostic) |writer| try writer.print(
+        "Zig: split root '{s}.zig' conflicts with module file '{s}.zig'. Rename the input file or use --single-file.",
+        .{ opts.input_stem, name },
+    );
+    return error.SplitOutputNameCollision;
+}
+
 /// Split mode: one `.zig` file per top-level IDL module, plus `<stem>.zig`
 /// as a root that re-exports each module file.
 ///
@@ -161,6 +179,11 @@ pub fn generateSplitFiles(
     opts: interface.Options,
 ) !void {
     try validateCodecMapping(alloc, spec, opts);
+    // The root re-exports imported files too. It must never replace one.
+    for (spec.imports) |name| try checkSplitRoot(opts, name);
+    for (spec.items) |item| {
+        if (item == .module and item.module.items.len != 0) try checkSplitRoot(opts, item.module.name);
+    }
     // Finish generation before touching any output. A later module or the
     // root can still report a declaration collision.
     var sources: std.ArrayList([]u8) = .empty;
@@ -5877,11 +5900,11 @@ const Generator = struct {
         try self.ind();
         try self.write("    /// A complete sample's key-only CDR, or null.\n");
         try self.ind();
-        try self.write("    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {\n");
+        try self.write("    pub fn projectKeyFromCdr(ctx: *anyopaque, _sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {\n");
         try self.ind();
         try self.write("        _ = ctx;\n");
         try self.ind();
-        try self.write("        var _reader = zidl_cdr.CdrReader.init(sample) catch return null;\n");
+        try self.write("        var _reader = zidl_cdr.CdrReader.init(_sample) catch return null;\n");
         try self.ind();
         try self.write("        var _key_value: @This() = .{};\n");
         try self.ind();
@@ -11147,15 +11170,26 @@ test "zig_backend split: imported module names re-exported in root and imported 
     defer ir_spec.deinit();
 
     const opts = interface.Options{
-        .input_stem = "app",
+        .input_stem = "application",
         .output_dir = tmp_path,
         .no_typesupport = true,
         .no_typeobject_support = true,
     };
     try generateSplitFiles(alloc, io, &ir_spec, opts);
 
+    var diagnostic: std.Io.Writer.Allocating = .init(alloc);
+    defer diagnostic.deinit();
+    var conflict = opts;
+    conflict.diagnostic = &diagnostic.writer;
+    for ([_][]const u8{ "Base", "App" }) |stem| {
+        conflict.input_stem = stem;
+        try testing.expectError(error.SplitOutputNameCollision, generateSplitFiles(alloc, io, &ir_spec, conflict));
+    }
+    try testing.expect(has(diagnostic.written(), "split root 'Base.zig'"));
+    try testing.expect(has(diagnostic.written(), "split root 'App.zig'"));
+
     // Root re-exports both the imported module and the local one.
-    const root_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/app.zig", .{tmp.sub_path});
+    const root_path = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}/application.zig", .{tmp.sub_path});
     defer alloc.free(root_path);
     const root_content = try std.Io.Dir.cwd().readFileAlloc(io, root_path, alloc, std.Io.Limit.limited(64 * 1024));
     defer alloc.free(root_content);
@@ -11563,7 +11597,7 @@ test "zig_backend: selective parse for a non-leading key" {
     // key-only helpers still emitted (the disposed-sample take path needs them)
     try testing.expect(has(s, "pub fn deserializeKeyInto(out: *@This(), reader: anytype, allocator: std.mem.Allocator) !void {"));
     try testing.expect(has(s, "pub fn keyCdr(value: *const @This(), xcdr2: bool, allocator: std.mem.Allocator) ![]u8 {"));
-    try testing.expect(has(s, "pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {"));
+    try testing.expect(has(s, "pub fn projectKeyFromCdr(ctx: *anyopaque, _sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {"));
     try testing.expect(has(s, "return _key_value.keyCdr(_reader.isXcdr2(), allocator) catch null;"));
 }
 

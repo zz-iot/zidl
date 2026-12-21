@@ -1,0 +1,13 @@
+module sample {
+    @final struct Reading {
+        @key long id;
+        long View;
+        long Builder;
+        long decodeToml;
+        long applyToml;
+        long clone;
+        long deinit;
+    };
+    @mutable struct MutableNames { long KEY_FIELD_MASK; };
+    @nested struct NestedNames { long fieldIndex; long deserializeSelected; };
+};

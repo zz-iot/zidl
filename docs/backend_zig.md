@@ -21,6 +21,10 @@ to capture details alongside the returned error.
 **Split-files mode (`--split-files`):** One `.zig` file per top-level IDL module
 (e.g. `DDS.zig`, `Foo.zig`), plus a root `<stem>.zig` that re-exports each.
 Items not inside any top-level module are emitted inline in the root file.
+Choose an input stem distinct from each local or imported module file name.
+Zig generation rejects a conflicting root before writing files. On Windows
+and macOS the comparison also ignores ASCII case. Use `--single-file` to
+keep a matching stem.
 
 **File header (all modes):**
 ```zig

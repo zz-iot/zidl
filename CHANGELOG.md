@@ -9,6 +9,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Zig split output rejects a root filename that would replace a module file.
+  Key projection also compiles inside a module named `sample`.
+
 - Zig reports an error when an IDL member conflicts with a generated declaration
   on its struct, view or builder (#176). The diagnostic identifies the member
   and the conflicting declaration before any files for that input are written.

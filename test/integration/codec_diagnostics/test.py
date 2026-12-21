@@ -48,7 +48,7 @@ print('28 CLI diagnostics/declaration cases passed, including split output with 
 
 
 def check_member_collision(root, member, fields, split):
-    source = root / "clash.idl"
+    source = root / "names.idl"
     source.write_text(
         "module Earlier { struct Good { long x; }; };\n"
         f"module clash {{ struct Bad {{ long {member}; {fields} }}; }};\n"
@@ -72,3 +72,15 @@ with tempfile.TemporaryDirectory(prefix="zidl-names-") as directory:
             check_member_collision(Path(directory), member, "long b;", split)
         # A full-read fallback still declares the selection helpers.
         check_member_collision(Path(directory), "fieldIndex", "".join(f"long f{i};" for i in range(64)), split)
+
+with tempfile.TemporaryDirectory(prefix="zidl-split-") as directory:
+    root = Path(directory)
+    source = root / "sample.idl"
+    source.write_text("module First { struct S { long id; }; }; module sample { struct Reading { long id; }; };")
+    existing = root / "sample.zig"
+    existing.write_text("keep")
+    result = subprocess.run([str(exe), "-b", "zig", "--split-files", "-o", directory, str(source)],
+                            capture_output=True, text=True)
+    assert result.returncode and "split root 'sample.zig'" in result.stderr, result.stderr
+    assert "--single-file" in result.stderr, result.stderr
+    assert existing.read_text() == "keep" and not (root / "First.zig").exists()
