@@ -231,12 +231,13 @@ Generated codecs depend on the `zidl-cdr-java` runtime JAR.
 | `bitset` | `class` with integer storage field |
 | `struct` | Class with private fields and public accessors |
 | `union` | Java `class` with discriminant field + typed case accessors |
-| IDL module | Nested class in ordinary output, package in split output |
+| IDL module | Nested class in ordinary output. Split output flattens module types into the selected package. |
 
 ### Known limitations
 
 | Feature | Status |
 |---|---|
+| [Generated names](backend_java.md#generated-names) | The generator rejects field collisions and nested types that reuse an enclosing name. |
 | `any` / `object` / `value_base` member access | Emits `// TODO: any/object` |
 
 ---

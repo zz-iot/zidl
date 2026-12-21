@@ -371,7 +371,7 @@ pub const Options = struct {
     pub fn checkMemberNames(
         self: Options,
         language: []const u8,
-        s: *const ir.Struct,
+        s: anytype, // *ir.Struct or *ir.Exception
         names: []const []const u8,
         kind: []const u8,
         collision: anyerror,

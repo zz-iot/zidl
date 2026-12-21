@@ -129,11 +129,6 @@ series and require a separate consumer-driven investigation. See
 
 ### Java backend
 
-- **Generated names** can collide with fields such as `KEY_FIELD_MASK`
-  ([#176](https://github.com/zz-iot/zidl/issues/176)).
-- **Enclosing names** — ordinary output for `reading.idl` containing
-  `struct Reading` declares `Reading.Reading`, which javac rejects.
-  Change the file stem or use `--split-files`.
 - **JNI** — methods returning a value struct or a callback other than
   `get_listener()`, or taking an anonymous sequence or sequence of enums,
   can throw `UnsupportedOperationException`. Struct parameters and listener

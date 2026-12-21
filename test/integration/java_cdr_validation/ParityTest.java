@@ -8,8 +8,23 @@ public class ParityTest {
         } catch (IllegalArgumentException expected) { }
     }
 
+    private static void checkMethodNames(String prefix) throws Exception {
+        Class<?> names = Class.forName(prefix + "MethodNames");
+        Object original = names.getConstructor(int.class, int.class, int.class, int.class).newInstance(1, 2, 3, 4);
+        ByteBuffer wire = ByteBuffer.allocate(16);
+        names.getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(original, wire, 0, 2);
+        wire.flip();
+        int index = (Integer) names.getMethod("fieldIndex", String.class).invoke(null, "deserializeSelected");
+        FrameTest.check(index == 1);
+        Object projected = names.getMethod("deserializeSelected", ByteBuffer.class, int.class, int.class, long.class)
+            .invoke(null, wire, 0, 2, 1L << index);
+        FrameTest.check(CollectionTest.get(projected, "deserializeSelected").equals(2));
+        FrameTest.check(CollectionTest.get(projected, "serialize").equals(0));
+    }
+
     public static void main(String[] args) throws Exception {
         FrameTest.prefix = args[0];
+        checkMethodNames(args[0]);
         Class<?> type = Class.forName(args[0] + "FixedValues");
         // The double 1e30 represents the integer 1000000000000000019884624838656.
         byte[] expected = {
