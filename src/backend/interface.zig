@@ -371,17 +371,22 @@ pub const Options = struct {
     pub fn checkMemberNames(
         self: Options,
         language: []const u8,
-        s: *const ir.Struct,
+        owner: anytype,
         names: []const []const u8,
         kind: []const u8,
         collision: anyerror,
     ) !void {
-        for (s.members) |m| {
+        const members = switch (@TypeOf(owner.*)) {
+            ir.Union => owner.cases,
+            ir.Enum => owner.enumerators,
+            else => owner.members,
+        };
+        for (members) |m| {
             for (names) |name| {
                 if (!std.mem.eql(u8, m.name, name)) continue;
                 if (self.diagnostic) |writer| try writer.print(
                     "{s}: {s}.{s} conflicts with generated {s} '{s}'. Rename the IDL member.",
-                    .{ language, s.qualified_name, m.name, kind, name },
+                    .{ language, owner.qualified_name, m.name, kind, name },
                 );
                 return collision;
             }

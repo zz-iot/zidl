@@ -87,7 +87,6 @@ pub const JavaBackend = struct {
     ) anyerror!void {
         const self: *JavaBackend = @ptrCast(@alignCast(ctx));
 
-        try validateJavaMapping(self.alloc, spec, opts);
         const io = std.Io.Threaded.global_single_threaded.io();
 
         if (opts.split_files) {
@@ -132,6 +131,74 @@ pub const JavaBackend = struct {
     fn vtableDeinit(ctx: *anyopaque) void {
         const self: *JavaBackend = @ptrCast(@alignCast(ctx));
         self.alloc.destroy(self);
+    }
+};
+
+// A Java field may share a method name. Only check fields declared in
+// this class, including fallback masks on inherited and wide topics.
+fn checkStructFields(opts: interface.Options, s: *const ir.Struct) !void {
+    try opts.checkMemberNames("Java", s, &.{"serialVersionUID"}, "serialization field", error.GeneratedNameCollision);
+    if (opts.no_typesupport) return;
+    try opts.checkMemberNames("Java", s, &.{"HAS_KEY"}, "codec constant", error.GeneratedNameCollision);
+    if (structHasKeyJava(s)) try opts.checkMemberNames("Java", s, &.{"KEY_HASH_FORCE_MD5"}, "key hash constant", error.GeneratedNameCollision);
+    if (interface.supportsSelection(s)) try opts.checkMemberNames("Java", s, &.{"KEY_FIELD_MASK"}, "field mask constant", error.GeneratedNameCollision);
+}
+
+/// Java forbids reusing any enclosing type's simple name. Modules and
+/// the file wrapper exist only in ordinary output. Interfaces can still
+/// contain nested declarations in split output.
+const JavaScope = struct {
+    parent: ?*const JavaScope = null,
+    name: []const u8,
+    wrapper: bool = false,
+
+    fn check(parent: ?*const JavaScope, opts: interface.Options, prefix: []const u8, name: []const u8, qualified: []const u8) !void {
+        var current = parent;
+        while (current) |scope| : (current = scope.parent) {
+            if (!std.mem.startsWith(u8, scope.name, prefix) or !std.mem.eql(u8, scope.name[prefix.len..], name)) continue;
+            if (opts.diagnostic) |writer| try writer.print(
+                "Java: '{s}' conflicts with enclosing type '{s}'. {s}",
+                .{ qualified, scope.name, if (scope.wrapper) "Rename the input file or use --split-files." else "Rename the nested declaration or its enclosing type." },
+            );
+            return error.JavaEnclosingNameCollision;
+        }
+    }
+
+    fn declaration(parent: ?*const JavaScope, alloc: std.mem.Allocator, opts: interface.Options, td: ir.TypeDecl) anyerror!void {
+        // Transparent aliases and native declarations emit only comments.
+        if (td == .typedef or td == .native) return;
+        try check(parent, opts, opts.type_prefix, ir.typeDeclName(td), ir.typeDeclQualifiedName(td));
+        switch (td) {
+            .struct_ => |s| try checkStructFields(opts, s),
+            .union_ => |u| {
+                try opts.checkMemberNames("Java", u, &.{ "serialVersionUID", "_discriminator" }, "union field", error.GeneratedNameCollision);
+                // The case getter would have the same signature as the discriminator getter.
+                try opts.checkMemberNames("Java", u, &.{"discriminator"}, "accessor get_discriminator() for", error.GeneratedNameCollision);
+            },
+            .enum_ => |e| try opts.checkMemberNames("Java", e, &.{"value"}, "enum field", error.GeneratedNameCollision),
+            .exception => |ex| try opts.checkMemberNames("Java", ex, &.{"serialVersionUID"}, "serialization field", error.GeneratedNameCollision),
+            .interface => |iface| {
+                const name = try std.mem.concat(alloc, u8, &.{ opts.type_prefix, iface.name });
+                defer alloc.free(name);
+                const scope = JavaScope{ .parent = parent, .name = name };
+                for (iface.type_decls) |nested| try declaration(&scope, alloc, opts, nested);
+                for (iface.consts) |c| try check(&scope, opts, opts.type_prefix, c.name, c.qualified_name);
+            },
+            else => {},
+        }
+    }
+
+    fn items(self: *const JavaScope, alloc: std.mem.Allocator, opts: interface.Options, list: []const ir.ModuleItem) !void {
+        for (list) |item| switch (item) {
+            .module => |m| {
+                if (m.items.len == 0) continue;
+                try check(self, opts, "", m.name, m.qualified_name);
+                const scope = JavaScope{ .parent = self, .name = m.name };
+                try scope.items(alloc, opts, m.items);
+            },
+            .type_decl => |td| try declaration(self, alloc, opts, td),
+            .const_ => |c| try check(self, opts, opts.type_prefix, c.name, c.qualified_name),
+        };
     }
 };
 
@@ -322,6 +389,10 @@ const Generator = struct {
     // ── Top-level file emission ───────────────────────────────────────────────
 
     fn emitFile(self: *Generator, spec: *const ir.Spec) !void {
+        const class_name = try stemToClassName(self.alloc, self.opts.input_stem);
+        defer self.alloc.free(class_name);
+        const wrapper = JavaScope{ .name = class_name, .wrapper = true };
+        try wrapper.items(self.alloc, self.opts, spec.items);
         try self.print(
             "// Generated by zidl from {s}.idl — DO NOT EDIT\n",
             .{self.opts.input_stem},
@@ -334,8 +405,6 @@ const Generator = struct {
         try self.write("import java.util.ArrayList;\n");
         try self.write("\n");
 
-        const class_name = try stemToClassName(self.alloc, self.opts.input_stem);
-        defer self.alloc.free(class_name);
         try self.print("public class {s} {{\n", .{class_name});
         self.depth = 1;
 
@@ -8810,6 +8879,13 @@ pub fn generateSplitFiles(
     var cross_file = try CrossFileResolver.build(alloc, spec, opts);
     defer cross_file.deinit(alloc);
 
+    // Collect all type declarations.
+    var type_decls = std.ArrayListUnmanaged(ir.TypeDecl).empty;
+    defer type_decls.deinit(alloc);
+    try collectTypeDeclsFlat(alloc, spec.items, &type_decls);
+    // Preflight the flattened output before even writing the helper file.
+    for (type_decls.items) |td| try JavaScope.declaration(null, alloc, opts, td);
+
     // Generate CdrUtils file.
     if (!opts.no_typesupport) {
         var utils_content = std.ArrayList(u8).empty;
@@ -8819,11 +8895,6 @@ pub fn generateSplitFiles(
         defer alloc.free(utils_filename);
         try writeOutputFile(alloc, io, opts, utils_filename, utils_content.items);
     }
-
-    // Collect all type declarations.
-    var type_decls = std.ArrayListUnmanaged(ir.TypeDecl).empty;
-    defer type_decls.deinit(alloc);
-    try collectTypeDeclsFlat(alloc, spec.items, &type_decls);
 
     // Determine if any type uses CDR (needs import static CdrUtils).
     const needs_cdr = !opts.no_typesupport;
@@ -8967,6 +9038,72 @@ fn genJava(alloc: std.mem.Allocator, idl: []const u8, opts: interface.Options) !
     return out.toOwnedSlice(alloc);
 }
 
+test "java: reject emitted fields but allow method names and omitted constants" {
+    const alloc = testing.allocator;
+    var detail: std.Io.Writer.Allocating = .init(alloc);
+    defer detail.deinit();
+    try testing.expectError(error.GeneratedNameCollision, genJava(
+        alloc,
+        "module clash { struct MaskName { long KEY_FIELD_MASK; }; };",
+        .{ .input_stem = "names", .diagnostic = &detail.writer },
+    ));
+    try testing.expect(std.mem.indexOf(u8, detail.written(), "Java: clash::MaskName.KEY_FIELD_MASK") != null);
+    for ([_][]const u8{
+        "struct S { long HAS_KEY; };",
+        "struct S { @key long id; long KEY_HASH_FORCE_MD5; };",
+        "struct B { @key long id; }; struct D : B { long KEY_HASH_FORCE_MD5; };",
+        "struct B { long id; }; struct D : B { long KEY_FIELD_MASK; };",
+        "interface I { struct S { long KEY_FIELD_MASK; }; };",
+    }) |idl| try testing.expectError(error.GeneratedNameCollision, genJava(alloc, idl, .{ .input_stem = "names" }));
+
+    for ([_][]const u8{ "struct S { long serialVersionUID; };", "exception E { long serialVersionUID; };" }) |idl|
+        try testing.expectError(error.GeneratedNameCollision, genJava(alloc, idl, .{ .input_stem = "names", .no_typesupport = true }));
+    const declarations = try genJava(alloc, "struct S { @key long id; long KEY_FIELD_MASK; long KEY_HASH_FORCE_MD5; long HAS_KEY; };", .{ .input_stem = "names", .no_typesupport = true });
+    defer alloc.free(declarations);
+    try testing.expect(std.mem.indexOf(u8, declarations, "private int HAS_KEY;") != null);
+    try testGen(alloc, "@nested struct S { long KEY_FIELD_MASK; };", "names", "private int KEY_FIELD_MASK;");
+    try testGen(alloc, "@mutable struct S { long KEY_FIELD_MASK; };", "names", "private int KEY_FIELD_MASK;");
+}
+
+test "java: union fields, discriminator accessors and enum storage exist even without codecs" {
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "union U switch(long) { case 0: long serialVersionUID; };",
+        "union U switch(long) { case 0: long discriminator; };",
+        "enum E { value, other };",
+    }) |idl| {
+        for ([_]bool{ false, true }) |no_typesupport| {
+            try testing.expectError(error.GeneratedNameCollision, genJava(alloc, idl, .{ .input_stem = "names", .no_typesupport = no_typesupport }));
+        }
+    }
+    try testGen(alloc, "union U switch(long) { case 0: long get_discriminator; };", "names", "private int get_discriminator;");
+    try testGen(alloc, "enum E { VALUE, other };", "names", "VALUE(0)");
+}
+
+test "java: enclosing type checks follow emitted simple names and prefixes" {
+    const alloc = testing.allocator;
+    var detail: std.Io.Writer.Allocating = .init(alloc);
+    defer detail.deinit();
+    try testing.expectError(error.JavaEnclosingNameCollision, genJava(
+        alloc,
+        "module M { struct Reading { long id; }; };",
+        .{ .input_stem = "reading", .diagnostic = &detail.writer },
+    ));
+    try testing.expect(std.mem.indexOf(u8, detail.written(), "M::Reading") != null);
+    try testing.expect(std.mem.indexOf(u8, detail.written(), "--split-files") != null);
+    for ([_][]const u8{
+        "module Reading { struct S { long value; }; };",
+        "const long Reading = 1;",
+        "interface Device { struct Reading { long id; }; };",
+        "interface Device { const long Reading = 1; };",
+    }) |idl| try testing.expectError(error.JavaEnclosingNameCollision, genJava(alloc, idl, .{ .input_stem = "reading" }));
+    try testing.expectError(error.JavaEnclosingNameCollision, genJava(alloc, "module PReading { struct Reading { long id; }; };", .{ .input_stem = "names", .type_prefix = "P" }));
+    try testing.expectError(error.JavaEnclosingNameCollision, genJava(alloc, "struct Reading { long id; };", .{ .input_stem = "pReading", .type_prefix = "P" }));
+    try testGenOpts(alloc, "struct Reading { long id; };", "reading", .{ .input_stem = "reading", .type_prefix = "P" }, "class PReading");
+    try testGen(alloc, "typedef long Reading;", "reading", "IDL typedef Reading");
+    try testGen(alloc, "native Reading;", "reading", "IDL native Reading");
+}
+
 /// The bytes generated method `name` returns, from the first match on, and
 /// how many string literals hold them.
 fn javaBytesMethod(alloc: std.mem.Allocator, code: []const u8, name: []const u8) !struct { []u8, usize } {
@@ -8998,7 +9135,7 @@ test "java: TypeInformation and TypeObject methods return the bytes" {
     const src = "module M { struct T { @key long id; }; struct F { fixed<5,2> amount; }; struct D : T { fixed<5,2> amount; }; struct E : D { long y; }; };";
     const md = try xtypes.testMetadata(alloc, src, "M::T");
     defer md.deinit(alloc);
-    const code = try genJava(alloc, src, .{ .input_stem = "t" });
+    const code = try genJava(alloc, src, .{ .input_stem = "metadata" });
     defer alloc.free(code);
     inline for (.{ "typeInformation", "typeObjects" }, .{ md.type_information, md.type_objects }) |name, bytes| {
         const got, const literals = try javaBytesMethod(alloc, code, name);
@@ -9012,7 +9149,7 @@ test "java: TypeInformation and TypeObject methods return the bytes" {
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "typeInformation() { return null; }"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "typeObjects() { return null; }"));
 
-    inline for (.{ interface.Options{ .input_stem = "t", .no_typeobject_support = true }, interface.Options{ .input_stem = "t", .no_typesupport = true } }) |opts| {
+    inline for (.{ interface.Options{ .input_stem = "metadata", .no_typeobject_support = true }, interface.Options{ .input_stem = "metadata", .no_typesupport = true } }) |opts| {
         const without = try genJava(alloc, src, opts);
         defer alloc.free(without);
         try std.testing.expect(std.mem.indexOf(u8, without, "typeInformation") == null);
@@ -9800,28 +9937,28 @@ test "java: union basic fields" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\union Var switch (long) { case 0: long i; case 1: double d; };
-    , "var", "private int _discriminator");
+    , "variants", "private int _discriminator");
 }
 
 test "java: union CDR serialize emitted" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\union Var switch (long) { case 0: long i; case 1: double d; };
-    , "var", "public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion)");
+    , "variants", "public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion)");
 }
 
 test "java: union CDR deserializeFrom emitted" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\union Var switch (long) { case 0: long i; case 1: double d; };
-    , "var", "public static Var deserializeFrom(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion)");
+    , "variants", "public static Var deserializeFrom(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion)");
 }
 
 test "java: union CDR switch on discriminant" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\union Var switch (long) { case 0: long i; case 1: double d; };
-    , "var", "if ((false || (_discriminator == 0))) {");
+    , "variants", "if ((false || (_discriminator == 0))) {");
 }
 
 test "java: FooImpl file basic structure" {
@@ -11012,77 +11149,77 @@ test "java: @default integer sets constructor assignment" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default(7400) unsigned short base_port; };
-    , "cfg", "this.base_port = 7400;");
+    , "config", "this.base_port = 7400;");
 }
 
 test "java: @default boolean sets constructor assignment" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default(TRUE) boolean enabled; };
-    , "cfg", "this.enabled = true;");
+    , "config", "this.enabled = true;");
 }
 
 test "java: @default string sets constructor assignment" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default("hello") string label; };
-    , "cfg", "this.label = \"hello\";");
+    , "config", "this.label = \"hello\";");
 }
 
 test "java: @optional overrides @default and uses null" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @optional @default(42) long val; };
-    , "cfg", "this.val = null;");
+    , "config", "this.val = null;");
 }
 
 test "java: @default long long appends L suffix" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default(1000000) long long counter; };
-    , "cfg", "this.counter = 1000000L;");
+    , "config", "this.counter = 1000000L;");
 }
 
 test "java: @default float appends f suffix" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default(3.14) float speed; };
-    , "cfg", "this.speed = 3.14f;");
+    , "config", "this.speed = 3.14f;");
 }
 
 test "java: @default double has no type suffix" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default(2.718) double ratio; };
-    , "cfg", "this.ratio = 2.718;");
+    , "config", "this.ratio = 2.718;");
 }
 
 test "java: @default char emits char literal" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default('A') char letter; };
-    , "cfg", "this.letter = 'A';");
+    , "config", "this.letter = 'A';");
 }
 
 test "java: @default single-quote char emits escaped literal" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default('\'') char q; };
-    , "cfg", "this.q = '\\'';");
+    , "config", "this.q = '\\'';");
 }
 
 test "java: @default backslash char emits escaped literal" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default('\\') char bk; };
-    , "cfg", "this.bk = '\\\\';");
+    , "config", "this.bk = '\\\\';");
 }
 
 test "java: @default non-printable char emits unicode escape" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Cfg { @default('\001') char ctrl; };
-    , "cfg", "this.ctrl = '\\u0001';");
+    , "config", "this.ctrl = '\\u0001';");
 }
 
 test "java: @default naming a constant emits its value" {
@@ -11091,7 +11228,7 @@ test "java: @default naming a constant emits its value" {
     try testGen(alloc,
         \\const long MY_MAX = 100;
         \\struct Cfg { @default(MY_MAX) long limit; };
-    , "cfg", "this.limit = 100;");
+    , "config", "this.limit = 100;");
 }
 
 test "java: @default enum scoped_name emits enum value" {
@@ -11099,7 +11236,7 @@ test "java: @default enum scoped_name emits enum value" {
     try testGen(alloc,
         \\enum Kind { FIRST, SECOND };
         \\struct Cfg { @default(SECOND) Kind kind; };
-    , "cfg", "this.kind = Kind.SECOND;");
+    , "config", "this.kind = Kind.SECOND;");
 }
 
 test "java: @default bitmask scoped_name emits bitmask constant" {
@@ -11107,7 +11244,7 @@ test "java: @default bitmask scoped_name emits bitmask constant" {
     try testGen(alloc,
         \\bitmask Flags { READ, WRITE };
         \\struct Cfg { @default(WRITE) Flags flags; };
-    , "cfg", "this.flags = Flags.WRITE;");
+    , "config", "this.flags = Flags.WRITE;");
 }
 
 test "java: @default module bitmask scoped_name emits module bitmask constant" {
@@ -11117,13 +11254,13 @@ test "java: @default module bitmask scoped_name emits module bitmask constant" {
         \\    bitmask Flags { READ, WRITE };
         \\    struct Cfg { @default(WRITE) Flags mask; };
         \\};
-    , "cfg", "this.mask = DDS.Flags.WRITE;");
+    , "config", "this.mask = DDS.Flags.WRITE;");
 }
 
 test "java: CDR helpers include _cdrWriteFixed and _cdrReadFixed" {
     const alloc = testing.allocator;
-    try testGen(alloc, "struct S { long x; };", "s", "private static void _cdrWriteFixed");
-    try testGen(alloc, "struct S { long x; };", "s", "private static double _cdrReadFixed");
+    try testGen(alloc, "struct S { long x; };", "helpers", "private static void _cdrWriteFixed");
+    try testGen(alloc, "struct S { long x; };", "helpers", "private static double _cdrReadFixed");
 }
 
 // ── isReadLoanBufferOp / raw-loan identity-preserving codegen (zidl PR #53) ──
@@ -11662,9 +11799,9 @@ fn javaWideLiteral(alloc: std.mem.Allocator, cps: []const u32) ![]u8 {
 test "java: wide string constants and defaults are their UTF-16 text" {
     const idl = "module M { const wstring W = L\"h\\\"\u{1F600}\"; struct T { @default(W) wstring named; @default(L\"a\u{E9}\") wstring lit; }; };";
     // The constant's holder, and both defaults.
-    try testGen(testing.allocator, idl, "m", "public static final String value = \"h\\\"\\uD83D\\uDE00\";");
-    try testGen(testing.allocator, idl, "m", "this.named = \"h\\\"\\uD83D\\uDE00\";");
-    try testGen(testing.allocator, idl, "m", "this.lit = \"a\\u00E9\";");
+    try testGen(testing.allocator, idl, "constants", "public static final String value = \"h\\\"\\uD83D\\uDE00\";");
+    try testGen(testing.allocator, idl, "constants", "this.named = \"h\\\"\\uD83D\\uDE00\";");
+    try testGen(testing.allocator, idl, "constants", "this.lit = \"a\\u00E9\";");
 }
 
 test "java: a default naming a constant is its value, not the constant's holder class" {
@@ -11673,10 +11810,10 @@ test "java: a default naming a constant is its value, not the constant's holder 
         \\module M { const long long BIG = 5; const string NAME = "nm"; const wchar W = L'w';
         \\  struct Cfg { @default(BIG) long long n; @default(NAME) string s; @default(TOP) long top; @default(W) wchar w; }; };
     ;
-    try testGen(testing.allocator, idl, "m", "this.n = 5L;");
-    try testGen(testing.allocator, idl, "m", "this.s = \"nm\";");
-    try testGen(testing.allocator, idl, "m", "this.top = 7;");
-    try testGen(testing.allocator, idl, "m", "this.w = (char)0x0077;");
+    try testGen(testing.allocator, idl, "constants", "this.n = 5L;");
+    try testGen(testing.allocator, idl, "constants", "this.s = \"nm\";");
+    try testGen(testing.allocator, idl, "constants", "this.top = 7;");
+    try testGen(testing.allocator, idl, "constants", "this.w = (char)0x0077;");
 }
 
 test "java: an unsigned default beyond the signed range keeps its bits" {
@@ -11685,15 +11822,15 @@ test "java: an unsigned default beyond the signed range keeps its bits" {
         \\struct Cfg { @default(BIG) unsigned long named; @default(4294967295) unsigned long lit;
         \\  @default(65535) unsigned short half; @default(255) octet small; @default(7) unsigned long plain; };
     ;
-    try testGen(testing.allocator, idl, "cfg", "this.named = 0xFFFFFFFF;");
-    try testGen(testing.allocator, idl, "cfg", "this.lit = 0xFFFFFFFF;");
-    try testGen(testing.allocator, idl, "cfg", "this.half = (short)0xFFFF;");
-    try testGen(testing.allocator, idl, "cfg", "this.small = (byte)0xFF;");
-    try testGen(testing.allocator, idl, "cfg", "this.plain = 7;");
+    try testGen(testing.allocator, idl, "config", "this.named = 0xFFFFFFFF;");
+    try testGen(testing.allocator, idl, "config", "this.lit = 0xFFFFFFFF;");
+    try testGen(testing.allocator, idl, "config", "this.half = (short)0xFFFF;");
+    try testGen(testing.allocator, idl, "config", "this.small = (byte)0xFF;");
+    try testGen(testing.allocator, idl, "config", "this.plain = 7;");
     // Through a typedef too.
     try testGen(testing.allocator,
         \\typedef unsigned long Mask; struct Cfg { @default(4294967295) Mask m; };
-    , "cfg", "this.m = 0xFFFFFFFF;");
+    , "config", "this.m = 0xFFFFFFFF;");
 }
 
 test "java: integer defaults that fit, or are not for an integer field, are written as they are" {
@@ -11711,7 +11848,7 @@ test "java: integer defaults that fit, or are not for an integer field, are writ
     // A named type other than a typedef (a bitmask's storage, say).
     try testGen(testing.allocator,
         \\bitmask Flags { A, B }; struct Cfg { @default(3) Flags f; };
-    , "cfg", "this.f = 3;");
+    , "config", "this.f = 3;");
 }
 
 test "java: a wide literal escapes what Java reads before string literals" {
@@ -11828,7 +11965,7 @@ test "java: emits bulk Float128 array, list, and skip codecs" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(alloc);
-    try generateFile(alloc, &ir_spec, .{ .input_stem = "bulk" }, &buf);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "bulk_data" }, &buf);
     const out = buf.items;
     try testing.expect(std.mem.indexOf(u8, out, "io.zidl.cdr.Cdr.writeF128Array(_buf, this.vec, 4);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out.vec = io.zidl.cdr.Cdr.readF128Array(_buf, 4);") != null);

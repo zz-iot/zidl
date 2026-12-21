@@ -22,6 +22,33 @@ with `javac -d <classes> ...` so javac creates the package directories. See the
 
 ---
 
+## Generated names
+
+In ordinary output, the enclosing class takes its name from the input stem
+with the first letter capitalized. For example, `reading.idl` cannot declare
+`struct Reading` inside that class, even inside a module. Rename the input,
+use a distinct `--type-prefix` for the struct, or use `--split-files`.
+Java also forbids a nested type from reusing an enclosing module class
+or interface name. The generator compares the emitted names, including
+type prefixes. Typedefs and native declarations emit comments only.
+
+A field may share a method name such as `serialize`, `fieldIndex` or
+`deserializeSelected`. These generated fields conflict with IDL members
+of the same name only when present in the same class.
+
+| Generated field | When emitted |
+|---|---|
+| `serialVersionUID` | Structs, unions and exceptions, including with `--no-typesupport` |
+| `_discriminator` | All unions. A case named `discriminator` also duplicates the generated `get_discriminator()` accessor. |
+| `value` | All enums. Use a distinct enumerator name such as `VALUE`. |
+| `HAS_KEY` | Structs with type support |
+| `KEY_HASH_FORCE_MD5` | Keyed structs with type support, including inherited keys |
+| `KEY_FIELD_MASK` | Non-nested final and appendable structs with type support, including layouts that fall back to a full read |
+
+The CLI names the conflicting declaration and input file before writing
+output for that input. Library callers can capture the diagnostic via
+`backend.Options.diagnostic`. Rename a conflicting member in the IDL.
+
 ## Type Mapping
 
 | IDL type | Java type |

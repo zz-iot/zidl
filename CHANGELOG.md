@@ -9,6 +9,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Java reports collisions with generated fields (#176), union discriminator
+  getters and enclosing Java names. Fields can still share names with
+  methods such as `serialize` and `deserializeSelected`.
+
 - Zig packed bitsets retain unnamed fields at their declared offsets. Reserved
   bits start at zero and survive a decode and re-encode.
 

@@ -80,8 +80,8 @@ interface implementations.
 
 Ordinary output wraps declarations in a class named after the input stem
 with the first letter capitalized. Modules become nested classes. Split
-output maps modules to packages and emits separate files for types.
-`--java-package` supplies a package prefix.
+output flattens module types into separate files in the package selected
+by `--java-package`, or the default package. See [generated name checks](backend_java.md#generated-names).
 
 - Structs have private fields, `get_name` and `set_name` accessors, a default
   constructor and a member constructor for populated structs.

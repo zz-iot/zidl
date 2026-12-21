@@ -91,3 +91,13 @@ module JavaValidation {
         sequence<wchar> wchars;
     };
 };
+
+module JavaValidation {
+    // These fields share names with methods, or a constant absent on a keyless type.
+    @final struct MethodNames {
+        long fieldIndex;
+        long deserializeSelected;
+        long serialize;
+        long KEY_HASH_FORCE_MD5;
+    };
+};

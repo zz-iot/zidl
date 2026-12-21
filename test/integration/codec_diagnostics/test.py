@@ -98,3 +98,46 @@ with tempfile.TemporaryDirectory(prefix="zidl-bitset-abi-") as directory:
                                      "-o", str(out), str(source)], capture_output=True, text=True)
             assert result.returncode and "'Sink' exposes a bitset through the C ABI" in result.stderr, result.stderr
             assert not list(out.iterdir()), list(out.iterdir())
+
+
+with tempfile.TemporaryDirectory(prefix="zidl-java-names-") as directory:
+    root = Path(directory)
+    source = root / "reading.idl"
+    java = [str(exe), "-b", "java", "-o", directory]
+
+    for member, extra, flags in (
+        ("KEY_FIELD_MASK", "long b;", []),
+        ("KEY_FIELD_MASK", "".join(f"long f{i};" for i in range(64)), []),
+        ("KEY_HASH_FORCE_MD5", "@key long id;", []),
+        ("HAS_KEY", "", []),
+        ("serialVersionUID", "", ["--no-typesupport"]),
+    ):
+        source.write_text("struct Earlier { long x; }; "
+                          f"module clash {{ struct Bad {{ long {member}; {extra} }}; }};")
+        for mode in ("--single-file", "--split-files"):
+            result = subprocess.run([*java, mode, *flags, "--plugin", "missing",
+                                     "--plugin-path", f"missing={root / 'absent'}", str(source)],
+                                    capture_output=True, text=True)
+            assert result.returncode and str(source) in result.stderr, result.stderr
+            assert f"Java: clash::Bad.{member} conflicts with generated" in result.stderr, result.stderr
+            assert "Rename the IDL member" in result.stderr, result.stderr
+            assert list(root.iterdir()) == [source], list(root.iterdir())
+
+    for member, declaration in (
+        ("serialVersionUID", "union U switch(long) { case 0: long serialVersionUID; };"),
+        ("discriminator", "union U switch(long) { case 0: long discriminator; };"),
+        ("value", "enum E { value, other };"),
+    ):
+        source.write_text("struct Earlier { long x; }; " + declaration)
+        for mode in ("--single-file", "--split-files"):
+            for flags in ([], ["--no-typesupport"]):
+                result = subprocess.run([*java, mode, *flags, str(source)], capture_output=True, text=True)
+                assert result.returncode and f".{member} conflicts with generated" in result.stderr, result.stderr
+                assert list(root.iterdir()) == [source], list(root.iterdir())
+
+    source.write_text("struct Reading { long id; };")
+    result = subprocess.run([*java, str(source)], capture_output=True, text=True)
+    assert result.returncode and "enclosing type 'Reading'" in result.stderr, result.stderr
+    assert "--split-files" in result.stderr and list(root.iterdir()) == [source]
+    subprocess.run([*java, "--split-files", str(source)], check=True)
+    assert "public class Reading " in (root / "Reading.java").read_text()
