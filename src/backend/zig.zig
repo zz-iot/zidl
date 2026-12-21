@@ -1542,12 +1542,24 @@ const Generator = struct {
         const pfx = self.opts.type_prefix;
         try self.ind();
         try self.print("pub const {s}{s} = packed struct {{\n", .{ pfx, bs.name });
+        var padding_index: usize = 0;
         for (bs.fields) |field| {
             if (field.names.len == 0) {
-                // Anonymous padding field — skip with a comment to keep the
-                // struct compilable; layout may need adjustment for exact bit counts.
+                // Preserve reserved bits on decode. Fresh values have zero
+                // padding. Skip user names even if declared later.
+                var buf: [48]u8 = undefined;
+                const name = next: while (true) {
+                    const candidate = try std.fmt.bufPrint(&buf, "zidl_padding_{d}", .{padding_index});
+                    padding_index += 1;
+                    for (bs.fields) |other| {
+                        for (other.names) |user_name| {
+                            if (std.mem.eql(u8, candidate, user_name)) continue :next;
+                        }
+                    }
+                    break :next candidate;
+                };
                 try self.ind();
-                try self.print("    // {d} bits padding (unnamed)\n", .{field.bits});
+                try self.print("    {s}: u{d} = 0, // unnamed padding\n", .{ name, field.bits });
                 continue;
             }
             // Use u<N> for the bitfield width regardless of declared destination
@@ -9823,6 +9835,18 @@ test "zig_backend: bitset" {
     try testing.expect(has(s, "pub const Config = packed struct {"));
     try testing.expect(has(s, "mode: u3 = 0,"));
     try testing.expect(has(s, "flag: u1 = 0,"));
+}
+
+test "zig_backend: reserved bitset widths survive without codecs and avoid user names" {
+    var out = try testGenOpts(
+        "bitset P { bitfield<2>; bitfield<3>; bitfield<3> zidl_padding_0; };",
+        "padding",
+        .{ .no_typesupport = true },
+    );
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "zidl_padding_1: u2 = 0,"));
+    try testing.expect(has(out.items, "zidl_padding_2: u3 = 0,"));
+    try testing.expect(has(out.items, "zidl_padding_0: u3 = 0,"));
 }
 
 test "zig_backend: native" {

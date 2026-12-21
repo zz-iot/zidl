@@ -9,6 +9,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Zig packed bitsets retain unnamed fields at their declared offsets. Reserved
+  bits start at zero and survive a decode and re-encode.
+
 - Generated Zig readers correctly forward the allocator for direct and
   typedef-backed bitset members. Structs containing these packed values use
   ordinary Zig layout because their backing integers cannot be extern fields.

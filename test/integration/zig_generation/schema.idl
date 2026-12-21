@@ -15,4 +15,10 @@ module sample {
     typedef Pair Alias;
     @final struct Direct { Pair flags; };
     @final struct Indirect { Alias flags; };
+
+    bitset Padded {
+        bitfield<4> a;
+        bitfield<4>;
+        bitfield<4> c;
+    };
 };

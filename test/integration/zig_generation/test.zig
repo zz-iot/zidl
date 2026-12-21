@@ -41,3 +41,29 @@ test "direct and aliased bitset members forward the allocator in all readers" {
         try t.expectEqual(10, value.flags.b);
     }
 }
+
+test "bitset reserved fields keep wire positions in both byte orders" {
+    const P = sample.Padded;
+    try t.expectEqual(12, @bitSizeOf(P));
+    try t.expectEqual(8, @bitOffsetOf(P, "c"));
+    inline for (.{ .little, .big }) |order| {
+        var buffer: [16]u8 = undefined;
+        var w = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, order);
+        try w.writeEncapHeader();
+        try P.serialize(&w, .{ .a = 3, .c = 10 });
+        const expected = if (order == .little) [_]u8{ 3, 10 } else [_]u8{ 10, 3 };
+        try t.expectEqualSlices(u8, &expected, w.bytes()[4..]);
+        // Reserved bits received from a peer survive a read and rewrite.
+        buffer[if (order == .little) 4 else 5] |= 0x50;
+        var r = try cdr.CdrReader.init(w.bytes());
+        var decoded: P = .{};
+        try P.deserializeInto(&decoded, &r, t.allocator);
+        try t.expectEqual(3, decoded.a);
+        try t.expectEqual(10, decoded.c);
+        var copy: [16]u8 = undefined;
+        var out = cdr.RuntimeWriter.initFixed(&copy, .xcdr2, order);
+        try out.writeEncapHeader();
+        try P.serialize(&out, decoded);
+        try t.expectEqualSlices(u8, w.bytes(), out.bytes());
+    }
+}

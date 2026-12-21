@@ -84,7 +84,7 @@ metadata availability.
 | `@optional T` | `?T` |
 | `enum` | `enum(u32)` by default, sized by `@bit_bound` |
 | `bitmask` | Unsigned integer alias with named bit constants |
-| `bitset` | `packed struct { ... }` |
+| `bitset` | `packed struct { ... }` with zero-initialized unnamed padding |
 | `struct` | `pub const Foo = extern struct { ... }` when all fields are C-compatible; `struct` otherwise |
 | `union` | `struct` containing discriminant `_d` and union `_u` |
 | IDL module | Zig namespace (`pub const Foo = struct { ... }`) |
@@ -93,7 +93,6 @@ metadata availability.
 
 | Feature | Status |
 |---|---|
-| Bitsets | [Unnamed padding](roadmap.md#zig-backend) can prevent compilation. |
 | PL_CDR (RTPS ParameterList) | Only via `--zig-pl-cdr` flag; distinct from the default XCDR2 EMHEADER path |
 | TypeObject constants | Emitted for structs only; other types are in `type_objects` as dependencies |
 

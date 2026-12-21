@@ -143,10 +143,6 @@ series and require a separate consumer-driven investigation. See
 
 ### Zig backend
 
-- **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;
-  bitfield<4>; bitfield<4> c; }` becomes an 8-bit packed struct with `c` at bit 4 (the
-  reserved bits are only a comment), while its codec bit-casts to `u12`, which does not
-  compile once the type is used. The TypeObject places `c` at bit 8.
 - **Bounded Zig storage policy for large wire ceilings:** validated admission is
   available through `deserializeValidated` (required mutable members, duplicate
   rejection and exact message extent). Bounded sequences still use inline
