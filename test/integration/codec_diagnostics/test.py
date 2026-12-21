@@ -123,6 +123,18 @@ with tempfile.TemporaryDirectory(prefix="zidl-java-names-") as directory:
             assert "Rename the IDL member" in result.stderr, result.stderr
             assert list(root.iterdir()) == [source], list(root.iterdir())
 
+    for member, declaration in (
+        ("serialVersionUID", "union U switch(long) { case 0: long serialVersionUID; };"),
+        ("discriminator", "union U switch(long) { case 0: long discriminator; };"),
+        ("value", "enum E { value, other };"),
+    ):
+        source.write_text("struct Earlier { long x; }; " + declaration)
+        for mode in ("--single-file", "--split-files"):
+            for flags in ([], ["--no-typesupport"]):
+                result = subprocess.run([*java, mode, *flags, str(source)], capture_output=True, text=True)
+                assert result.returncode and f".{member} conflicts with generated" in result.stderr, result.stderr
+                assert list(root.iterdir()) == [source], list(root.iterdir())
+
     source.write_text("struct Reading { long id; };")
     result = subprocess.run([*java, str(source)], capture_output=True, text=True)
     assert result.returncode and "enclosing type 'Reading'" in result.stderr, result.stderr

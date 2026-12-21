@@ -38,7 +38,9 @@ of the same name only when present in the same class.
 
 | Generated field | When emitted |
 |---|---|
-| `serialVersionUID` | All structs and exceptions, including with `--no-typesupport` |
+| `serialVersionUID` | Structs, unions and exceptions, including with `--no-typesupport` |
+| `_discriminator` | All unions. A case named `discriminator` also duplicates the generated `get_discriminator()` accessor. |
+| `value` | All enums. Use a distinct enumerator name such as `VALUE`. |
 | `HAS_KEY` | Structs with type support |
 | `KEY_HASH_FORCE_MD5` | Keyed structs with type support, including inherited keys |
 | `KEY_FIELD_MASK` | Non-nested final and appendable structs with type support, including layouts that fall back to a full read |

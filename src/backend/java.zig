@@ -170,6 +170,12 @@ const JavaScope = struct {
         try check(parent, opts, opts.type_prefix, ir.typeDeclName(td), ir.typeDeclQualifiedName(td));
         switch (td) {
             .struct_ => |s| try checkStructFields(opts, s),
+            .union_ => |u| {
+                try opts.checkMemberNames("Java", u, &.{ "serialVersionUID", "_discriminator" }, "union field", error.GeneratedNameCollision);
+                // The case getter would have the same signature as the discriminator getter.
+                try opts.checkMemberNames("Java", u, &.{"discriminator"}, "accessor get_discriminator() for", error.GeneratedNameCollision);
+            },
+            .enum_ => |e| try opts.checkMemberNames("Java", e, &.{"value"}, "enum field", error.GeneratedNameCollision),
             .exception => |ex| try opts.checkMemberNames("Java", ex, &.{"serialVersionUID"}, "serialization field", error.GeneratedNameCollision),
             .interface => |iface| {
                 const name = try std.mem.concat(alloc, u8, &.{ opts.type_prefix, iface.name });
@@ -9057,6 +9063,21 @@ test "java: reject emitted fields but allow method names and omitted constants" 
     try testing.expect(std.mem.indexOf(u8, declarations, "private int HAS_KEY;") != null);
     try testGen(alloc, "@nested struct S { long KEY_FIELD_MASK; };", "names", "private int KEY_FIELD_MASK;");
     try testGen(alloc, "@mutable struct S { long KEY_FIELD_MASK; };", "names", "private int KEY_FIELD_MASK;");
+}
+
+test "java: union fields, discriminator accessors and enum storage exist even without codecs" {
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "union U switch(long) { case 0: long serialVersionUID; };",
+        "union U switch(long) { case 0: long discriminator; };",
+        "enum E { value, other };",
+    }) |idl| {
+        for ([_]bool{ false, true }) |no_typesupport| {
+            try testing.expectError(error.GeneratedNameCollision, genJava(alloc, idl, .{ .input_stem = "names", .no_typesupport = no_typesupport }));
+        }
+    }
+    try testGen(alloc, "union U switch(long) { case 0: long get_discriminator; };", "names", "private int get_discriminator;");
+    try testGen(alloc, "enum E { VALUE, other };", "names", "VALUE(0)");
 }
 
 test "java: enclosing type checks follow emitted simple names and prefixes" {
