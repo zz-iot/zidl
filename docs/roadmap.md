@@ -46,9 +46,6 @@ These gaps affect existing backends. See *Planned Features* for proposed languag
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
   stay outside zidl via the subprocess plugin protocol.
 
-- **Generated names** can collide with IDL members in Zig and Java
-  ([#176](https://github.com/zz-iot/zidl/issues/176)). For example, a field
-  named `KEY_FIELD_MASK` conflicts when the backend also emits that constant.
 - **Annotation semantics** — complete TypeObjects carry metadata such as
   `@verbatim`, `@range`, `@min`, `@max` and `@unit`. Source injection and
   generated range checks remain open. See [IDL4 annotations](idl4_annotations.md).
@@ -132,6 +129,8 @@ series and require a separate consumer-driven investigation. See
 
 ### Java backend
 
+- **Generated names** can collide with fields such as `KEY_FIELD_MASK`
+  ([#176](https://github.com/zz-iot/zidl/issues/176)).
 - **Enclosing names** — ordinary output for `reading.idl` containing
   `struct Reading` declares `Reading.Reading`, which javac rejects.
   Change the file stem or use `--split-files`.
@@ -144,23 +143,12 @@ series and require a separate consumer-driven investigation. See
 
 ### Zig backend
 
-- **Split output** — a module matching the input stem can be overwritten
-  by the root file. For example, `module sample` in `sample.idl` produces
-  a self-importing `sample.zig`.
-- **Bitset members** can make a generated reader discard an allocator it
-  also forwards to the bitset codec. Zig rejects this pointless discard.
-- **Unnamed bitset fields are dropped from the Zig layout.** `bitset BS { bitfield<4> a;
-  bitfield<4>; bitfield<4> c; }` becomes an 8-bit packed struct with `c` at bit 4 (the
-  reserved bits are only a comment), while its codec bit-casts to `u12`, which does not
-  compile once the type is used. The TypeObject places `c` at bit 8.
 - **Bounded Zig storage policy for large wire ceilings:** validated admission is
   available through `deserializeValidated` (required mutable members, duplicate
   rejection and exact message extent). Bounded sequences still use inline
   schema-maximum storage; allocator-backed/borrowed bounded storage remains a
   separate consumer-driven mapping investigation.
 
-- **Named `wstring` constants** emit only a comment. Referencing one in
-  `@default` leaves an undeclared identifier. Literal wide defaults work.
 - **`--zig-generate-toml-config`** (`applyToml`) — fixed-size arrays (incl. array typedefs),
   unions, bitmasks, bounded strings, and sequences of non-string turn the whole generated
   body into one `@compileError`.

@@ -45,3 +45,56 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     assert result.returncode and 'UnsupportedZigMapKey' in result.stderr,(args,result.stderr)
     assert not list(out.iterdir())
 print('28 CLI diagnostics/declaration cases passed, including split output with no partial files')
+
+
+def check_member_collision(root, member, fields, split):
+    source = root / "names.idl"
+    source.write_text(
+        "module Earlier { struct Good { long x; }; };\n"
+        f"module clash {{ struct Bad {{ long {member}; {fields} }}; }};\n"
+    )
+    out = Path(tempfile.mkdtemp(dir=root))
+    args = [str(exe), "-b", "zig", "-o", str(out)]
+    if split:
+        args.append("--split-files")
+    # A generation failure should stop before even resolving a plugin.
+    args.extend(["--plugin", "missing", "--plugin-path", f"missing={root / 'absent'}", str(source)])
+    result = subprocess.run(args, capture_output=True, text=True)
+    assert result.returncode and str(source) in result.stderr, result.stderr
+    assert f"Zig: clash::Bad.{member} conflicts with generated" in result.stderr, result.stderr
+    assert "Rename the IDL member" in result.stderr, result.stderr
+    assert not list(out.iterdir()), list(out.iterdir())
+
+
+with tempfile.TemporaryDirectory(prefix="zidl-names-") as directory:
+    for split in (False, True):
+        for member in ("KEY_FIELD_MASK", "fieldIndex", "deserializeSelected", "serialize", "has_key", "type_object"):
+            check_member_collision(Path(directory), member, "long b;", split)
+        # A full-read fallback still declares the selection helpers.
+        check_member_collision(Path(directory), "fieldIndex", "".join(f"long f{i};" for i in range(64)), split)
+
+with tempfile.TemporaryDirectory(prefix="zidl-split-") as directory:
+    root = Path(directory)
+    source = root / "sample.idl"
+    source.write_text("module First { struct S { long id; }; }; module sample { struct Reading { long id; }; };")
+    existing = root / "sample.zig"
+    existing.write_text("keep")
+    result = subprocess.run([str(exe), "-b", "zig", "--split-files", "-o", directory, str(source)],
+                            capture_output=True, text=True)
+    assert result.returncode and "split root 'sample.zig'" in result.stderr, result.stderr
+    assert "--single-file" in result.stderr, result.stderr
+    assert existing.read_text() == "keep" and not (root / "First.zig").exists()
+
+with tempfile.TemporaryDirectory(prefix="zidl-bitset-abi-") as directory:
+    root = Path(directory)
+    source = root / "layout.idl"
+    values = ("module First { struct Good { long id; }; }; "
+              "bitset Pair { bitfield<4> a; bitfield<4> b; }; struct S { Pair flags; octet tail; }; ")
+    for annotation, flags in (("", ["--generate-interfaces", "--zig-generate-c-api"]), ("@callback", [])):
+        source.write_text(values + annotation + " interface Sink { void put(in S item); };")
+        for mode in ("--single-file", "--split-files"):
+            out = Path(tempfile.mkdtemp(dir=root))
+            result = subprocess.run([str(exe), "-b", "zig", mode, "--no-typesupport", *flags,
+                                     "-o", str(out), str(source)], capture_output=True, text=True)
+            assert result.returncode and "'Sink' exposes a bitset through the C ABI" in result.stderr, result.stderr
+            assert not list(out.iterdir()), list(out.iterdir())

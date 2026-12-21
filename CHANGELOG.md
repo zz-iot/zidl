@@ -9,6 +9,25 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- Zig packed bitsets retain unnamed fields at their declared offsets. Reserved
+  bits start at zero and survive a decode and re-encode.
+
+- Generated Zig readers correctly forward the allocator for direct and
+  typedef-backed bitset members. Structs containing these packed values use
+  ordinary Zig layout because their backing integers cannot be extern fields.
+  The backend rejects bitsets crossing the Zig C ABI because generated C
+  bit-fields can have different sizes and alignment.
+
+- Zig emits named `wstring` constants as UTF-16 slices and checks bounded
+  member defaults in UTF-16 code units, including references across modules.
+
+- Zig split output rejects a root filename that would replace a module file.
+  Key projection also compiles inside a module named `sample`.
+
+- Zig reports an error when an IDL member conflicts with a generated declaration
+  on its struct, view or builder (#176). The diagnostic identifies the member
+  and the conflicting declaration before any files for that input are written.
+
 - **Selective CDR decoding for Rust topics.** Select fields in one pass with
   `field_index`, `KEY_FIELD_MASK` and `deserialize_selected`. Key projection and
   hashing skip non-key fields on supported layouts.

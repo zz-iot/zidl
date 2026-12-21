@@ -452,9 +452,9 @@ pub const Sample = struct {
     }
 
     /// A complete sample's key-only CDR, or null.
-    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+    pub fn projectKeyFromCdr(ctx: *anyopaque, _sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
         _ = ctx;
-        var _reader = zidl_cdr.CdrReader.init(sample) catch return null;
+        var _reader = zidl_cdr.CdrReader.init(_sample) catch return null;
         var _key_value: @This() = .{};
         defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator);
         @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator) catch return null;
@@ -765,9 +765,9 @@ pub const Beacon = struct {
     }
 
     /// A complete sample's key-only CDR, or null.
-    pub fn projectKeyFromCdr(ctx: *anyopaque, sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
+    pub fn projectKeyFromCdr(ctx: *anyopaque, _sample: []const u8, allocator: std.mem.Allocator) ?[]u8 {
         _ = ctx;
-        var _reader = zidl_cdr.CdrReader.init(sample) catch return null;
+        var _reader = zidl_cdr.CdrReader.init(_sample) catch return null;
         var _key_value: @This() = .{};
         defer _key_value.deinitSelected(@This().KEY_FIELD_MASK, allocator);
         @This().deserializeSelected(&_reader, @This().KEY_FIELD_MASK, &_key_value, allocator) catch return null;
