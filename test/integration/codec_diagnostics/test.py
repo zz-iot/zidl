@@ -84,3 +84,17 @@ with tempfile.TemporaryDirectory(prefix="zidl-split-") as directory:
     assert result.returncode and "split root 'sample.zig'" in result.stderr, result.stderr
     assert "--single-file" in result.stderr, result.stderr
     assert existing.read_text() == "keep" and not (root / "First.zig").exists()
+
+with tempfile.TemporaryDirectory(prefix="zidl-bitset-abi-") as directory:
+    root = Path(directory)
+    source = root / "layout.idl"
+    values = ("module First { struct Good { long id; }; }; "
+              "bitset Pair { bitfield<4> a; bitfield<4> b; }; struct S { Pair flags; octet tail; }; ")
+    for annotation, flags in (("", ["--generate-interfaces", "--zig-generate-c-api"]), ("@callback", [])):
+        source.write_text(values + annotation + " interface Sink { void put(in S item); };")
+        for mode in ("--single-file", "--split-files"):
+            out = Path(tempfile.mkdtemp(dir=root))
+            result = subprocess.run([str(exe), "-b", "zig", mode, "--no-typesupport", *flags,
+                                     "-o", str(out), str(source)], capture_output=True, text=True)
+            assert result.returncode and "'Sink' exposes a bitset through the C ABI" in result.stderr, result.stderr
+            assert not list(out.iterdir()), list(out.iterdir())

@@ -15,6 +15,8 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - Generated Zig readers correctly forward the allocator for direct and
   typedef-backed bitset members. Structs containing these packed values use
   ordinary Zig layout because their backing integers cannot be extern fields.
+  The backend rejects bitsets crossing the Zig C ABI because generated C
+  bit-fields can have different sizes and alignment.
 
 - Zig emits named `wstring` constants as UTF-16 slices and checks bounded
   member defaults in UTF-16 code units, including references across modules.

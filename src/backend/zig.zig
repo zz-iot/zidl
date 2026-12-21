@@ -600,6 +600,18 @@ const Generator = struct {
 
     // ── Struct ────────────────────────────────────────────────────────────────
 
+    fn checkAbiLayout(self: *Generator, root: ir.TypeDecl) !void {
+        @import("codec_validation.zig").validateZigAbiLayout(self.alloc, root) catch |err| {
+            if (err == error.UnsupportedZigCAbiBitset) {
+                if (self.opts.diagnostic) |writer| try writer.print(
+                    "Zig: '{s}' exposes a bitset through the C ABI. Use an explicitly sized integer at this boundary.",
+                    .{ir.typeDeclQualifiedName(root)},
+                );
+            }
+            return err;
+        };
+    }
+
     fn checkNames(self: *Generator, s: *const ir.Struct, names: []const []const u8, kind: []const u8) !void {
         try self.opts.checkMemberNames("Zig", s, names, kind, error.GeneratedNameCollision);
     }
@@ -687,10 +699,13 @@ const Generator = struct {
         }
         try self.ind();
         try self.print("}}; // {s}{s}\n\n", .{ pfx, s.name });
-        if (self.opts.zig_generate_c_api and (self.structNeedsCleanup(s) or structHasBinary128Sequence(s))) {
+        const export_free = self.opts.zig_generate_c_api and (self.structNeedsCleanup(s) or structHasBinary128Sequence(s));
+        const mirror = (self.opts.zig_generate_c_api or self.callback_structs.contains(s)) and structCApiLayoutDiffers(s);
+        if (export_free or mirror) try self.checkAbiLayout(.{ .struct_ = @constCast(s) });
+        if (export_free) {
             try self.emitStructCApiFree(s);
         }
-        if (self.opts.zig_generate_c_api or self.callback_structs.contains(s)) {
+        if (mirror) {
             try self.emitStructCApiMirror(s);
         }
     }
@@ -1772,6 +1787,7 @@ const Generator = struct {
             try self.ind();
             try self.print("}}; // {s}{s}\n\n", .{ pfx, t.name });
             if (self.opts.zig_generate_c_api) {
+                try self.checkAbiLayout(.{ .typedef = @constCast(t) });
                 const c_name = try self.cApiQualName(t.qualified_name, pfx);
                 defer self.alloc.free(c_name);
                 // A sequence<EntityInterface> typedef's C-ABI-facing free
@@ -1889,6 +1905,9 @@ const Generator = struct {
     fn emitInterface(self: *Generator, iface: *const ir.Interface) anyerror!void {
         const pfx = self.opts.type_prefix;
 
+        if (isCallbackInterface(iface) or (self.opts.generate_interfaces and self.opts.zig_generate_c_api)) {
+            try self.checkAbiLayout(.{ .interface = @constCast(iface) });
+        }
         // @callback interfaces: C callback struct + noop constant only.
         // No fat-pointer vtable entity — the C struct IS the type.
         // Always emitted regardless of generate_interfaces (it's a type, not a vtable wrapper).
@@ -2937,7 +2956,6 @@ const Generator = struct {
     /// on its own, e.g. a local one that's done being read). See this
     /// section's own doc comment for why this exists at all.
     fn emitStructCApiMirror(self: *Generator, s: *const ir.Struct) !void {
-        if (!structCApiLayoutDiffers(s)) return;
         const has_present = structHasOptionalMember(s);
         const name = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, s.name });
         defer self.alloc.free(name);
@@ -12791,6 +12809,33 @@ test "zig_backend: binary128 C ABI mirrors follow the type prefix" {
     try testing.expect(has(out.items, "zidlCAbiFreeCStr(out.label_text)"));
     try testing.expect(has(out.items, "Test_PayloadCAbiFree(out);"));
     try testing.expect(has(out.items, "input: ?*const Wide.Test_PayloadCAbi) callconv(.c) Wide.Test_PayloadCAbi"));
+}
+
+test "zig_backend: C ABI rejects packed bitsets only at exposed boundaries" {
+    const values = "bitset Pair { bitfield<4> a; bitfield<4> b; }; struct S { Pair flags; octet tail; }; ";
+    var detail: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer detail.deinit();
+    try testing.expectError(error.UnsupportedZigCAbiBitset, testGenOpts(values ++
+        "interface Sink { void put(in S item); };", "abi", .{
+        .generate_interfaces = true,
+        .zig_generate_c_api = true,
+        .diagnostic = &detail.writer,
+    }));
+    try testing.expect(has(detail.written(), "'Sink' exposes a bitset through the C ABI"));
+    try testing.expectError(error.UnsupportedZigCAbiBitset, testGen(values ++
+        "@callback interface Listener { void update(in S item); };", "abi"));
+    inline for (.{
+        "interface Source { Pair read(); };",
+        "typedef S Alias; interface Source { readonly attribute Alias item; };",
+        "typedef sequence<S> Items;",
+        "struct Container { S nested; string label; };",
+        "struct Outer { @optional long x; S item; };",
+    }) |decl| {
+        try testing.expectError(error.UnsupportedZigCAbiBitset, testGenOpts(values ++ decl, "abi", .{ .generate_interfaces = true, .zig_generate_c_api = true, .no_typesupport = true }));
+    }
+    var out = try testGenOpts(values ++ "interface Other { void send(in long x); };", "abi", .{ .generate_interfaces = true, .zig_generate_c_api = true, .no_typesupport = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "pub const Pair = packed struct"));
 }
 
 test "zig_backend: binary128 is refused before generating an incompatible C ABI" {

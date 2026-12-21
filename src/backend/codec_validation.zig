@@ -32,7 +32,21 @@ pub fn validateWithOptions(alloc: std.mem.Allocator, spec: *const ir.Spec, opts:
     try visitor.items(spec.items);
 }
 
+/// Walk only the value graph reachable from a Zig C ABI entry point.
+/// C bit-fields have implementation-defined allocation units and cannot
+/// share storage with the Zig packed bitset, even through a pointer.
+pub fn validateZigAbiLayout(alloc: std.mem.Allocator, root: ir.TypeDecl) !void {
+    var visitor = Visitor{
+        .alloc = alloc,
+        .opts = .{ .reject_dynamic = false, .reject_long_double = false, .check_interface_types = true },
+        .check_bitset_layout = true,
+    };
+    defer visitor.seen.deinit(alloc);
+    try visitor.named(root, false);
+}
+
 const Visitor = struct {
+    check_bitset_layout: bool = false,
     alloc: std.mem.Allocator,
     opts: Options,
     seen: std.AutoHashMapUnmanaged(struct { address: usize, restricted: bool }, void) = .empty,
@@ -105,7 +119,10 @@ const Visitor = struct {
                     const scalar_ops = zig_scalar and !ir.isCallbackInterface(iface);
                     const restrict_ops = restricted or (zig_scalar and !scalar_ops);
                     for (iface.bases) |base| try self.named(base, restrict_ops);
-                    for (iface.type_decls) |nested| try self.named(nested, restricted or zig_scalar);
+                    // An unused nested declaration does not cross the ABI.
+                    if (!self.check_bitset_layout) {
+                        for (iface.type_decls) |nested| try self.named(nested, restricted or zig_scalar);
+                    }
                     for (iface.attributes) |attr| try self.refWithMode(attr.type_ref, restricted or zig_scalar);
                     for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
                         for (ops) |op| {
@@ -126,6 +143,7 @@ const Visitor = struct {
                     }
                 }
             },
+            .bitset => if (self.check_bitset_layout) return error.UnsupportedZigCAbiBitset,
             .native => if (self.opts.reject_dynamic) {
                 return error.UnsupportedOpaqueCdrValue;
             },
@@ -164,7 +182,12 @@ const Visitor = struct {
                 },
                 else => {},
             },
-            .named => |td| try self.named(td, restricted),
+            .named => |td| {
+                // An interface value crosses as a handle. Its methods are
+                // checked when generating the corresponding entry points.
+                if (self.check_bitset_layout and td == .interface) return;
+                try self.named(td, restricted);
+            },
             .sequence => |s| try self.refWithMode(s.element.*, restrict_containers),
             .map => |m| {
                 if (self.opts.zig_map_keys) switch (@import("cdr_skip.zig").resolveAlias(m.key.*)) {

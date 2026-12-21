@@ -342,10 +342,15 @@ pub const MyBitmask_FLAG_B: MyBitmask = 1 << 1;
 pub const MyBitset = packed struct {
     field_a: u3 = 0,
     field_b: u5 = 0,
-    // unnamed gaps: comment only
-    // 8 bits padding (unnamed)
+    zidl_padding_0: u8 = 0, // unnamed padding
 }; // MyBitset
 ```
+
+Unnamed fields reserve bits in the packed value. Fresh values initialize
+those bits to zero and a wire round trip preserves them. Structs containing
+packed bitsets use ordinary Zig layout. C bit-fields have implementation-defined
+storage, so the Zig backend rejects bitsets in C exports, mirrors and callbacks
+with `UnsupportedZigCAbiBitset`. Use a fixed-width integer at the boundary.
 
 ### Typedef
 ```zig
