@@ -601,7 +601,11 @@ const Generator = struct {
             );
         }
         self.depth += 1;
-        if (interface.typeUsesBinary128(.{ .struct_ = s })) {
+        // Mutable codecs need the version-neutral member framing of API 4.
+        if (!self.opts.no_typesupport and s.annotations.extensibility == .mutable) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(4); }\n");
+        } else if (interface.typeUsesBinary128(.{ .struct_ = s })) {
             try self.ind();
             try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
         }
@@ -713,7 +717,10 @@ const Generator = struct {
             .{ cls_kw_u, pfx, u.name },
         );
         self.depth += 1;
-        if (interface.typeUsesBinary128(.{ .union_ = u })) {
+        if (!self.opts.no_typesupport and u.annotations.extensibility == .mutable) {
+            try self.ind();
+            try self.write("static { io.zidl.cdr.Cdr.requireApi(4); }\n");
+        } else if (interface.typeUsesBinary128(.{ .union_ = u })) {
             try self.ind();
             try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
         }
@@ -1028,30 +1035,12 @@ const Generator = struct {
         try self.write("_buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
 
         if (mutable) {
+            // @mutable union: member 0 is the discriminator, then the selected case.
             try self.ind();
-            try self.write("if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable encoding requires XCDR2\");\n");
-            // @mutable union: DHEADER + EMHEADER(0) for discriminant + EMHEADER(N) per case.
-            try self.ind();
-            try self.write("_cdrAlign(_buf, _cdrBase, 4); int _dhPos = _buf.position(); _buf.putInt(0);\n");
-            // Discriminant EMHEADER (member_id=0).
-            const disc_lc = lcForJavaTypeRef(disc_ref, &.{});
-            const disc_emhword: u32 = if (disc_lc) |lc|
-                (0x8000_0000 | (@as(u32, lc) << 28)) // member_id=0, must_understand=true
-            else
-                0xc000_0000; // LC=4 fallback, must-understand discriminator
-            try self.ind();
-            try self.print("_cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8}); // disc EMHEADER\n", .{disc_emhword});
-            if (disc_lc == null) {
-                // variable-length: add NEXTINT placeholder (rare for discriminants)
-                try self.ind();
-                try self.write("int _niPos_disc = _buf.position(); _buf.putInt(0);\n");
-            }
-            // Write discriminant value.
-            try self.emitSerializeForTypeRef(u.discriminant, "this._discriminator", "");
-            if (disc_lc == null) {
-                try self.ind();
-                try self.write("_buf.putInt(_niPos_disc, _buf.position() - _niPos_disc - 4);\n");
-            }
+            try self.write("int _dhPos = io.zidl.cdr.Cdr.beginMutableWrite(_buf, _cdrBase, _xcdrVersion);\n");
+            try self.emitMemberWriteOpen(0, true, @as(u8, lcForJavaTypeRef(disc_ref, &.{}) orelse 4), "");
+            try self.emitSerializeForTypeRef(u.discriminant, "this._discriminator", "    ");
+            try self.emitMemberWriteClose("");
             // Predicates support every discriminant width, including boolean
             // and 64-bit values for which Java has no switch statement.
             for (u.cases, 0..) |cas, idx| {
@@ -1060,26 +1049,17 @@ const Generator = struct {
                 try self.ind();
                 try self.print("if ({s}) {{\n", .{condition});
                 const id = cas.annotations.memberId(@intCast(idx + 1));
-                const lc = lcForJavaTypeRef(cas.type_ref, cas.dimensions);
-                const header: u32 = (@as(u32, lc orelse 4) << 28) | id;
-                try self.ind();
-                try self.print("_cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8});\n", .{header});
-                if (lc == null) {
-                    try self.ind();
-                    try self.write("int _ni = _buf.position(); _buf.putInt(0);\n");
-                }
+                const lc: u8 = lcForJavaTypeRef(cas.type_ref, cas.dimensions) orelse 4;
+                try self.emitMemberWriteOpen(id, false, lc, "    ");
                 const access = try std.fmt.allocPrint(self.alloc, "this.{s}", .{cas.name});
                 defer self.alloc.free(access);
-                if (cas.dimensions.len > 0) try self.emitSerializeArray(cas.type_ref, access, cas.dimensions, "", 0) else try self.emitSerializeForTypeRef(cas.type_ref, access, "");
-                if (lc == null) {
-                    try self.ind();
-                    try self.write("_buf.putInt(_ni, _buf.position() - _ni - 4);\n");
-                }
+                if (cas.dimensions.len > 0) try self.emitSerializeArray(cas.type_ref, access, cas.dimensions, "        ", 0) else try self.emitSerializeForTypeRef(cas.type_ref, access, "        ");
+                try self.emitMemberWriteClose("    ");
                 try self.ind();
                 try self.write("}\n");
             }
             try self.ind();
-            try self.write("_buf.putInt(_dhPos, _buf.position() - _dhPos - 4);\n");
+            try self.write("io.zidl.cdr.Cdr.endMutableWrite(_buf, _cdrBase, _dhPos);\n");
         } else {
             if (appendable) {
                 try self.ind();
@@ -1134,32 +1114,19 @@ const Generator = struct {
         try self.ind();
         try self.print("{s}{s} _out = new {s}{s}();\n", .{ pfx, u.name, pfx, u.name });
         if (mutable) {
-            try self.ind();
-            try self.write("if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable encoding requires XCDR2\");\n");
             // @mutable union: read DHEADER, then EMHEADER loop.
             // member_id=0 is the discriminant; other IDs are case values.
             try self.ind();
             try self.write("boolean _seenDisc=false, _seenValue=false;\n");
-            try self.ind();
-            try self.write("int _frameLimit = _buf.limit(), _emEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_emEnd);\n");
-            try self.ind();
-            try self.write("try { while (_buf.position() < _emEnd) {\n");
+            try self.emitMutableReadOpen("");
             self.depth += 1;
-            try self.ind();
-            try self.write("long _emMember = io.zidl.cdr.Cdr.readMember(_buf, _cdrBase); if (_emMember == -1) break;\n");
-            try self.ind();
-            try self.write("int _emWord = (int)(_emMember >>> 32), _memberId = _emWord & 0x0FFFFFFF;\n");
-            try self.ind();
-            try self.write("int _memberEnd = (int)_emMember; _buf.limit(_memberEnd);\n");
-            try self.ind();
-            try self.write("try {\n");
             try self.ind();
             try self.write("if (_memberId == 0) {\nif (_seenDisc) throw new IllegalArgumentException(\"duplicate union discriminator\");\n");
             self.depth += 1;
             // Read discriminant
             try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
             try self.ind();
-            try self.write("_seenDisc=true; if (_buf.position()!=_memberEnd) throw new IllegalArgumentException(\"invalid discriminator length\");\n");
+            try self.write("_seenDisc=true; if (!io.zidl.cdr.Cdr.memberComplete(_buf, _xcdrVersion, _memberEnd)) throw new IllegalArgumentException(\"invalid discriminator length\");\n");
             self.depth -= 1;
             try self.ind();
             try self.write("} else {\n");
@@ -1178,7 +1145,7 @@ const Generator = struct {
                 defer self.alloc.free(out_expr);
                 try self.emitUnionPayloadRead(cas, out_expr);
                 try self.ind();
-                try self.write("_seenValue=true; if (_buf.position()!=_memberEnd) throw new IllegalArgumentException(\"invalid union member length\"); break; }\n");
+                try self.write("_seenValue=true; if (!io.zidl.cdr.Cdr.memberComplete(_buf, _xcdrVersion, _memberEnd)) throw new IllegalArgumentException(\"invalid union member length\"); break; }\n");
             }
             try self.ind();
             try self.write("default: if ((_emWord & 0x80000000)!=0) throw new IllegalArgumentException(\"unknown must-understand member\"); break;\n");
@@ -1188,15 +1155,8 @@ const Generator = struct {
             self.depth -= 1;
             try self.ind();
             try self.write("}\n");
-            try self.ind();
-            try self.write("} finally { _buf.limit(_emEnd); }\n");
-            try self.ind();
-            try self.write("_buf.position(_memberEnd);\n");
             self.depth -= 1;
-            try self.ind();
-            try self.write("}\n");
-            try self.ind();
-            try self.write("} finally { _buf.limit(_frameLimit); }\n");
+            try self.emitMutableReadClose("");
             try self.ind();
             try self.write("if (!_seenDisc) throw new IllegalArgumentException(\"missing union discriminator\");\n");
             try self.ind();
@@ -1919,66 +1879,89 @@ const Generator = struct {
         const previous = self.wire_key;
         self.wire_key = key_only;
         defer self.wire_key = previous;
-        // @mutable: DHEADER + per-member EMHEADER framing.
+        // @mutable: a DHEADER and EMHEADERs in XCDR2, a parameter list in XCDR1.
         try self.ind();
-        try self.write("    _cdrAlign(_buf, _cdrBase, 4);\n");
-        try self.ind();
-        try self.write("    int _dhPos = _buf.position(); _buf.putInt(0);\n");
+        try self.write("    int _dhPos = io.zidl.cdr.Cdr.beginMutableWrite(_buf, _cdrBase, _xcdrVersion);\n");
         for (wire_fields) |field| {
             var m = field.member.*;
             const access_name = if (field.base_depth == 0) try self.alloc.dupe(u8, m.name) else try std.fmt.allocPrint(self.alloc, "get_{s}()", .{m.name});
             defer self.alloc.free(access_name);
             m.name = access_name;
-            const idx = field.index;
-            const member_id: u32 = memberIdAtJava(m, idx);
-            const mu_flag = m.annotations.wireMustUnderstand();
-            const lc_opt = lcForJavaTypeRef(m.type_ref, m.dimensions);
-            // Variable-length EMHEADER word (LC=4, always followed by NEXTINT):
-            const vword: u32 = (if (mu_flag) @as(u32, 0x8000_0000) else 0) | 0x4000_0000 | member_id;
-            // Fixed-length EMHEADER word (LC=0..3):
-            const fword: u32 = if (lc_opt) |lc|
-                (if (mu_flag) @as(u32, 0x8000_0000) else 0) | (@as(u32, lc) << 28) | member_id
-            else
-                vword;
+            const member_id: u32 = memberIdAtJava(m, field.index);
+            const lc: u8 = lcForJavaTypeRef(m.type_ref, m.dimensions) orelse 4;
             if (m.annotations.is_optional) {
-                // @mutable + @optional: only emit EMHEADER when value is present.
+                // @mutable + @optional: an absent member has no member header.
                 try self.ind();
                 try self.print("    if (this.{s} != null) {{\n", .{m.name});
-                try self.ind();
-                if (lc_opt) |_| {
-                    try self.print("        _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8});\n", .{fword});
-                } else {
-                    try self.print("        _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8}); int _niPos_{s} = _buf.position(); _buf.putInt(0);\n", .{ vword, field.member.name });
-                }
+                try self.emitMemberWriteOpen(member_id, m.annotations.wireMustUnderstand(), lc, "        ");
                 const access = try std.fmt.allocPrint(self.alloc, "this.{s}", .{m.name});
                 defer self.alloc.free(access);
                 if (m.dimensions.len > 0) {
-                    try self.emitSerializeArray(m.type_ref, access, m.dimensions, "        ", 0);
+                    try self.emitSerializeArray(m.type_ref, access, m.dimensions, "            ", 0);
                 } else {
-                    try self.emitSerializeForTypeRef(m.type_ref, access, "        ");
+                    try self.emitSerializeForTypeRef(m.type_ref, access, "            ");
                 }
-                if (lc_opt == null) {
-                    try self.ind();
-                    try self.print("        _buf.putInt(_niPos_{s}, _buf.position() - _niPos_{s} - 4);\n", .{ field.member.name, field.member.name });
-                }
+                try self.emitMemberWriteClose("        ");
                 try self.ind();
                 try self.write("    }\n");
             } else {
-                try self.ind();
-                if (lc_opt) |_| {
-                    try self.print("    _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8});\n", .{fword});
-                } else {
-                    try self.print("    _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(0x{X:0>8}); int _niPos_{s} = _buf.position(); _buf.putInt(0);\n", .{ vword, field.member.name });
-                }
-                try self.emitMemberSerialize(m, "    ");
-                if (lc_opt == null) {
-                    try self.ind();
-                    try self.print("    _buf.putInt(_niPos_{s}, _buf.position() - _niPos_{s} - 4);\n", .{ field.member.name, field.member.name });
-                }
+                try self.emitMemberWriteOpen(member_id, m.annotations.wireMustUnderstand(), lc, "    ");
+                try self.emitMemberSerialize(m, "        ");
+                try self.emitMemberWriteClose("    ");
             }
         }
         try self.ind();
-        try self.write("    _buf.putInt(_dhPos, _buf.position() - _dhPos - 4);\n");
+        try self.write("    io.zidl.cdr.Cdr.endMutableWrite(_buf, _cdrBase, _dhPos);\n");
+    }
+
+    /// Opens one mutable member in either version; in XCDR1 its value has its
+    /// own alignment origin until `emitMemberWriteClose`.
+    fn emitMemberWriteOpen(self: *Generator, member_id: u32, mu: bool, lc: u8, extra: []const u8) !void {
+        try self.ind();
+        try self.print("{s}{{ int _listBase = _cdrBase; int _emOff = io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, {d}, {}, {d});\n", .{ extra, member_id, mu, lc });
+        try self.ind();
+        try self.print("{s}if (_xcdrVersion != 2) _cdrBase = _buf.position();\n", .{extra});
+        try self.ind();
+        try self.print("{s}try {{\n", .{extra});
+    }
+
+    fn emitMemberWriteClose(self: *Generator, extra: []const u8) !void {
+        try self.ind();
+        try self.print("{s}}} finally {{ _cdrBase = _listBase; }}\n", .{extra});
+        try self.ind();
+        try self.print("{s}io.zidl.cdr.Cdr.endMemberWrite(_buf, _emOff); }}\n", .{extra});
+    }
+
+    /// Opens a mutable list's member loop: `_memberId`, `_emWord` (bit 31
+    /// must-understand) and `_memberEnd` for each member, the buffer limited to
+    /// its value and, in XCDR1, `_cdrBase` its origin. Close with
+    /// `emitMutableReadClose`.
+    fn emitMutableReadOpen(self: *Generator, extra: []const u8) !void {
+        try self.ind();
+        try self.print("{s}int _frameLimit = _buf.limit(), _emEnd = io.zidl.cdr.Cdr.beginMutableRead(_buf, _cdrBase, _xcdrVersion); _buf.limit(_emEnd);\n", .{extra});
+        try self.ind();
+        try self.print("{s}int _listBase = _cdrBase;\n", .{extra});
+        try self.ind();
+        try self.print("{s}try {{ while (true) {{\n", .{extra});
+        try self.ind();
+        try self.print("{s}    long _emMember = io.zidl.cdr.Cdr.nextMember(_buf, _listBase, _xcdrVersion, _emEnd); if (_emMember == -1) break;\n", .{extra});
+        try self.ind();
+        try self.print("{s}    int _emWord = (int)(_emMember >>> 32), _memberId = _emWord & 0x0FFFFFFF;\n", .{extra});
+        try self.ind();
+        try self.print("{s}    int _memberEnd = (int)_emMember; _buf.limit(_memberEnd);\n", .{extra});
+        try self.ind();
+        try self.print("{s}    if (_xcdrVersion != 2) _cdrBase = _buf.position();\n", .{extra});
+        try self.ind();
+        try self.print("{s}    try {{\n", .{extra});
+    }
+
+    fn emitMutableReadClose(self: *Generator, extra: []const u8) !void {
+        try self.ind();
+        try self.print("{s}    }} finally {{ _buf.limit(_emEnd); _cdrBase = _listBase; }}\n", .{extra});
+        try self.ind();
+        try self.print("{s}    _buf.position(_memberEnd);\n", .{extra});
+        try self.ind();
+        try self.print("{s}}} }} finally {{ _buf.limit(_frameLimit); }}\n", .{extra});
     }
 
     fn emitWireMemberRead(self: *Generator, field: canonical.Field, out_var: []const u8, extra: []const u8, present: bool) anyerror!void {
@@ -2023,8 +2006,6 @@ const Generator = struct {
         try self.write("    _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
 
         if (mutable) {
-            try self.ind();
-            try self.write("if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable encoding requires XCDR2\");\n");
             try self.emitMutableStructWrite(s, projection);
         } else {
             if (appendable) {
@@ -2084,24 +2065,9 @@ const Generator = struct {
         try self.print("    {s}{s} _out = new {s}{s}();\n", .{ self.opts.type_prefix, s.name, self.opts.type_prefix, s.name });
 
         if (mutable) {
+            try self.emitMutableReadOpen("    ");
             try self.ind();
-            try self.write("if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable encoding requires XCDR2\");\n");
-            if (projection) {
-                try self.ind();
-                try self.write("    if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable key requires XCDR2\");\n");
-            }
-            try self.ind();
-            try self.write("    int _frameLimit = _buf.limit(); int _emEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_emEnd);\n");
-            try self.ind();
-            try self.write("    try { while (_buf.position() < _emEnd) {\n");
-            try self.ind();
-            try self.write("        long _emMember = io.zidl.cdr.Cdr.readMember(_buf, _cdrBase); if (_emMember == -1) break;\n");
-            try self.ind();
-            try self.write("        int _emWord = (int)(_emMember >>> 32), _memberId = _emWord & 0x0FFFFFFF;\n");
-            try self.ind();
-            try self.write("        int _memberEnd = (int)_emMember; _buf.limit(_memberEnd);\n");
-            try self.ind();
-            try self.write("        try { switch (_memberId) {\n");
+            try self.write("        switch (_memberId) {\n");
             for (wire_fields) |field| {
                 const m = field.member.*;
                 const idx = field.index;
@@ -2115,11 +2081,8 @@ const Generator = struct {
             try self.ind();
             try self.write("            default: if ((_emWord & 0x80000000) != 0) throw new IllegalArgumentException(\"unknown must-understand member\"); break;\n");
             try self.ind();
-            try self.write("        } } finally { _buf.limit(_emEnd); }\n");
-            try self.ind();
-            try self.write("        _buf.position(_memberEnd);\n");
-            try self.ind();
-            try self.write("    } } finally { _buf.limit(_frameLimit); }\n");
+            try self.write("        }\n");
+            try self.emitMutableReadClose("    ");
         } else {
             if (appendable) try self.emitAppendableReadBegin();
             for (wire_fields) |field| {
@@ -2208,11 +2171,7 @@ const Generator = struct {
         try self.write("    _buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
         if (mutable) {
             try self.ind();
-            try self.write("if (_xcdrVersion != 2) throw new IllegalArgumentException(\"mutable encoding requires XCDR2\");\n");
-            try self.ind();
-            try self.write("    int _end = _cdrReadFrameEnd(_buf, _cdrBase);\n");
-            try self.ind();
-            try self.write("    _buf.position(_end);\n");
+            try self.write("    io.zidl.cdr.Cdr.skipMutable(_buf, _cdrBase, _xcdrVersion);\n");
         } else if (appendable) {
             // XCDR2 has a real DHEADER to trust for a length-based skip; XCDR1
             // has none, so it must fall back to the exact @final per-member
@@ -2416,7 +2375,9 @@ const Generator = struct {
         try self.ind();
         try self.write("            try {\n");
         try self.ind();
-        try self.print("                _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? 0x01 : {s})); _out.put((byte)0x00); _out.put((byte)0x00);\n", .{x2});
+        // XCDR1 serializes a mutable top-level type as PL_CDR (XTypes 1.3 Table 35).
+        const x1: []const u8 = if (s.annotations.extensibility == .mutable) "0x03" else "0x01";
+        try self.print("                _out.put((byte)0x00); _out.put((byte)(_xcdrVersion == 1 ? {s} : {s})); _out.put((byte)0x00); _out.put((byte)0x00);\n", .{ x1, x2 });
         try self.ind();
         try self.write("                _key.serializeKey(_out, 4, _xcdrVersion);\n");
         try self.ind();
@@ -9661,36 +9622,28 @@ test "java: appendable struct with a wide field gets conditional 8-byte alignmen
     , "test", "if (_xcdrVersion == 2) { _cdrAlign(_buf, _cdrBase, 4); _dhPos = _buf.position(); _buf.putInt(0); }");
 }
 
-test "java: mutable struct DHEADER stays unconditional regardless of _xcdrVersion" {
+test "java: mutable struct framing follows _xcdrVersion" {
     const alloc = testing.allocator;
-    // @mutable always requires XCDR2 framing per spec -- the DHEADER
-    // reserve/patch must NOT be gated on _xcdrVersion the way @appendable's
-    // is, even though the surrounding method now takes the parameter (for
-    // call-site compatibility with every other data type).
-    try testGen(alloc,
-        \\@mutable struct M { long x; };
-    , "test", "int _dhPos = _buf.position(); _buf.putInt(0);");
-    try testGen(alloc,
-        \\@mutable struct M { long x; };
-    , "test", "_buf.putInt(_dhPos, _buf.position() - _dhPos - 4);");
-    const alloc2 = testing.allocator;
-    var ast_arena = std.heap.ArenaAllocator.init(alloc2);
+    // The runtime frames a mutable struct in either version: a DHEADER in
+    // XCDR2, PID_LIST_END in XCDR1. Nothing refuses XCDR1.
+    const idl = "@mutable struct M { long x; };";
+    try testGen(alloc, idl, "test", "int _dhPos = io.zidl.cdr.Cdr.beginMutableWrite(_buf, _cdrBase, _xcdrVersion);");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.endMutableWrite(_buf, _cdrBase, _dhPos);");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.skipMutable(_buf, _cdrBase, _xcdrVersion);");
+    try testGen(alloc, idl, "test", "static { io.zidl.cdr.Cdr.requireApi(4); }");
+    var ast_arena = std.heap.ArenaAllocator.init(alloc);
     defer ast_arena.deinit();
-    var p = parser_mod.Parser.init(
-        \\@mutable struct M { long x; };
-    , ast_arena.allocator());
+    var p = parser_mod.Parser.init(idl, ast_arena.allocator());
     const spec = try p.parseSpecification();
-    var az = try semantic_mod.Analyzer.init(alloc2);
+    var az = try semantic_mod.Analyzer.init(alloc);
     defer az.deinit();
     try az.analyze(&spec);
-    var ir_spec = try ir.build(alloc2, &spec, az.global_scope, &.{});
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
     var out = std.ArrayList(u8).empty;
-    defer out.deinit(alloc2);
-    const opts = interface.Options{ .input_stem = "test" };
-    try generateFile(alloc2, &ir_spec, opts, &out);
-    // The DHEADER reserve line must not be preceded by an _xcdrVersion guard.
-    try testing.expect(std.mem.indexOf(u8, out.items, "if (_xcdrVersion == 2) { _cdrAlign(_buf, _cdrBase, 4); int _dhPos") == null);
+    defer out.deinit(alloc);
+    try generateFile(alloc, &ir_spec, .{ .input_stem = "test" }, &out);
+    try testing.expect(std.mem.indexOf(u8, out.items, "requires XCDR2") == null);
 }
 
 test "java: appendable struct under XCDR1 falls back to per-member skip" {
@@ -11026,66 +10979,38 @@ test "java type_prefix: module-qualified name has prefix on last segment" {
 
 test "java: @mutable struct serialize emits DHEADER + EMHEADER per member" {
     const alloc = testing.allocator;
-    // DHEADER opening
-    try testGen(alloc,
-        \\@mutable struct S { long x; string name; };
-    , "test", "int _dhPos = _buf.position(); _buf.putInt(0);");
-    // LC=2 EMHEADER for `long x` (member_id=0, LC=2 → 0x20000000)
-    try testGen(alloc,
-        \\@mutable struct S { long x; string name; };
-    , "test", "_buf.putInt(0x20000000);");
-    // Variable-length EMHEADER for `string name` (member_id=1, LC=4 → 0x40000001) + NEXTINT
-    try testGen(alloc,
-        \\@mutable struct S { long x; string name; };
-    , "test", "_buf.putInt(0x40000001); int _niPos_name = _buf.position(); _buf.putInt(0);");
-    // NEXTINT patch for name
-    try testGen(alloc,
-        \\@mutable struct S { long x; string name; };
-    , "test", "_buf.putInt(_niPos_name, _buf.position() - _niPos_name - 4);");
-    // DHEADER patch at end
-    try testGen(alloc,
-        \\@mutable struct S { long x; string name; };
-    , "test", "_buf.putInt(_dhPos, _buf.position() - _dhPos - 4);");
+    const idl = "@mutable struct S { long x; string name; };";
+    try testGen(alloc, idl, "test", "int _dhPos = io.zidl.cdr.Cdr.beginMutableWrite(_buf, _cdrBase, _xcdrVersion);");
+    // `long x`: member 0, LC 2; `string name`: member 1, a NEXTINT (LC 4).
+    try testGen(alloc, idl, "test", "int _emOff = io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 0, false, 2);");
+    try testGen(alloc, idl, "test", "int _emOff = io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 1, false, 4);");
+    // XCDR1 values align from their own origin, restored after each member.
+    try testGen(alloc, idl, "test", "} finally { _cdrBase = _listBase; }");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.endMemberWrite(_buf, _emOff); }");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.endMutableWrite(_buf, _cdrBase, _dhPos);");
 }
 
 test "java: @mutable struct deserialize loops over EMHEADERs" {
     const alloc = testing.allocator;
-    // Read DHEADER → end position
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "_emEnd = _cdrReadFrameEnd(_buf, _cdrBase);");
-    // EMHEADER loop
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "while (_buf.position() < _emEnd) {");
-    // LC decode + payload size
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "long _emMember = io.zidl.cdr.Cdr.readMember(_buf, _cdrBase);");
-    // Switch on member_id
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "switch (_memberId) {");
-    // Member case arms
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "case 0:");
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "case 1:");
-    // Unknown member skip
-    try testGen(alloc,
-        \\@mutable struct S { long x; long y; };
-    , "test", "_buf.position(_memberEnd);");
+    const idl = "@mutable struct S { long x; long y; };";
+    // The list's end: a DHEADER in XCDR2, the buffer's limit in XCDR1.
+    try testGen(alloc, idl, "test", "_emEnd = io.zidl.cdr.Cdr.beginMutableRead(_buf, _cdrBase, _xcdrVersion);");
+    try testGen(alloc, idl, "test", "long _emMember = io.zidl.cdr.Cdr.nextMember(_buf, _listBase, _xcdrVersion, _emEnd); if (_emMember == -1) break;");
+    // An XCDR1 member's value has its own alignment origin.
+    try testGen(alloc, idl, "test", "if (_xcdrVersion != 2) _cdrBase = _buf.position();");
+    try testGen(alloc, idl, "test", "switch (_memberId) {");
+    try testGen(alloc, idl, "test", "case 0:");
+    try testGen(alloc, idl, "test", "case 1:");
+    // Each member, read or not, ends at its end.
+    try testGen(alloc, idl, "test", "_buf.position(_memberEnd);");
 }
 
 test "java: @mutable struct @id annotation overrides member_id" {
     const alloc = testing.allocator;
-    // @id(5) on x: EMHEADER should use member_id=5 (LC=2 → 0x20000005)
+    // @id(5) on x: the member header uses member_id=5 (LC=2).
     try testGen(alloc,
         \\@mutable struct S { @id(5) long x; };
-    , "test", "_buf.putInt(0x20000005);");
-    // deserialize case arm for member_id=5
+    , "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 5, false, 2);");
     try testGen(alloc,
         \\@mutable struct S { @id(5) long x; };
     , "test", "case 5:");
@@ -11093,49 +11018,27 @@ test "java: @mutable struct @id annotation overrides member_id" {
 
 test "java: @mutable union serialize emits DHEADER + disc EMHEADER + case EMHEADER" {
     const alloc = testing.allocator;
-    // DHEADER
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: string s; };
-    , "test", "int _dhPos = _buf.position(); _buf.putInt(0);");
-    // Discriminant EMHEADER (member_id=0, MU=1, LC=2 → 0xA0000000)
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: string s; };
-    , "test", "_buf.putInt(0xA0000000); // disc EMHEADER");
-    // Case `long x` EMHEADER (case_idx=0, member_id=1, LC=2 → 0x20000001)
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: string s; };
-    , "test", "_buf.putInt(0x20000001);");
-    // Case `string s` EMHEADER (case_idx=1, member_id=2, LC=4 → 0x40000002) + NEXTINT
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: string s; };
-    , "test", "_buf.putInt(0x40000002);");
-    // DHEADER patch
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: string s; };
-    , "test", "_buf.putInt(_dhPos, _buf.position() - _dhPos - 4);");
+    const idl = "@mutable union U switch (long) { case 0: long x; case 1: string s; };";
+    try testGen(alloc, idl, "test", "int _dhPos = io.zidl.cdr.Cdr.beginMutableWrite(_buf, _cdrBase, _xcdrVersion);");
+    // Discriminator: member 0, must understand, LC 2.
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 0, true, 2);");
+    // `long x`: member 1, LC 2; `string s`: member 2, a NEXTINT.
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 1, false, 2);");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 2, false, 4);");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.endMutableWrite(_buf, _cdrBase, _dhPos);");
 }
 
 test "java: @mutable union deserialize reads DHEADER then loops EMHEADERs" {
     const alloc = testing.allocator;
-    // DHEADER read
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: long y; };
-    , "test", "_emEnd = _cdrReadFrameEnd(_buf, _cdrBase);");
+    const idl = "@mutable union U switch (long) { case 0: long x; case 1: long y; };";
+    try testGen(alloc, idl, "test", "_emEnd = io.zidl.cdr.Cdr.beginMutableRead(_buf, _cdrBase, _xcdrVersion);");
     // Discriminant arm: member_id == 0
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: long y; };
-    , "test", "if (_memberId == 0) {");
-    // Discriminant read inside if arm
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: long y; };
-    , "test", "_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = _buf.getInt();");
-    // Case switch inside else arm
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: long y; };
-    , "test", "} else {");
-    try testGen(alloc,
-        \\@mutable union U switch (long) { case 0: long x; case 1: long y; };
-    , "test", "switch (_memberId) {");
+    try testGen(alloc, idl, "test", "if (_memberId == 0) {");
+    try testGen(alloc, idl, "test", "_cdrAlign(_buf, _cdrBase, 4); _out._discriminator = _buf.getInt();");
+    // XCDR1 lengths may be padded.
+    try testGen(alloc, idl, "test", "if (!io.zidl.cdr.Cdr.memberComplete(_buf, _xcdrVersion, _memberEnd)) throw");
+    try testGen(alloc, idl, "test", "} else {");
+    try testGen(alloc, idl, "test", "switch (_memberId) {");
 }
 
 test "java: fixed<5,2> field type is double and serializes as BCD" {
@@ -11460,9 +11363,11 @@ test "java: @mutable key reads peek the NEXTINT for EMHEADER length codes 5-7" {
         \\@bit_bound(8) enum Small { A, B };
         \\@mutable struct K { @key string id; Small e; };
     ;
-    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.readMember(_buf, _cdrBase)");
-    // The 1-byte enum member gets EMHEADER LC 0.
-    try testGen(alloc, idl, "test", "_buf.putInt(0x00000001);");
+    // The runtime's nextMember reads EMHEADERs, peeking NEXTINTs for LC 5-7.
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.nextMember(_buf, _listBase, _xcdrVersion, _emEnd)");
+    // The 1-byte enum member gets EMHEADER LC 0; the key must be understood.
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 1, false, 0);");
+    try testGen(alloc, idl, "test", "io.zidl.cdr.Cdr.beginMemberWrite(_buf, _cdrBase, _xcdrVersion, 0, true, 4);");
 }
 
 test "java: cross-file base parameter widening also accepts the imported file's own subtypes" {

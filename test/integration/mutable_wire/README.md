@@ -22,7 +22,7 @@ coincide.
 The shapes cover a mutable struct with a key, every member alignment, a string,
 a sequence of mutable structs, a final struct, an absent and present optional, an
 extended member ID and a nested mutable struct; its key-only payload; a final
-struct holding a mutable one; and a mutable union in each of its arms, one an array,, directly
+struct holding a mutable one; and a mutable union in each of its arms, one an array, directly
 and as an optional member.
 
 `reference.txt` holds the same values encoded by an independent XTypes
@@ -31,7 +31,10 @@ FLAG_MUST_UNDERSTAND on a key member, and XCDR2 lengths in NEXTINTs. Each decode
 and writes again as the exact row.
 
 The C test (`test.c`, also compiled as C++ through `test.cpp`) checks the
-generated C and C++ codecs against both files the same way.
+generated C and C++ codecs against both files the same way. The Java test
+(`MutableTest.java`, run on single-file and split output) checks the
+little-endian rows, as Java codecs write little-endian: each decodes, writes the
+exact row again and skips whole, and every truncated prefix fails.
 
 The Zig test writes every row in fixed and counting modes and fails at every
 insufficient capacity. It decodes both columns, checks the result writes the

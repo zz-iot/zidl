@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 
 /** Stateless Java CDR buffer operations. Byte order belongs to the caller. */
 public final class Cdr {
-    public static final int API_LEVEL = 3;
+    public static final int API_LEVEL = 4;
 
     /** Initialize an array of binary128 fields to positive zero. */
     public static <T> T[] zeroF128Array(T[] array) {
@@ -344,13 +344,92 @@ public final class Cdr {
 
     public static int detectXcdr(byte[] _payload) {
         int _id = ((_payload[0] & 0xFF) << 8) | (_payload[1] & 0xFF);
-        if (_id == 0x0001) return 1;
+        if (_id == 0x0001 || _id == 0x0003) return 1;
         if (_id == 0x0007 || _id == 0x0009 || _id == 0x000b) return 2;
         throw new IllegalArgumentException("zidl: unsupported CDR encapsulation id 0x" + Integer.toHexString(_id));
     }
 
     public static void closeOptional(java.nio.ByteBuffer buffer, int limit, int end) {
         buffer.limit(limit); if (end >= 0) buffer.position(end);
+    }
+
+    // Mutable structs and unions in either version: a DHEADER and EMHEADERs in
+    // XCDR2, a parameter list in XCDR1 (XTypes 1.3 §7.4.1.2, §7.4.3.5.3). In
+    // XCDR1 each member's value has its own alignment origin: the position
+    // after beginMemberWrite or nextMember.
+
+    /** The DHEADER to patch in XCDR2; -1 in XCDR1. */
+    public static int beginMutableWrite(java.nio.ByteBuffer b, int base, int version) {
+        if (version != 2) return -1;
+        align(b, base, 4); int offset = b.position(); b.putInt(0); return offset;
+    }
+
+    /** Patches the DHEADER, or ends the XCDR1 list with PID_LIST_END. */
+    public static void endMutableWrite(java.nio.ByteBuffer b, int base, int frame) {
+        if (frame >= 0) { b.putInt(frame, b.position() - frame - 4); return; }
+        align(b, base, 4); b.putShort((short)0x7f02); b.putShort((short)0);
+    }
+
+    /** {@code lc} 0–3 is the XCDR2 length code of a 1-, 2-, 4- or 8-byte value,
+     * else 4. Returns the length to patch with endMemberWrite, or -1. XCDR1
+     * writes an extended parameter header with an exact length. */
+    public static int beginMemberWrite(java.nio.ByteBuffer b, int base, int version, int id, boolean mu, int lc) {
+        if (id < 0 || id > 0x0fffffff) throw new IllegalArgumentException("member ID out of range");
+        if (version != 2) return beginOptionalWrite(b, base, 1, id, mu, true);
+        align(b, base, 4);
+        int flag = mu ? 0x80000000 : 0;
+        if (lc >= 0 && lc <= 3) { b.putInt(flag | (lc << 28) | id); return -1; }
+        b.putInt(flag | 0x40000000 | id); int offset = b.position(); b.putInt(0); return offset;
+    }
+
+    public static void endMemberWrite(java.nio.ByteBuffer b, int offset) {
+        endOptionalWrite(b, offset);
+    }
+
+    /** The list's end: the DHEADER's in XCDR2, the buffer's limit in XCDR1. */
+    public static int beginMutableRead(java.nio.ByteBuffer b, int base, int version) {
+        return version == 2 ? readFrameEnd(b, base) : b.limit();
+    }
+
+    /** The next member before {@code end}: upper 32 bits its header (bit 31
+     * must-understand, bits 0–27 its ID), lower 32 bits its value's end; -1
+     * after the last. XCDR1 readers accept short headers and padded lengths,
+     * and skip PID_IGNORE and implementation-specific parameters. */
+    public static long nextMember(java.nio.ByteBuffer b, int base, int version, int end) {
+        if (version == 2) return b.position() < end ? readMember(b, base) : -1;
+        while (true) {
+            align(b, base, 4);
+            int pid = Short.toUnsignedInt(b.getShort()), shortId = pid & 0x3fff;
+            long size = Short.toUnsignedInt(b.getShort());
+            if (shortId == 0x3f02) return -1;
+            boolean impl = (pid & 0x8000) != 0, mu = (pid & 0x4000) != 0;
+            int id = shortId;
+            if (shortId == 0x3f01) {
+                if (size != 8) throw new IllegalArgumentException("invalid extended parameter header");
+                int word = b.getInt(); size = Integer.toUnsignedLong(b.getInt());
+                impl = (word & 0x80000000) != 0; mu = (word & 0x40000000) != 0; id = word & 0x0fffffff;
+            } else if (shortId > 0x3f00) {
+                if (shortId != 0x3f03 && mu && !impl) throw new IllegalArgumentException("unknown must-understand parameter");
+                impl = true;
+            }
+            if (size > b.remaining()) throw new java.nio.BufferUnderflowException();
+            int valueEnd = b.position() + (int)size;
+            if (impl) { b.position(valueEnd); continue; }
+            return ((long)((mu ? 0x80000000 : 0) | id) << 32) | Integer.toUnsignedLong(valueEnd);
+        }
+    }
+
+    /** Whether a member's value was read to its end; an XCDR1 length may
+     * include up to 3 bytes of padding. */
+    public static boolean memberComplete(java.nio.ByteBuffer b, int version, int end) {
+        int left = end - b.position();
+        return left == 0 || (version != 2 && left > 0 && left < 4);
+    }
+
+    public static void skipMutable(java.nio.ByteBuffer b, int base, int version) {
+        int end = beginMutableRead(b, base, version);
+        if (version == 2) { b.position(end); return; }
+        for (long m; (m = nextMember(b, base, version, end)) != -1; ) b.position((int)m);
     }
 
     /** Upper 32 bits: EMHEADER; lower 32 bits: payload end. -1 means trailing padding. */

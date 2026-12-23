@@ -13,12 +13,64 @@ public final class CdrTest {
         check(buffer.position() == position); check(buffer.limit() == bytes.length);
     }
 
+    private static ByteBuffer list(int... bytes) {
+        byte[] out = new byte[bytes.length];
+        for (int i = 0; i < bytes.length; i++) out[i] = (byte)bytes[i];
+        return ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private static void rejectMember(ByteBuffer buffer) {
+        try { Cdr.nextMember(buffer, 0, 1, buffer.limit()); throw new AssertionError("accepted malformed parameter"); }
+        catch (IllegalArgumentException error) { check(true); }
+    }
+
+    // XCDR1 parameter lists: implementation-specific parameters, PID_IGNORE
+    // and reserved IDs without FLAG_MUST_UNDERSTAND are skipped; short and
+    // extended headers both name a member; malformed headers are refused.
+    private static void parameterLists() {
+        ByteBuffer b = list(
+            0x05, 0x80, 0x04, 0x00, 0xaa, 0xbb, 0xcc, 0xdd,
+            0x01, 0x7f, 0x08, 0x00, 0x07, 0x00, 0x00, 0x80, 0x02, 0x00, 0x00, 0x00, 0xee, 0xff, 0, 0,
+            0x03, 0x7f, 0x00, 0x00,
+            0x04, 0x3f, 0x00, 0x00,
+            0x01, 0x7f, 0x08, 0x00, 0x56, 0x34, 0x12, 0x40, 0x01, 0x00, 0x00, 0x00, 0x99, 0, 0, 0,
+            0x05, 0x00, 0x02, 0x00, 0x11, 0x22, 0, 0,
+            0x02, 0x3f, 0x00, 0x00);
+        long first = Cdr.nextMember(b, 0, 1, b.limit());
+        check((int)(first >>> 32) == (0x80000000 | 0x123456) && (int)first == 45 && b.position() == 44);
+        b.position(45);
+        long second = Cdr.nextMember(b, 0, 1, b.limit());
+        check((int)(second >>> 32) == 5 && (int)second == 54);
+        b.position(54);
+        check(Cdr.nextMember(b, 0, 1, b.limit()) == -1 && b.position() == b.limit());
+        check(Cdr.memberComplete(b, 1, b.position()) && !Cdr.memberComplete(b, 1, b.position() + 4));
+        b.position(1);
+        check(Cdr.memberComplete(b, 1, 4) && !Cdr.memberComplete(b, 2, 4));
+        rejectMember(list(0x01, 0x7f, 0x04, 0x00, 0, 0, 0, 0));
+        rejectMember(list(0x04, 0x7f, 0x00, 0x00));
+        try { Cdr.nextMember(list(0x05, 0x00, 0x08, 0x00, 0), 0, 1, 5); throw new AssertionError("accepted a parameter past its list"); }
+        catch (BufferUnderflowException error) { check(true); }
+        try { Cdr.beginMemberWrite(ByteBuffer.allocate(16), 0, 1, 0x10000000, false, 4); throw new AssertionError("accepted a member ID past 28 bits"); }
+        catch (IllegalArgumentException error) { check(true); }
+        ByteBuffer w = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        int frame = Cdr.beginMutableWrite(w, 0, 1);
+        int member = Cdr.beginMemberWrite(w, 0, 1, 3, true, 0);
+        w.put((byte)9);
+        Cdr.endMemberWrite(w, member);
+        Cdr.endMutableWrite(w, 0, frame);
+        check(Arrays.equals(Arrays.copyOf(w.array(), w.position()), new byte[]{
+            0x01, 0x7f, 0x08, 0x00, 0x03, 0x00, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00, 0x09, 0, 0, 0, 0x02, 0x7f, 0x00, 0x00}));
+        check(Cdr.detectXcdr(new byte[]{0, 3, 0, 0}) == 1);
+    }
+
     public static void main(String[] args) {
         Cdr.requireApi(1);
         Cdr.requireApi(2);
         Cdr.requireApi(3);
-        try { Cdr.requireApi(4); throw new AssertionError("accepted newer API"); }
-        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 3")); }
+        Cdr.requireApi(4);
+        try { Cdr.requireApi(5); throw new AssertionError("accepted newer API"); }
+        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 4")); }
+        parameterLists();
         byte[] bytes = new byte[12]; Arrays.fill(bytes, (byte)127);
         ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
         buffer.position(5); Cdr.align(buffer,4,4);
