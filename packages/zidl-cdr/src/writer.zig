@@ -381,6 +381,54 @@ pub fn Writer(comptime cfg: WriterConfig) type {
             if (token) |t| try framing.finishOptional(self.storage(), self.len, t, self.order());
         }
 
+        // ── Mutable structs and unions (PL_CDR2 or PL_CDR) ────────────────
+
+        /// A mutable aggregate's member list: on XCDR2 its DHEADER (XTypes
+        /// 1.3 §7.4.3.5.3 rules 21 and 27); on XCDR1 nothing, as the list
+        /// ends with PID_LIST_END instead (rules 23 and 28).
+        pub const MutableFrame = struct { dheader: ?usize };
+
+        pub fn beginMutable(self: *Self) !MutableFrame {
+            if (self.version() == .xcdr1) return .{ .dheader = null };
+            return .{ .dheader = try self.reserveDheader() };
+        }
+
+        pub fn finishMutable(self: *Self, frame: MutableFrame) !void {
+            if (frame.dheader) |offset| return self.patchDheaderChecked(offset);
+            try framing.writeListEnd(self);
+        }
+
+        /// One member of a mutable aggregate, closed by `finishMember`.
+        pub const MemberFrame = union(enum) {
+            /// An EMHEADER with the length in its LC: nothing to patch.
+            fixed,
+            emheader: EmheaderPlaceholder,
+            parameter: framing.OptionalWrite,
+        };
+
+        /// XCDR2: an EMHEADER, with the length in its LC when the member is
+        /// exactly 1, 2, 4 or 8 bytes (`lc`), else a NEXTINT to patch
+        /// (rule 22). XCDR1: an extended parameter header and a new alignment
+        /// origin for the value (rule 25).
+        pub fn beginMember(self: *Self, member_id: u28, must_understand: bool, lc: ?u2) !MemberFrame {
+            if (self.version() == .xcdr1) return .{ .parameter = try framing.beginOptional(self, member_id, must_understand) };
+            if (lc) |code| {
+                try self.writeEmheaderFixed(member_id, must_understand, code);
+                return .fixed;
+            }
+            return .{ .emheader = try self.reserveEmheader(member_id, must_understand) };
+        }
+
+        /// Patches the member's length, and on XCDR1 restores the list's
+        /// alignment origin.
+        pub fn finishMember(self: *Self, frame: MemberFrame) !void {
+            switch (frame) {
+                .fixed => {},
+                .emheader => |ph| try self.patchEmheaderChecked(ph),
+                .parameter => |token| try self.finishOptionalMember(token),
+            }
+        }
+
         // ── ParameterList (PL_CDR) ────────────────────────────────────────
 
         pub const PlParamHandle = struct {

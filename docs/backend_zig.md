@@ -303,7 +303,8 @@ Nested aggregates and array elements use their mapping defaults, so owning value
 can be cloned, serialized and deinitialized immediately after `.{}` construction.
 If mutable type evolution omits a locally selected payload, decoding initializes
 that arm to its mapping default. A missing discriminator remains invalid.
-Generic skip traversal and XCDR1 mutable framing are separate contracts.
+Mutable structs and unions read and write either encoding version: a DHEADER and
+EMHEADERs in XCDR2, a parameter list in XCDR1 ([framing](xcdr_encoding.md#xcdr1-parameter-lists-for-mutable-types)).
 
 `deserializeValidated(out, reader, allocator)` is the opt-in complete-message
 admission API for structs and unions. It propagates strict checks into nested

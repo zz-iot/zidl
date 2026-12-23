@@ -32,8 +32,8 @@ In XCDR2 the identifier follows the **top-level type's extensibility**: CDR2 for
 a received sample whose identifier doesn't match the topic type, so writers pick it by
 extensibility (Zig `writeEncapHeader` / `writeEncapHeaderDelimited` /
 `writeEncapHeaderMutable`; C `zidl_cdr_write_encap_kind`). The
-readers accept all six XCDR2 identifiers. XCDR1 `@mutable` samples should be PL_CDR
-(a ParameterList encoding), which zidl does not generate yet; see `roadmap.md`.
+readers accept all six XCDR2 identifiers. In XCDR1 the identifier is PLAIN_CDR,
+or PL_CDR for a `@mutable` top-level type (XTypes 1.3 Table 35).
 
 **After writing the encap header, CDR position resets to 0.**
 All alignment pads are computed from this reset position (the start of the CDR payload),
@@ -217,9 +217,41 @@ The `ZidlEmHeader` struct in `zidl_cdr.h` and `zidl_cdr_read_emheader()` support
 
 ---
 
+## XCDR1 parameter lists (for @mutable types)
+
+In XCDR1 a `@mutable` struct or union is a parameter list (PL_CDR, XTypes 1.3
+§7.4.1.2): one parameter per member, in any order, then PID_LIST_END. There is no
+DHEADER. A mutable union's discriminator is member 0, then its selected case.
+
+```
+[pad]  to 4, from the current alignment origin
+[2]    0x7f01  PID_EXTENDED | FLAG_MUST_UNDERSTAND
+[2]    8       its length
+[4]    member header: bit 30 must_understand, bits [27:0] member_id
+[4]    the value's exact length, without padding
+[…]    the value, with its own alignment origin
+...    the next member
+[pad]  to 4
+[2]    0x7f02  PID_LIST_END | FLAG_MUST_UNDERSTAND
+[2]    0
+```
+
+zidl writers use the extended header for every member, as for optional members, so
+the length is patched once the value is written; §7.4.1.2.2 makes it equivalent to
+the short header. Readers also accept short headers (a 14-bit ID with
+FLAG_MUST_UNDERSTAND in bit 14, and a 16-bit length), lengths padded to 4 as XTypes
+1.1 had them, and PID_LIST_END without the flag. They skip PID_IGNORE (`0x3f03`),
+implementation-specific parameters and unknown members, but an unknown
+must-understand member makes the sample unreadable.
+
+Supported in the Zig backend.
+
+---
+
 ## @optional Encoding
 
-An `@optional` member is prefixed by a presence flag (1 byte, bool):
+In XCDR2, an `@optional` member of a final or appendable struct is prefixed by a
+presence flag (1 byte, bool):
 - `0x01` (true): member value follows.
 - `0x00` (false): no value; decoder assigns null/null-optional.
 
@@ -227,6 +259,11 @@ An `@optional` member is prefixed by a presence flag (1 byte, bool):
 [1]  presence flag (bool)
 […]  member value (only if presence = true)
 ```
+
+In XCDR1 it is prefixed by a parameter header instead, as a member of a parameter
+list is, with length 0 when absent and no PID_LIST_END after it (XTypes 1.3
+§7.4.1.1.5.2). In a `@mutable` struct an absent optional member is left out in both
+versions.
 
 Supported in the Zig, C, C++, and Java backends. The C backend represents optional
 members with a `uint64_t _present` bitmask (max 64 optional members per struct); see

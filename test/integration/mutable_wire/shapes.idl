@@ -1,0 +1,32 @@
+module MutableWire {
+    struct Pair { unsigned long long values[2]; };
+    @mutable struct Leaf {
+        octet tag;
+        double value;
+    };
+    @mutable struct Sample {
+        @key long id;
+        octet small;
+        unsigned long long big;
+        string text;
+        sequence<Leaf> items;
+        Pair numbers;
+        @optional double maybe;
+        @id(16200) short far;
+        Leaf last;
+    };
+    struct Holder {
+        octet lead;
+        Leaf inner;
+        unsigned long long tail;
+    };
+    @mutable union Choice switch (short) {
+        case 1: long number;
+        case 2: string text;
+        case 3: Leaf node;
+    };
+    @mutable struct Wrapper {
+        Choice pick;
+        @optional Choice other;
+    };
+};

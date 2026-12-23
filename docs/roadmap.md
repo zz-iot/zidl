@@ -23,10 +23,9 @@ These gaps affect existing backends. See *Planned Features* for proposed languag
 
 ### All backends
 
-- **Ordinary mutable XCDR1** requires ParameterList framing. Native codecs reject
-  mandatory DHEADER operations under XCDR1 (`UnsupportedEncoding` in Zig,
-  `ZIDL_CDR_INVALID` in C/C++). Java mutable codecs also reject version 1.
-  Appendable XCDR1 and Zig discovery PL_CDR remain available.
+- **Ordinary mutable XCDR1** requires ParameterList framing, which the Zig backend
+  writes and reads (`docs/xcdr_encoding.md`). The C and C++ codecs still reject
+  it (`ZIDL_CDR_INVALID`), and so do the Java, Python and Rust mutable codecs.
 - **Metadata outside generated code** remains partial. See the
   [shared encoder and generated constants](implementation_status.md#srcbackendzig_typeobjectzig).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)
