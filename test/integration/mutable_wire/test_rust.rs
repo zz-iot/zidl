@@ -53,7 +53,7 @@ fn decode<T: Codec>(data: &[u8], key: bool) -> Result<T> {
 
 // Each input decodes to a value writing `exact` again (growable, fixed and
 // counting outputs), skips whole, and fails to decode when truncated; every
-// insufficient fixed capacity fails.
+// insufficient fixed capacity fails and an exact one succeeds.
 fn check<T: Codec>(name: &str, key: bool, exact: &[u8], other: &[u8]) {
     let encap = parse_encapsulation(exact).unwrap();
     for data in [exact, other] {
@@ -66,11 +66,16 @@ fn check<T: Codec>(name: &str, key: bool, exact: &[u8], other: &[u8]) {
         c.write_encap(T::EXT).unwrap();
         v.count(&mut c, key).unwrap();
         assert_eq!(c.len(), exact.len(), "{name}: counted size");
-        for cap in 0..exact.len() {
+        for cap in 0..=exact.len() {
             let mut storage = vec![0u8; cap];
             let mut f = CdrWriter::new_fixed(&mut storage, encap.version, encap.order);
             let res = f.write_encap(T::EXT).and_then(|_| v.encode_fixed(&mut f, key));
-            assert!(res.is_err(), "{name}: wrote into {cap} bytes");
+            if cap < exact.len() {
+                assert!(res.is_err(), "{name}: wrote into {cap} bytes");
+            } else {
+                res.unwrap_or_else(|e| panic!("{name}: fixed write {e:?}"));
+                assert_eq!(f.written(), exact, "{name}: fixed wire bytes");
+            }
         }
         if !key {
             let mut r = CdrReader::from_bytes(data).unwrap();
