@@ -8,7 +8,9 @@ use crate::error::{CdrError, Result};
 use crate::fixed::{decode_fixed_mantissa, fixed_byte_count, Fixed};
 use crate::writer::CdrPrimitive;
 
-/// Decoded XCDR2 EMHEADER and validated payload end offset.
+/// A mutable member's header and validated payload end offset.
+///
+/// In XCDR1 it is a parameter header; `lc` is then 4 (an explicit length).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EmHeader {
     pub member_id: u32,
@@ -147,7 +149,7 @@ impl<'a> CdrReader<'a> {
         Ok(())
     }
 
-    /// Reject ordinary XCDR1 `@mutable` decoding (matches C/C++/Java/Zig/Python).
+    /// Reject XCDR1; kept for code generated before API 4.
     #[inline]
     pub fn require_xcdr2_mutable(&self) -> Result<()> {
         if self.version != XcdrVersion::Xcdr2 {
@@ -622,12 +624,94 @@ impl<'a> CdrReader<'a> {
         }
     }
 
-    /// Read the next XCDR2 EMHEADER in the current mutable frame.
+    /// Read a mutable struct or union: a DHEADER frame in XCDR2, a parameter list in
+    /// XCDR1, which [`Self::read_member`] reads to its end.
+    pub fn mutable_scope<T, F>(&mut self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Self) -> Result<T>,
+    {
+        if self.version == XcdrVersion::Xcdr2 {
+            self.dheader_scope(f)
+        } else {
+            f(self)
+        }
+    }
+
+    /// Skip a mutable struct or union in either version.
+    pub fn skip_mutable(&mut self) -> Result<()> {
+        if self.version == XcdrVersion::Xcdr2 {
+            return self.dheader_scope(|_| Ok(()));
+        }
+        while let Some(header) = self.read_member()? {
+            self.pos = header.end;
+        }
+        Ok(())
+    }
+
+    /// XCDR1 (XTypes 1.3 §7.4.1.2): accepts short headers and padded lengths; skips
+    /// PID_IGNORE, implementation-specific parameters and reserved IDs without
+    /// FLAG_MUST_UNDERSTAND. `None` after PID_LIST_END.
+    fn read_parameter(&mut self) -> Result<Option<EmHeader>> {
+        let saved = self.pos;
+        let res = (|| -> Result<Option<EmHeader>> {
+            loop {
+                self.align(4)?;
+                let pid = self.read_u16()?;
+                let mut size = u32::from(self.read_u16()?);
+                let short_id = pid & 0x3FFF;
+                if short_id == 0x3F02 {
+                    return Ok(None);
+                }
+                let mut implementation = (pid & 0x8000) != 0;
+                let mut must_understand = (pid & 0x4000) != 0;
+                let mut member_id = u32::from(short_id);
+                if short_id == 0x3F01 {
+                    if size != 8 {
+                        return Err(CdrError::InvalidData);
+                    }
+                    let word = self.read_u32()?;
+                    size = self.read_u32()?;
+                    implementation = (word & 0x8000_0000) != 0;
+                    must_understand = (word & 0x4000_0000) != 0;
+                    member_id = word & 0x0FFF_FFFF;
+                } else if short_id > 0x3F00 {
+                    if short_id != 0x3F03 && must_understand && !implementation {
+                        return Err(CdrError::InvalidData);
+                    }
+                    implementation = true;
+                }
+                let size_usize = size as usize;
+                if size_usize > self.remaining() {
+                    return Err(CdrError::Truncated);
+                }
+                if implementation {
+                    self.pos += size_usize;
+                    continue;
+                }
+                return Ok(Some(EmHeader {
+                    member_id,
+                    must_understand,
+                    lc: 4,
+                    payload_bytes: size,
+                    end: self.pos + size_usize,
+                }));
+            }
+        })();
+        if res.is_err() {
+            self.pos = saved;
+        }
+        res
+    }
+
+    /// Read the next member header of the current mutable type.
     ///
-    /// Returns `Ok(None)` when the frame ends cleanly (including 0..=3 trailing
-    /// alignment padding bytes). Leaves `pos` unchanged on error.
+    /// XCDR2 returns `Ok(None)` when the DHEADER frame ends cleanly (including 0..=3
+    /// trailing alignment padding bytes); XCDR1 after PID_LIST_END. Leaves `pos`
+    /// unchanged on error.
     pub fn read_member(&mut self) -> Result<Option<EmHeader>> {
-        self.require_xcdr2_mutable()?;
+        if self.version != XcdrVersion::Xcdr2 {
+            return self.read_parameter();
+        }
         if self.pos == self.end {
             return Ok(None);
         }
@@ -697,7 +781,8 @@ impl<'a> CdrReader<'a> {
         }
     }
 
-    /// Bound reads inside `f` to a single EMHEADER member and advance `pos` to `header.end` on exit.
+    /// Bound reads inside `f` to a single member and advance `pos` to `header.end` on
+    /// exit; in XCDR1 the value aligns from its own origin.
     pub fn member_scope<T, F>(&mut self, header: EmHeader, f: F) -> Result<T>
     where
         F: FnOnce(&mut Self) -> Result<T>,
@@ -706,9 +791,14 @@ impl<'a> CdrReader<'a> {
             return Err(CdrError::InvalidData);
         }
         let parent_end = self.end;
+        let parent_origin = self.origin;
         self.end = header.end;
+        if self.version != XcdrVersion::Xcdr2 {
+            self.origin = self.pos;
+        }
         let res = f(self);
         self.end = parent_end;
+        self.origin = parent_origin;
         self.pos = header.end;
         res
     }

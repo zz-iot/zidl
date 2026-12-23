@@ -250,11 +250,10 @@ def main() -> int:
     mu = PyFeat.MutUnion()
     mu.s = "mutable-arm"
     assert PyFeat.MutUnion.from_cdr(mu.to_cdr(version=2)) == mu
-    try:
-        mu.to_cdr(version=1)
-        raise AssertionError("XCDR1 mutable union must fail")
-    except zidl_cdr.CdrUnsupportedEncodingError:
-        pass
+    for order in (zidl_cdr.ByteOrder.LITTLE, zidl_cdr.ByteOrder.BIG):
+        mu1 = mu.to_cdr(version=1, order=order)
+        assert mu1[1] in (zidl_cdr.ENCAP_PL_CDR_BE, zidl_cdr.ENCAP_PL_CDR_LE), mu1[:4]
+        assert PyFeat.MutUnion.from_cdr(mu1) == mu
 
     # Mutable union decode rejects mismatched arm member_id for decoded discriminator.
     wm = zidl_cdr.CdrWriter(version=2, order=zidl_cdr.ByteOrder.LITTLE)

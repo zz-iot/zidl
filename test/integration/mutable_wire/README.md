@@ -35,6 +35,9 @@ generated C and C++ codecs against both files the same way. The Java test
 (`MutableTest.java`, run on single-file and split output) checks the
 little-endian rows, as Java codecs write little-endian: each decodes, writes the
 exact row again and skips whole, and every truncated prefix fails.
+The Python test (`test_python.py`) checks every row the same way. The Rust
+test (`test_rust.rs`) also writes each row through fixed and counting outputs
+and fails at every insufficient fixed capacity.
 
 The Zig test writes every row in fixed and counting modes and fails at every
 insufficient capacity. It decodes both columns, checks the result writes the

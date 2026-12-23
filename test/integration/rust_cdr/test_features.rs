@@ -304,10 +304,11 @@ fn main() {
     let mu = PyFeat::MutUnion::new_s("mut-arm".into());
     let mu_bytes = mu.to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little).unwrap();
     assert_eq!(PyFeat::MutUnion::from_cdr(&mu_bytes).unwrap(), mu);
-    assert_eq!(
-        mu.to_cdr(XcdrVersion::Xcdr1, ByteOrder::Little),
-        Err(CdrError::UnsupportedEncoding)
-    );
+    for order in [ByteOrder::Little, ByteOrder::Big] {
+        let mu1 = mu.to_cdr(XcdrVersion::Xcdr1, order).unwrap();
+        assert!(mu1[1] == 2 || mu1[1] == 3, "PL_CDR encapsulation");
+        assert_eq!(PyFeat::MutUnion::from_cdr(&mu1).unwrap(), mu);
+    }
 
     // Mutable union negative: mismatched arm ID vs discriminator rejected
     let mut bad_mu = CdrWriter::new(XcdrVersion::Xcdr2, ByteOrder::Little);

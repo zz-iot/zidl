@@ -91,11 +91,8 @@ def encapsulation_id(
             raise CdrUnsupportedEncodingError("PL_CDR is only valid for XCDR1")
         base = 2
     elif ver is XcdrVersion.XCDR1:
-        if ext is Extensibility.MUTABLE:
-            raise CdrUnsupportedEncodingError(
-                "ordinary XCDR1 @mutable encoding is unsupported"
-            )
-        base = 0
+        # XCDR1 serializes a mutable type as a parameter list (XTypes 1.3 Table 35).
+        base = 2 if ext is Extensibility.MUTABLE else 0
     else:
         if ext is Extensibility.FINAL:
             base = 6

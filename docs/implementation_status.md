@@ -119,7 +119,7 @@ The [Python backend](design/python-cdr-plan.md) generates Python 3.10+
 dataclasses, enums, unions, bitmasks, bitsets and XCDR1/XCDR2 codecs.
 `fixed<D,S>` maps to `decimal.Decimal`. Options include `--split-files`,
 `--python-package` and `--python-import-package`. The standard-library-only
-`zidl_cdr` runtime in `packages/zidl-cdr-python` exposes API level 3.
+`zidl_cdr` runtime in `packages/zidl-cdr-python` exposes API level 4.
 
 `python_capi.zig` generates `abi3` extensions (`Py_LIMITED_API 0x030A0000`)
 with handle retirement outside the GIL and callbacks from native threads.

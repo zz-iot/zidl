@@ -59,7 +59,8 @@ def _wire_u32_le(*words: int) -> bytes:
 
 class ApiAndEncapsulationTests(unittest.TestCase):
     def test_require_api(self) -> None:
-        self.assertEqual(API_LEVEL, 3)
+        self.assertEqual(API_LEVEL, 4)
+        require_api(4)
         require_api(3)
         require_api(2)
         require_api(1)
@@ -89,8 +90,9 @@ class ApiAndEncapsulationTests(unittest.TestCase):
             self.assertEqual(parsed.order, order)
             self.assertEqual(parsed.is_pl_cdr, pl)
 
-        with self.assertRaises(CdrUnsupportedEncodingError):
-            encapsulation_id(XcdrVersion.XCDR1, ByteOrder.LITTLE, Extensibility.MUTABLE)
+        # XCDR1 serializes a mutable type as a parameter list.
+        self.assertEqual(encapsulation_id(XcdrVersion.XCDR1, ByteOrder.LITTLE, Extensibility.MUTABLE), ENCAP_PL_CDR_LE)
+        self.assertEqual(encapsulation_id(XcdrVersion.XCDR1, ByteOrder.BIG, Extensibility.MUTABLE), ENCAP_PL_CDR_BE)
         with self.assertRaises(CdrUnsupportedEncodingError):
             encapsulation_id(XcdrVersion.XCDR2, ByteOrder.LITTLE, Extensibility.MUTABLE, pl_cdr=True)
         for n in range(4):
@@ -406,13 +408,79 @@ class FramingAndOptionalTests(unittest.TestCase):
             with self.assertRaises(exc_type):
                 r.read_member()
 
-        # XCDR1 mutable rejected.
+        # The raw EMHEADER helpers and require_xcdr2_mutable stay XCDR2-only.
         w1 = CdrWriter(version=XcdrVersion.XCDR1)
         with self.assertRaises(CdrUnsupportedEncodingError):
             w1.write_emheader_fixed(1, False, 2)
-        r1 = CdrReader(b"\x00\x00\x00\x00", version=XcdrVersion.XCDR1)
         with self.assertRaises(CdrUnsupportedEncodingError):
-            r1.read_member()
+            CdrReader(b"", version=XcdrVersion.XCDR1).require_xcdr2_mutable()
+
+    def test_xcdr1_parameter_lists(self) -> None:
+        # Writers: an extended header with an exact length, a new alignment
+        # origin for the value, and PID_LIST_END with FLAG_MUST_UNDERSTAND.
+        for order, prefix in ((ByteOrder.LITTLE, "<"), (ByteOrder.BIG, ">")):
+            w = CdrWriter(version=XcdrVersion.XCDR1, order=order)
+            w.write_u8(7)
+            with w.mutable():
+                with w.emheader(3, True, fixed_lc=0):
+                    w.write_u8(9)
+                with w.emheader(4):
+                    w.write_u64(5)
+            expected = (b"\x07\x00\x00\x00"
+                        + struct.pack(f"{prefix}HHIIB3x", 0x7F01, 8, 0x40000003, 1, 9)
+                        + struct.pack(f"{prefix}HHIIQ", 0x7F01, 8, 4, 8, 5)
+                        + struct.pack(f"{prefix}HH", 0x7F02, 0))
+            self.assertEqual(w.to_bytes(), expected)
+            r = CdrReader(expected, version=XcdrVersion.XCDR1, order=order, pos=1)
+            with r.mutable_scope():
+                hdr = r.read_member()
+                assert hdr is not None
+                self.assertEqual((hdr.member_id, hdr.must_understand, hdr.lc, hdr.payload_bytes), (3, True, 4, 1))
+                with r.member_scope(hdr):
+                    self.assertEqual(r.read_u8(), 9)
+                self.assertEqual(r.pos, 17)
+                hdr = r.read_member()
+                assert hdr is not None
+                with r.member_scope(hdr):
+                    self.assertEqual(r.read_u64(), 5)
+                self.assertIsNone(r.read_member())
+            self.assertEqual(r.remaining, 0)
+            r = CdrReader(expected, version=XcdrVersion.XCDR1, order=order, pos=1)
+            r.skip_mutable()
+            self.assertEqual(r.remaining, 0)
+
+        # Readers: implementation-specific parameters, PID_IGNORE (even with
+        # FLAG_MUST_UNDERSTAND) and reserved IDs without it are skipped; a
+        # short header names a member; PID_LIST_END needs no flag.
+        lenient = (struct.pack("<HHI", 0x8005, 4, 0xDDCCBBAA)
+                   + struct.pack("<HHII", 0x7F01, 8, 0x80000007, 2) + b"\xee\xff\x00\x00"
+                   + struct.pack("<HH", 0x7F03, 0)
+                   + struct.pack("<HH", 0x3F04, 0)
+                   + struct.pack("<HH", 0x0005, 2) + b"\x11\x22\x00\x00"
+                   + struct.pack("<HH", 0x3F02, 0))
+        r = CdrReader(lenient, version=XcdrVersion.XCDR1)
+        hdr = r.read_member()
+        assert hdr is not None
+        self.assertEqual((hdr.member_id, hdr.must_understand, hdr.payload_bytes, hdr.end), (5, False, 2, 38))
+        r.skip(4)
+        self.assertIsNone(r.read_member())
+        self.assertEqual(r.remaining, 0)
+
+        for bad, exc_type in (
+            (struct.pack("<HHI", 0x7F01, 4, 0), CdrInvalidDataError),
+            (struct.pack("<HH", 0x7F04, 0), CdrInvalidDataError),
+            (struct.pack("<HH", 0x0005, 8) + b"\x00", CdrTruncatedError),
+            (struct.pack("<HH", 0x0005, 0), CdrTruncatedError),
+        ):
+            r = CdrReader(bad, version=XcdrVersion.XCDR1)
+            with self.assertRaises(exc_type):
+                while r.read_member() is not None:
+                    pass
+            if exc_type is CdrInvalidDataError:
+                self.assertEqual(r.pos, 0)
+        with self.assertRaises(CdrInvalidDataError):
+            with CdrWriter(version=XcdrVersion.XCDR1).emheader(0x10000000):
+                pass
 
     def test_optional_xcdr1_and_xcdr2(self) -> None:
         for version in (XcdrVersion.XCDR1, XcdrVersion.XCDR2):

@@ -41,7 +41,10 @@ _PRIMITIVE_SIZES: dict[str, int] = {
 
 @dataclass(frozen=True, slots=True)
 class EmHeader:
-    """Decoded XCDR2 EMHEADER and validated payload end offset."""
+    """A mutable member's header and validated payload end offset.
+
+    In XCDR1 it is a parameter header; ``lc`` is then 4 (an explicit length).
+    """
 
     member_id: int
     must_understand: bool
@@ -144,6 +147,7 @@ class CdrReader:
         self._pos += count
 
     def require_xcdr2_mutable(self) -> None:
+        """Refuse XCDR1; kept for code generated before API 4."""
         if self._version is not XcdrVersion.XCDR2:
             raise CdrUnsupportedEncodingError(
                 "ordinary XCDR1 @mutable decoding is unsupported"
@@ -423,13 +427,77 @@ class CdrReader:
         else:
             yield
 
-    def read_member(self) -> EmHeader | None:
-        """Read the next XCDR2 EMHEADER in the current mutable frame.
+    @contextmanager
+    def mutable_scope(self) -> Iterator[None]:
+        """Read a mutable struct or union: a DHEADER frame in XCDR2, a
+        parameter list in XCDR1, which ``read_member`` reads to its end."""
+        if self._version is XcdrVersion.XCDR2:
+            with self.dheader_scope():
+                yield
+        else:
+            yield
 
-        Returns None when the frame ends cleanly (including 0..3 trailing
-        alignment padding bytes).
+    def skip_mutable(self) -> None:
+        if self._version is XcdrVersion.XCDR2:
+            with self.dheader_scope():
+                return
+        while (header := self.read_member()) is not None:
+            self._pos = header.end
+
+    def _read_parameter(self) -> EmHeader | None:
+        """XCDR1 (XTypes 1.3 §7.4.1.2): accepts short headers and padded
+        lengths; skips PID_IGNORE, implementation-specific parameters and
+        reserved IDs without FLAG_MUST_UNDERSTAND. None after PID_LIST_END."""
+        saved = self._pos
+        try:
+            while True:
+                self.align(4)
+                pid = self.read_u16()
+                size = self.read_u16()
+                short_id = pid & 0x3FFF
+                if short_id == 0x3F02:
+                    return None
+                impl = bool(pid & 0x8000)
+                must_understand = bool(pid & 0x4000)
+                member_id = short_id
+                if short_id == 0x3F01:
+                    if size != 8:
+                        raise CdrInvalidDataError("invalid extended parameter header")
+                    word = self.read_u32()
+                    size = self.read_u32()
+                    impl = bool(word & 0x80000000)
+                    must_understand = bool(word & 0x40000000)
+                    member_id = word & 0x0FFFFFFF
+                elif short_id > 0x3F00:
+                    if short_id != 0x3F03 and must_understand and not impl:
+                        raise CdrInvalidDataError(
+                            f"unknown must-understand parameter 0x{short_id:04x}"
+                        )
+                    impl = True
+                if size > self._end - self._pos:
+                    raise CdrTruncatedError("parameter exceeds containing frame")
+                if impl:
+                    self._pos += size
+                    continue
+                return EmHeader(
+                    member_id=member_id,
+                    must_understand=must_understand,
+                    lc=4,
+                    payload_bytes=size,
+                    end=self._pos + size,
+                )
+        except Exception:
+            self._pos = saved
+            raise
+
+    def read_member(self) -> EmHeader | None:
+        """Read the next member header of the current mutable type.
+
+        XCDR2 returns None when the DHEADER frame ends cleanly (including
+        0..3 trailing alignment padding bytes); XCDR1 after PID_LIST_END.
         """
-        self.require_xcdr2_mutable()
+        if self._version is not XcdrVersion.XCDR2:
+            return self._read_parameter()
         if self._pos == self._end:
             return None
         saved = self._pos
@@ -475,15 +543,20 @@ class CdrReader:
 
     @contextmanager
     def member_scope(self, header: EmHeader) -> Iterator[None]:
-        """Bound reads to a single EMHEADER member and advance to its end on exit."""
+        """Bound reads to a single member and advance to its end on exit; in
+        XCDR1 the value aligns from its own origin."""
         if header.end > self._end or self._pos > header.end:
             raise CdrInvalidDataError("invalid EMHEADER member scope")
         parent_end = self._end
+        parent_origin = self._origin
         self._end = header.end
+        if self._version is not XcdrVersion.XCDR2:
+            self._origin = self._pos
         try:
             yield
         finally:
             self._end = parent_end
+            self._origin = parent_origin
             self._pos = header.end
 
     @contextmanager

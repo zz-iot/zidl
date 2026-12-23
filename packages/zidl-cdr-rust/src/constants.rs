@@ -82,8 +82,9 @@ pub const fn encapsulation_id(
         }
     } else {
         match version {
+            // XCDR1 serializes a mutable type as a parameter list (XTypes 1.3 Table 35).
             XcdrVersion::Xcdr1 => match extensibility {
-                Extensibility::Mutable => return Err(CdrError::UnsupportedEncoding),
+                Extensibility::Mutable => 2,
                 Extensibility::Final | Extensibility::Appendable => 0,
             },
             XcdrVersion::Xcdr2 => match extensibility {
