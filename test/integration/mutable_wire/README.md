@@ -30,6 +30,9 @@ implementation, with other choices peers make: padded XCDR1 lengths, no
 FLAG_MUST_UNDERSTAND on a key member, and XCDR2 lengths in NEXTINTs. Each decodes
 and writes again as the exact row.
 
+The C test (`test.c`, also compiled as C++ through `test.cpp`) checks the
+generated C and C++ codecs against both files the same way.
+
 The Zig test writes every row in fixed and counting modes and fails at every
 insufficient capacity. It decodes both columns, checks the result writes the
 exact row, exhausts allocator failure points, decodes with strict validation,

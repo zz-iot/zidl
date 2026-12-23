@@ -27,6 +27,17 @@ static void begin(ZidlCdrWriter *w, int version, int order) {
     (void)zidl_cdr_write_encap(w);
 }
 
+/* As begin, with a mutable top-level type's header: PL_CDR in XCDR1. */
+static void begin_mutable(ZidlCdrWriter *w, int version, int order) {
+    zidl_cdr_writer_init_fixed(w, bytes, sizeof bytes, version);
+    zidl_cdr_writer_set_byte_order(w, order);
+    (void)zidl_cdr_write_encap_kind(w, 2);
+}
+
+static bool within(const void *p, size_t len) {
+    return (const uint8_t *)p >= bytes && (const uint8_t *)p + len <= bytes + sizeof bytes;
+}
+
 static int final_frame(int version, int order) {
     char name[] = "frame", note[] = "a note", inner_label[] = "inner";
     char label_a[] = "a", label_b[] = "bc";
@@ -151,15 +162,40 @@ static int mutable_frame(int version, int order) {
     ZidlCdrWriter w;
     ZidlCdrReader r;
     views_MutableFrameView view;
-    begin(&w, version, order);
+    begin_mutable(&w, version, order);
     CHECK(views_MutableFrame_serialize(&w, &v) == 0);
+    CHECK(bytes[1] == (version == ZIDL_XCDR1 ? 2 : 10) + (order == ZIDL_CDR_LE));
     CHECK(zidl_cdr_reader_init(&r, bytes, w.len) == 0);
-    CHECK(views_MutableFrame_deserialize_view(&r, &view) == 0);
+    CHECK(views_MutableFrame_deserialize_view(&r, &view) == 0 && r.pos == w.len);
     CHECK(strcmp(view.name, "mutable") == 0 && view.data.count == 4 && memcmp(view.data.data, data, 4) == 0);
-    CHECK(view.nested.id == 7 && strcmp(view.nested.label, "deep") == 0);
+    CHECK(within(view.name, 8) && within(view.data.data, 4));
+    CHECK(view.nested.id == 7 && strcmp(view.nested.label, "deep") == 0 && within(view.nested.label, 5));
     CHECK(zidl_cdr_view_copy(&view.nested.weights, weights_out) == 0 && weights_out[0] == 2.5f);
     CHECK(view._present == 1 && view.count == 31);
     views_MutableFrameView_free(&view);
+    return 0;
+}
+
+/* In XCDR1, samples starts 4 mod 8: its doubles are padded from the
+ * member's own alignment origin. */
+static int mutable_wide(int version, int order) {
+    char name[] = "wide";
+    double samples[3] = { 1.5, -2.25, 1e300 }, samples_out[3];
+    views_MutableWide v;
+    views_MutableWide_default(&v);
+    v.lead = 0xa5;
+    v.samples = (double_seq){ 3, 3, samples, false };
+    v.name = name;
+    ZidlCdrWriter w;
+    ZidlCdrReader r;
+    views_MutableWideView view;
+    begin_mutable(&w, version, order);
+    CHECK(views_MutableWide_serialize(&w, &v) == 0);
+    CHECK(zidl_cdr_reader_init(&r, bytes, w.len) == 0);
+    CHECK(views_MutableWide_deserialize_view(&r, &view) == 0 && r.pos == w.len);
+    CHECK(view.lead == 0xa5 && strcmp(view.name, "wide") == 0 && within(view.name, 5));
+    CHECK(zidl_cdr_view_copy(&view.samples, samples_out) == 0 && memcmp(samples_out, samples, sizeof samples) == 0);
+    views_MutableWideView_free(&view);
     return 0;
 }
 
@@ -241,10 +277,10 @@ int main(void) {
     for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) {
         for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version) {
             if (final_frame(version, order) || append_frame(version, order) ||
-                derived(version, order) || bounded(version, order)) return 1;
+                derived(version, order) || bounded(version, order) ||
+                mutable_frame(version, order) || mutable_wide(version, order)) return 1;
         }
-        /* XCDR1 has no ordinary mutable encoding. */
-        if (mutable_frame(ZIDL_XCDR2, order) || defaults(ZIDL_XCDR2, order) || wide_defaults(ZIDL_XCDR2, order)) return 1;
+        if (defaults(ZIDL_XCDR2, order) || wide_defaults(ZIDL_XCDR2, order)) return 1;
     }
     puts("views: all checks passed");
     return 0;

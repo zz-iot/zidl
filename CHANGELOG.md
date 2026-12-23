@@ -9,12 +9,18 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C and C++ mutable types encode in XCDR1.** Generated mutable structs and
+  unions write and read PL_CDR parameter lists, as Zig's do, through new C
+  runtime calls (`zidl_cdr_begin_member_write`, `zidl_cdr_next_member_read` and
+  their pairs). Key-only payloads, views and builders follow, and readers
+  accept the same variations. Java, Python and Rust still reject XCDR1 for
+  mutable types.
+
 - **Zig mutable types encode in XCDR1.** Mutable structs and unions write and
   read PL_CDR parameter lists (XTypes 1.3 §7.4.1.2), including key-only payloads
   and skipping. A mutable top-level type gets the PL_CDR identifier. Readers also
   accept short headers, lengths padded to 4 and PID_IGNORE. An unknown
-  must-understand member makes a sample unreadable. The other backends still
-  reject XCDR1 for mutable types.
+  must-understand member makes a sample unreadable.
 
 - Java reports collisions with generated fields (#176), union discriminator
   getters and enclosing Java names. Fields can still share names with

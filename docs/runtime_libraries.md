@@ -346,6 +346,22 @@ void zidl_cdr_patch_emheader(ZidlCdrWriter *w, size_t nextint_off,
      // fills in NEXTINT with (w->len - payload_start); payload_start is the
      // buffer offset immediately after the NEXTINT placeholder was written
 
+// Mutable structs and unions in either version (generated C and C++ use these):
+// a DHEADER and EMHEADERs in XCDR2, a parameter list in XCDR1.
+int  zidl_cdr_begin_mutable_write(ZidlCdrWriter *w, size_t *frame);
+int  zidl_cdr_end_mutable_write(ZidlCdrWriter *w, size_t frame);
+int  zidl_cdr_begin_member_write(ZidlCdrWriter *w, uint32_t member_id,
+                                 bool must_understand, uint8_t lc, ZidlCdrMemberWrite *m);
+     // lc 0–3 for a 1-, 2-, 4- or 8-byte value, else 4
+int  zidl_cdr_end_member_write(ZidlCdrWriter *w, const ZidlCdrMemberWrite *m);
+int  zidl_cdr_begin_mutable_read(ZidlCdrReader *r, size_t *list_end);
+int  zidl_cdr_next_member_read(ZidlCdrReader *r, size_t list_end,
+                               ZidlCdrMemberRead *m, bool *more);
+     // confines the reader to the member's value, with its own alignment origin
+void zidl_cdr_end_member_read(ZidlCdrReader *r, const ZidlCdrMemberRead *m);
+bool zidl_cdr_member_read_complete(const ZidlCdrReader *r);
+int  zidl_cdr_skip_mutable(ZidlCdrReader *r);
+
 // Conditional DHEADER (XCDR1+XCDR2 combined backends):
 int  zidl_cdr_reserve_dheader_maybe(ZidlCdrWriter *w, size_t *out_offset);
      // XCDR2: same as reserve_dheader; XCDR1: no-op, stores (size_t)-1

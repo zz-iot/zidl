@@ -1838,10 +1838,9 @@ const CdrGenerator = struct {
         const previous = self.wire_key;
         self.wire_key = key_only;
         defer self.wire_key = previous;
-        if (key_only) try self.writeI("if (_w->xcdr_version != ZIDL_XCDR2) return ZIDL_CDR_INVALID;\n");
-        // @mutable: outer DHEADER + per-member EMHEADER framing.
+        // @mutable: a DHEADER and EMHEADERs in XCDR2, a parameter list in XCDR1.
         try self.writeI("size_t _dh;\n");
-        try self.writeI("_rc = zidl_cdr_reserve_dheader(_w, &_dh);\n");
+        try self.writeI("_rc = zidl_cdr_begin_mutable_write(_w, &_dh);\n");
         try self.writeI("if (_rc) return _rc;\n");
         for (wire_fields) |field| {
             const m = field.member.*;
@@ -1849,51 +1848,24 @@ const CdrGenerator = struct {
             try self.openWireField(field, true, true);
             const member_id: u32 = memberIdAtCpp(m, idx);
             const mu: u8 = if (m.annotations.wireMustUnderstand()) 1 else 0;
+            const lc: u8 = lcForCppTypeRef(m.type_ref, m.dimensions) orelse 4;
             if (m.annotations.is_optional) {
+                // @mutable + @optional: an absent member has no member header.
                 try self.printI("if (_v->{s}.has_value()) {{\n", .{m.name});
                 self.indent_depth += 1;
                 const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
                 defer self.alloc.free(deref);
-                if (lcForCppTypeRef(m.type_ref, m.dimensions)) |lc| {
-                    try self.printI("_rc = zidl_cdr_write_emheader(_w, {d}, {d}, {d});\n", .{ member_id, mu, lc });
-                    try self.writeI("if (_rc) return _rc;\n");
-                    try self.emitStructMemberWrite(m, deref);
-                } else {
-                    try self.printI("{{ size_t _em{d} = 0, _es{d} = 0;\n", .{ idx, idx });
-                    self.indent_depth += 1;
-                    try self.printI("_rc = zidl_cdr_reserve_emheader(_w, {d}, {d}, &_em{d});\n", .{ member_id, mu, idx });
-                    try self.writeI("if (_rc) return _rc;\n");
-                    try self.printI("_es{d} = _w->len;\n", .{idx});
-                    try self.emitStructMemberWrite(m, deref);
-                    try self.printI("_rc = zidl_cdr_patch_emheader_checked(_w, _em{d}, _es{d}); if (_rc) return _rc; }}\n", .{ idx, idx });
-                    self.indent_depth -= 1;
-                }
+                try cdr_skip.emitMemberWrite(self, idx, member_id, mu, lc, m, deref);
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
-
-                try self.closeWireField(field, true);
-                continue;
-            }
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-            defer self.alloc.free(access);
-            if (lcForCppTypeRef(m.type_ref, m.dimensions)) |lc| {
-                try self.printI("_rc = zidl_cdr_write_emheader(_w, {d}, {d}, {d});\n", .{ member_id, mu, lc });
-                try self.writeI("if (_rc) return _rc;\n");
-                try self.emitStructMemberWrite(m, access);
             } else {
-                try self.printI("{{ size_t _em{d} = 0, _es{d} = 0;\n", .{ idx, idx });
-                self.indent_depth += 1;
-                try self.printI("_rc = zidl_cdr_reserve_emheader(_w, {d}, {d}, &_em{d});\n", .{ member_id, mu, idx });
-                try self.writeI("if (_rc) return _rc;\n");
-                try self.printI("_es{d} = _w->len;\n", .{idx});
-                try self.emitStructMemberWrite(m, access);
-                try self.printI("_rc = zidl_cdr_patch_emheader_checked(_w, _em{d}, _es{d}); if (_rc) return _rc; }}\n", .{ idx, idx });
-                self.indent_depth -= 1;
+                const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                defer self.alloc.free(access);
+                try cdr_skip.emitMemberWrite(self, idx, member_id, mu, lc, m, access);
             }
-
             try self.closeWireField(field, true);
         }
-        try self.writeI("_rc = zidl_cdr_patch_dheader_checked(_w, _dh); if (_rc) return _rc;\n");
+        try self.writeI("_rc = zidl_cdr_end_mutable_write(_w, _dh); if (_rc) return _rc;\n");
     }
 
     fn openWireField(self: *CdrGenerator, field: canonical.Field, read_only: bool, scope: bool) !void {
@@ -1968,7 +1940,7 @@ const CdrGenerator = struct {
 
     /// Writes member `m` at `access`: as the struct has it, or as its builder
     /// has it (`builder_owner`), where a key member is still as declared.
-    fn emitStructMemberWrite(self: *CdrGenerator, m: ir.StructMember, access: []const u8) !void {
+    pub fn emitStructMemberWrite(self: *CdrGenerator, m: ir.StructMember, access: []const u8) !void {
         const kind = if (self.builder_owner and !m.annotations.is_key) cdr_skip.viewKind(m.type_ref, m.dimensions) else .owned;
         switch (kind) {
             .owned => if (m.dimensions.len > 0) {
@@ -2152,13 +2124,10 @@ const CdrGenerator = struct {
         };
 
         try self.print("int {s}(ZidlCdrReader *_r, {s} *_v);\n", .{ frame, view_type });
-        try cdr_skip.emitReadFunction(self, frame, view_type, false, if (mutable) "1" else if (appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
+        try cdr_skip.emitReadFunction(self, frame, view_type, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
         if (mutable) {
-            try self.writeI("size_t _em_end;\n");
-            try self.writeI("_rc = zidl_cdr_read_mutable_dheader(_r, &_em_end);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.limitReader(self, "_em_end");
+            try cdr_skip.openMutableRead(self);
             // As in _deserialize: an omitted optional is disengaged.
             for (wire_fields) |field| {
                 if (!field.member.annotations.is_optional) continue;
@@ -2166,12 +2135,7 @@ const CdrGenerator = struct {
                 try self.printI("_v->{s}.reset();\n", .{field.member.name});
                 try self.closeWireField(field, true);
             }
-            try self.writeI("for (size_t _frame_limit = _r->data_len, _member_end = _r->pos; zidl_cdr_mutable_has_more(_r, _em_end); _r->pos = _member_end, _r->data_len = _frame_limit) {\n");
-            self.indent_depth += 1;
-            try self.writeI("ZidlEmHeader _emh;\n");
-            try self.writeI("_rc = zidl_cdr_read_emheader(_r, &_emh);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.memberWindow(self);
+            try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\n");
             self.indent_depth += 1;
             for (wire_fields) |field| {
@@ -2194,8 +2158,6 @@ const CdrGenerator = struct {
             try self.writeI("default:\n");
             self.indent_depth += 1;
             try self.writeI("if (_emh.must_understand) return ZIDL_CDR_INVALID;\n");
-            try self.writeI("_rc = zidl_cdr_skip_emheader_payload(_r, &_emh);\n");
-            try self.writeI("if (_rc) return _rc;\n");
             try self.writeI("break;\n");
             self.indent_depth -= 2;
             try self.writeI("}\n");
@@ -2310,15 +2272,11 @@ const CdrGenerator = struct {
         {
             const name = try std.fmt.allocPrint(self.alloc, "{s}_deserialize{s}", .{ c_name, suffix });
             defer self.alloc.free(name);
-            try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (mutable) "1" else if (appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
+            try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         }
         if (mutable) {
-            if (projection) try self.writeI("if (_r->xcdr_version != ZIDL_XCDR2) return ZIDL_CDR_INVALID;\n");
             try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
-            try self.writeI("size_t _em_end;\n");
-            try self.writeI("_rc = zidl_cdr_read_mutable_dheader(_r, &_em_end);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.limitReader(self, "_em_end");
+            try cdr_skip.openMutableRead(self);
             // Mutable absence is encoded by omission. Clear only fields in
             // this projection so reused outputs cannot retain stale optionals.
             for (wire_fields) |field| {
@@ -2328,12 +2286,7 @@ const CdrGenerator = struct {
                 try self.closeWireField(field, true);
             }
 
-            try self.writeI("for (size_t _frame_limit = _r->data_len, _member_end = _r->pos; zidl_cdr_mutable_has_more(_r, _em_end); _r->pos = _member_end, _r->data_len = _frame_limit) {\n");
-            self.indent_depth += 1;
-            try self.writeI("ZidlEmHeader _emh;\n");
-            try self.writeI("_rc = zidl_cdr_read_emheader(_r, &_emh);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.memberWindow(self);
+            try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\n");
             self.indent_depth += 1;
             for (wire_fields) |field| {
@@ -2370,8 +2323,6 @@ const CdrGenerator = struct {
             try self.writeI("default:\n");
             self.indent_depth += 1;
             try self.writeI("if (_emh.must_understand) return ZIDL_CDR_INVALID;\n");
-            try self.writeI("_rc = zidl_cdr_skip_emheader_payload(_r, &_emh);\n");
-            try self.writeI("if (_rc) return _rc;\n");
             try self.writeI("break;\n");
             self.indent_depth -= 1;
             self.indent_depth -= 1;
@@ -2463,11 +2414,7 @@ const CdrGenerator = struct {
         }
         try self.writeI("int _rc;\n");
         if (mutable) {
-            try self.writeI("size_t _end;\n");
-            try self.writeI("_rc = zidl_cdr_read_mutable_dheader(_r, &_end);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.limitReader(self, "_end");
-            try self.writeI("return zidl_cdr_seek_to(_r, _end);\n");
+            try self.writeI("_rc = zidl_cdr_skip_mutable(_r);\nreturn _rc;\n");
         } else {
             if (appendable) {
                 try self.writeI("if (_r->xcdr_version == ZIDL_XCDR2) {\n");
@@ -2707,21 +2654,18 @@ const CdrGenerator = struct {
             // @mutable union: DHEADER + EMHEADER(0)=discriminant + EMHEADER(N)=case value.
             try self.writeI("int _rc;\n");
             try self.writeI("size_t _dh;\n");
-            try self.writeI("_rc = zidl_cdr_reserve_dheader(_w, &_dh);\n");
+            try self.writeI("_rc = zidl_cdr_begin_mutable_write(_w, &_dh);\n");
             try self.writeI("if (_rc) return _rc;\n");
-            if (lcForCppTypeRef(u.discriminant, &.{})) |lc| {
-                try self.printI("_rc = zidl_cdr_write_emheader(_w, 0, 1, {d});\n", .{lc});
-                try self.writeI("if (_rc) return _rc;\n");
-                try self.emitDiscWriteCpp(u.discriminant, "_v->_d()");
-            } else {
-                try self.writeI("{ size_t _em_d = 0, _es_d = 0;\n");
+            {
+                const lc: u8 = lcForCppTypeRef(u.discriminant, &.{}) orelse 4;
+                try self.writeI("{ ZidlCdrMemberWrite _em_d;\n");
                 self.indent_depth += 1;
-                try self.writeI("_rc = zidl_cdr_reserve_emheader(_w, 0, 1, &_em_d);\n");
+                try self.printI("_rc = zidl_cdr_begin_member_write(_w, 0, 1, {d}, &_em_d);\n", .{lc});
                 try self.writeI("if (_rc) return _rc;\n");
-                try self.writeI("_es_d = _w->len;\n");
                 try self.emitDiscWriteCpp(u.discriminant, "_v->_d()");
-                try self.writeI("_rc = zidl_cdr_patch_emheader_checked(_w, _em_d, _es_d); if (_rc) return _rc; }\n");
+                try self.writeI("_rc = zidl_cdr_end_member_write(_w, &_em_d); if (_rc) return _rc;\n");
                 self.indent_depth -= 1;
+                try self.writeI("}\n");
             }
             try self.printI("switch ({s}_v->_d()) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
             self.indent_depth += 1;
@@ -2732,35 +2676,20 @@ const CdrGenerator = struct {
                 try self.emitUnionCaseLabelLinesCpp(u.discriminant, cas);
                 try self.writeI("{\n");
                 self.indent_depth += 1;
+                const lc: u8 = if (cas.dimensions.len > 0) 4 else lcForCppTypeRef(cas.type_ref, cas.dimensions) orelse 4;
+                try self.printI("ZidlCdrMemberWrite _em_c{d};\n", .{cas_idx});
+                try self.printI("_rc = zidl_cdr_begin_member_write(_w, {d}, 0, {d}, &_em_c{d});\n", .{ case_member_id, lc, cas_idx });
+                try self.writeI("if (_rc) return _rc;\n");
                 if (cas.dimensions.len > 0) {
                     const access = try std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name});
                     defer self.alloc.free(access);
-                    try self.printI("{{ size_t _em_c{d} = 0, _es_c{d} = 0;\n", .{ cas_idx, cas_idx });
-                    self.indent_depth += 1;
-                    try self.printI("_rc = zidl_cdr_reserve_emheader(_w, {d}, 0, &_em_c{d});\n", .{ case_member_id, cas_idx });
-                    try self.writeI("if (_rc) return _rc;\n");
-                    try self.printI("_es_c{d} = _w->len;\n", .{cas_idx});
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
-                    try self.printI("_rc = zidl_cdr_patch_emheader_checked(_w, _em_c{d}, _es_c{d}); if (_rc) return _rc; }}\n", .{ cas_idx, cas_idx });
-                    self.indent_depth -= 1;
                 } else {
                     const access = try self.emitUnionCaseSerializeAccess(cas);
                     defer self.alloc.free(access);
-                    if (lcForCppTypeRef(cas.type_ref, cas.dimensions)) |lc| {
-                        try self.printI("_rc = zidl_cdr_write_emheader(_w, {d}, 0, {d});\n", .{ case_member_id, lc });
-                        try self.writeI("if (_rc) return _rc;\n");
-                        try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
-                    } else {
-                        try self.printI("{{ size_t _em_c{d} = 0, _es_c{d} = 0;\n", .{ cas_idx, cas_idx });
-                        self.indent_depth += 1;
-                        try self.printI("_rc = zidl_cdr_reserve_emheader(_w, {d}, 0, &_em_c{d});\n", .{ case_member_id, cas_idx });
-                        try self.writeI("if (_rc) return _rc;\n");
-                        try self.printI("_es_c{d} = _w->len;\n", .{cas_idx});
-                        try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
-                        try self.printI("_rc = zidl_cdr_patch_emheader_checked(_w, _em_c{d}, _es_c{d}); if (_rc) return _rc; }}\n", .{ cas_idx, cas_idx });
-                        self.indent_depth -= 1;
-                    }
+                    try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
                 }
+                try self.printI("_rc = zidl_cdr_end_member_write(_w, &_em_c{d}); if (_rc) return _rc;\n", .{cas_idx});
                 try self.writeI("break;\n");
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
@@ -2770,7 +2699,7 @@ const CdrGenerator = struct {
             }
             self.indent_depth -= 1;
             try self.writeI("}\n");
-            try self.writeI("_rc = zidl_cdr_patch_dheader_checked(_w, _dh); if (_rc) return _rc;\n");
+            try self.writeI("_rc = zidl_cdr_end_mutable_write(_w, _dh); if (_rc) return _rc;\n");
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         } else {
@@ -2823,19 +2752,16 @@ const CdrGenerator = struct {
         {
             const name = try std.fmt.allocPrint(self.alloc, "{s}_deserialize", .{c_name});
             defer self.alloc.free(name);
-            try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (mutable) "1" else if (appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
+            try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         }
         if (mutable) {
             try self.printI("{s} _candidate{{}}; auto *_destination=_v;\n", .{cpp_qname});
-            try self.writeI("{ auto *_v=&_candidate; int _rc; bool _seen_disc=false, _seen_value=false; decltype(_v->_d()) _disc{};\nsize_t _em_end; _rc=zidl_cdr_read_mutable_dheader(_r,&_em_end); if (_rc) return _rc;\n");
-            try cdr_skip.limitReader(self, "_em_end");
-            try self.writeI("for (size_t _frame_limit=_r->data_len, _member_end=_r->pos; zidl_cdr_mutable_has_more(_r,_em_end); _r->pos=_member_end, _r->data_len=_frame_limit) {\n");
-            self.indent_depth += 1;
-            try self.writeI("ZidlEmHeader _emh; _rc=zidl_cdr_read_emheader(_r,&_emh); if (_rc) return _rc;\n");
-            try cdr_skip.memberWindow(self);
+            try self.writeI("{ auto *_v=&_candidate; int _rc; bool _seen_disc=false, _seen_value=false; decltype(_v->_d()) _disc{};\n");
+            try cdr_skip.openMutableRead(self);
+            try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\ncase 0: {\nif (_seen_disc) return ZIDL_CDR_INVALID;\n");
             try self.emitDiscReadLocalCpp(u.discriminant, "_incoming");
-            try self.writeI("_disc=_incoming; _seen_disc=true;\nif (_r->pos != _member_end) return ZIDL_CDR_INVALID;\nbreak; }\n");
+            try self.writeI("_disc=_incoming; _seen_disc=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
             for (u.cases, 0..) |cas, idx| {
                 try self.printI("case {d}: {{\n", .{cas.annotations.memberId(@intCast(idx + 1))});
                 try self.printI("if (!_seen_disc || _seen_value) return ZIDL_CDR_INVALID;\nswitch ({s}_disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
@@ -2863,9 +2789,9 @@ const CdrGenerator = struct {
                     try self.emitReadForTypeRef(cas.type_ref, cas.name, "_tmp");
                 }
                 try self.printI("_v->{s}(_tmp);\n", .{cas.name});
-                try self.writeI("_seen_value=true;\nif (_r->pos != _member_end) return ZIDL_CDR_INVALID;\nbreak; }\n");
+                try self.writeI("_seen_value=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
             }
-            try self.writeI("default:\nif (_emh.must_understand) return ZIDL_CDR_INVALID;\n_rc=zidl_cdr_skip_emheader_payload(_r,&_emh); if (_rc) return _rc;\nbreak;\n}\n");
+            try self.writeI(cdr_skip.unknown_member ++ "}\n");
             self.indent_depth -= 1;
             try self.writeI("}\nif (!_seen_disc) return ZIDL_CDR_INVALID;\nif (!_seen_value) _v->_d(_disc);\n}\n*_destination=std::move(_candidate);\nreturn ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
@@ -2937,11 +2863,7 @@ const CdrGenerator = struct {
         }
         try self.writeI("int _rc;\n");
         if (mutable) {
-            try self.writeI("size_t _end;\n");
-            try self.writeI("_rc = zidl_cdr_read_mutable_dheader(_r, &_end);\n");
-            try self.writeI("if (_rc) return _rc;\n");
-            try cdr_skip.limitReader(self, "_end");
-            try self.writeI("return zidl_cdr_seek_to(_r, _end);\n");
+            try self.writeI("_rc = zidl_cdr_skip_mutable(_r);\nreturn _rc;\n");
         } else {
             if (appendable) {
                 try self.writeI("if (_r->xcdr_version == ZIDL_XCDR2) {\n");

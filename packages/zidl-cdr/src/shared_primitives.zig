@@ -526,6 +526,128 @@ export fn zidl_cdr_skip_emheader_payload(r: *Reader, em: *const EmHeader) c_int 
     return 0;
 }
 
+// Mutable aggregates in either encoding version: XCDR2 frames them with a
+// DHEADER and EMHEADERs, XCDR1 as a parameter list (XTypes 1.3 §7.4.1.2).
+const no_dheader = std.math.maxInt(usize);
+
+export fn zidl_cdr_begin_mutable_write(w: *Writer, out: *usize) c_int {
+    if (w.xcdr_version == 2) return zidl_cdr_reserve_dheader(w, out);
+    if (w.hash != null) return -3;
+    out.* = no_dheader;
+    return 0;
+}
+export fn zidl_cdr_end_mutable_write(w: *Writer, frame: usize) c_int {
+    if (frame != no_dheader) return zidl_cdr_patch_dheader_checked(w, frame);
+    if (w.hash != null) return -3;
+    var sink = Sink{ .writer = w };
+    rt.cdr_framing.writeListEnd(&sink) catch return sink.status;
+    return 0;
+}
+
+pub const MemberWrite = extern struct { kind: u32, scope: OptionalWrite };
+const member_fixed = 0;
+const member_emheader = 1;
+const member_parameter = 2;
+
+/// `lc` 0–3 writes a fixed-length XCDR2 EMHEADER; any other value reserves a
+/// NEXTINT. XCDR1 ignores it: every member is a parameter.
+export fn zidl_cdr_begin_member_write(w: *Writer, member_id: u32, mu: bool, lc: u8, out: *MemberWrite) c_int {
+    if (member_id > 0x0fffffff) return -3;
+    if (w.xcdr_version != 2) {
+        if (w.hash != null) return -3;
+        var sink = Sink{ .writer = w };
+        const token = rt.cdr_framing.beginOptional(&sink, member_id, mu) catch |err| return switch (err) {
+            error.InvalidOptionalHeader => -3,
+            else => sink.status,
+        };
+        out.* = .{ .kind = member_parameter, .scope = token };
+        return 0;
+    }
+    if (lc <= 3) {
+        out.* = .{ .kind = member_fixed, .scope = .{ .length_offset = 0, .value_start = 0, .parent_pos = 0 } };
+        return zidl_cdr_write_emheader(w, member_id, mu, lc);
+    }
+    var offset: usize = undefined;
+    const rc = zidl_cdr_reserve_emheader(w, member_id, mu, &offset);
+    if (rc != 0) return rc;
+    out.* = .{ .kind = member_emheader, .scope = .{ .length_offset = offset, .value_start = w.len, .parent_pos = 0 } };
+    return 0;
+}
+export fn zidl_cdr_end_member_write(w: *Writer, member: *const MemberWrite) c_int {
+    return switch (member.kind) {
+        member_fixed => 0,
+        member_emheader => zidl_cdr_patch_emheader_checked(w, member.scope.length_offset, member.scope.value_start),
+        member_parameter => zidl_cdr_end_optional_write(w, &member.scope),
+        else => -3,
+    };
+}
+
+export fn zidl_cdr_begin_mutable_read(r: *Reader, out: *usize) c_int {
+    if (r.xcdr_version == 2) return zidl_cdr_read_mutable_dheader(r, out);
+    out.* = r.data_len;
+    return 0;
+}
+
+/// The member being read: the reader is confined to its value until
+/// `zidl_cdr_end_member_read` restores the enclosing list.
+pub const MemberRead = extern struct { member_id: u32, must_understand: bool, parent_data: ?[*]const u8, parent_len: usize, end: usize };
+
+export fn zidl_cdr_next_member_read(r: *Reader, list_end: usize, out: *MemberRead, more: *bool) c_int {
+    more.* = false;
+    const data = input(r) catch return -2;
+    if (r.xcdr_version == 2) {
+        if (!zidl_cdr_mutable_has_more(r, list_end)) return 0;
+        var em: EmHeader = undefined;
+        var rc = zidl_cdr_read_emheader(r, &em);
+        if (rc != 0) return rc;
+        var end: usize = undefined;
+        rc = zidl_cdr_emheader_end(r, &em, &end);
+        if (rc != 0) return rc;
+        out.* = .{ .member_id = em.member_id, .must_understand = em.must_understand, .parent_data = r.data, .parent_len = r.data_len, .end = end };
+        r.data_len = end;
+        more.* = true;
+        return 0;
+    }
+    const p = (rt.cdr_framing.readParameter(data, &r.pos, if (r.byte_order == 0) .little else .big) catch |err| return switch (err) {
+        error.EndOfStream => -2,
+        error.InvalidParameter => -3,
+    }) orelse return 0;
+    out.* = .{ .member_id = p.member_id, .must_understand = p.must_understand, .parent_data = r.data, .parent_len = r.data_len, .end = p.end };
+    r.data = r.data.? + (p.start - 4);
+    r.data_len = 4 + (p.end - p.start);
+    r.pos = 4;
+    more.* = true;
+    return 0;
+}
+export fn zidl_cdr_end_member_read(r: *Reader, member: *const MemberRead) void {
+    r.data = member.parent_data;
+    r.data_len = member.parent_len;
+    r.pos = member.end;
+}
+
+export fn zidl_cdr_member_read_complete(r: *const Reader) bool {
+    if (r.pos == r.data_len) return true;
+    return r.xcdr_version != 2 and r.pos < r.data_len and r.data_len - r.pos < 4;
+}
+
+export fn zidl_cdr_skip_mutable(r: *Reader) c_int {
+    var end: usize = undefined;
+    var rc = zidl_cdr_begin_mutable_read(r, &end);
+    if (rc != 0) return rc;
+    if (r.xcdr_version == 2) {
+        r.pos = end;
+        return 0;
+    }
+    var member: MemberRead = undefined;
+    var more = true;
+    while (more) {
+        rc = zidl_cdr_next_member_read(r, end, &member, &more);
+        if (rc != 0) return rc;
+        if (more) zidl_cdr_end_member_read(r, &member);
+    }
+    return 0;
+}
+
 pub const PlHandle = extern struct { len_offset: usize, buf_value_start: usize };
 pub const PlParam = extern struct { pid: u16, byte_len: u16, end_pos: usize };
 export fn zidl_cdr_pl_reserve_param(w: *Writer, pid: u16, out: *PlHandle) c_int {

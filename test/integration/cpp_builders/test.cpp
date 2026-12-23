@@ -154,6 +154,32 @@ static void mutable_frame() {
     CHECK(w.len == len && std::memcmp(built, expected, len) == 0);
 }
 
+// In XCDR1 the doubles' reservation is padded from samples' own origin; the
+// reader, aligning independently of the writer, finds them.
+static void mutable_wide() {
+    const double samples[3] = { 1.5, -2.25, 1e300 };
+    views::MutableWide v;
+    v.lead = 0xa5;
+    v.samples.assign(samples, samples + 3);
+    v.name = "wide";
+    views::MutableWideBuilder b;
+    b.lead = 0xa5;
+    b.samples.resize(3);
+    b.name = "wide";
+    ZidlCdrWriter w;
+    const size_t len = expect(v, views_MutableWide_serialize);
+    build(&w, b, views_MutableWide_serialize_builder);
+    fill(b.samples, samples);
+    CHECK(views_MutableWide_commit_builder(&w, &b) == 0);
+    CHECK(w.len == len && std::memcmp(built, expected, len) == 0);
+    ZidlCdrReader r;
+    views::MutableWideView view;
+    CHECK(zidl_cdr_reader_init(&r, built, w.len) == 0);
+    CHECK(views_MutableWide_deserialize_view(&r, &view) == 0 && r.pos == w.len);
+    CHECK(view.samples.to_vector() == std::vector<double>(samples, samples + 3));
+    CHECK(view.lead == 0xa5 && view.name == "wide");
+}
+
 static void derived() {
     const int64_t stamps[2] = { 11, -22 };
     const uint16_t pixels[3] = { 1, 2, 65535 };
@@ -284,11 +310,10 @@ int main() {
             keyed();
             key_derived();
             bounded();
+            mutable_frame();
+            mutable_wide();
+            mutable_keyed();
         }
-        // XCDR1 has no ordinary mutable encoding.
-        version = ZIDL_XCDR2;
-        mutable_frame();
-        mutable_keyed();
     }
     std::puts("cpp builders: all checks passed");
     return 0;
