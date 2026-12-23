@@ -240,9 +240,7 @@ pub fn emitKeyValueSkip(self: anytype, s: *const ir.Struct, c_name: []const u8) 
     try emitReadFunction(self, name, null, false, "0");
     try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
     if (s.annotations.extensibility == .mutable) {
-        try self.writeI("size_t _end;\n_rc = zidl_cdr_read_mutable_dheader(_r, &_end);\n");
-        try readRcCheck(self);
-        try self.writeI("return zidl_cdr_seek_to(_r, _end);\n");
+        try self.writeI("return zidl_cdr_skip_mutable(_r);\n");
     } else {
         if (s.annotations.extensibility == .appendable) {
             try self.writeI("if (_r->xcdr_version == ZIDL_XCDR2) {\n");
@@ -584,11 +582,42 @@ pub fn limitReader(self: anytype, end: []const u8) !void {
     try readRcCheck(self);
 }
 
-pub fn memberWindow(self: anytype) !void {
-    try self.writeI("_rc = zidl_cdr_emheader_end(_r, &_emh, &_member_end);\n");
-    try readRcCheck(self);
-    try limitReader(self, "_member_end");
+/// One mutable member written in either version: `begin`, the value, `end`.
+pub fn emitMemberWrite(self: anytype, idx: usize, member_id: u32, mu: u8, lc: u8, m: ir.StructMember, access: []const u8) !void {
+    try self.printI("{{ ZidlCdrMemberWrite _em{d};\n", .{idx});
+    self.indent_depth += 1;
+    try self.printI("_rc = zidl_cdr_begin_member_write(_w, {d}, {d}, {d}, &_em{d});\n", .{ member_id, mu, lc, idx });
+    try self.writeI("if (_rc) return _rc;\n");
+    try self.emitStructMemberWrite(m, access);
+    try self.printI("_rc = zidl_cdr_end_member_write(_w, &_em{d}); if (_rc) return _rc;\n", .{idx});
+    self.indent_depth -= 1;
+    try self.writeI("}\n");
 }
+
+/// Opens a mutable list in either version, bounded by `_em_end`.
+pub fn openMutableRead(self: anytype) !void {
+    try self.writeI("size_t _em_end;\n");
+    try self.writeI("_rc = zidl_cdr_begin_mutable_read(_r, &_em_end);\n");
+    try self.writeI("if (_rc) return _rc;\n");
+    try limitReader(self, "_em_end");
+}
+
+/// Loops over a mutable list's members, the reader confined to each value in
+/// turn; the body switches on `_emh.member_id`. Close with `}\n`.
+pub fn openMemberLoop(self: anytype) !void {
+    try self.writeI("for (ZidlCdrMemberRead _emh; ; zidl_cdr_end_member_read(_r, &_emh)) {\n");
+    self.indent_depth += 1;
+    try self.writeI("bool _more;\n");
+    try self.writeI("_rc = zidl_cdr_next_member_read(_r, _em_end, &_emh, &_more);\n");
+    try self.writeI("if (_rc) return _rc;\n");
+    try self.writeI("if (!_more) break;\n");
+}
+
+/// An unknown member is skipped unless it must be understood.
+pub const unknown_member = "default:\nif (_emh.must_understand) return ZIDL_CDR_INVALID;\nbreak;\n";
+
+/// Whether a member's value was read to its end; XCDR1 lengths may be padded.
+pub const member_read_complete = "zidl_cdr_member_read_complete(_r)";
 
 /// A lexical collection window, closed before later fields are read. On error
 /// the public traversal's stack reader keeps the caller's enclosing limit intact.

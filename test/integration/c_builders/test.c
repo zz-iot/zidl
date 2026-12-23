@@ -196,6 +196,37 @@ static int mutable_frame(int version, int order) {
     return 0;
 }
 
+/* In XCDR1 the doubles' reservation is padded from samples' own origin; the
+ * reader, aligning independently of the writer, finds them. */
+static int mutable_wide(int version, int order) {
+    double samples[3] = { 1.5, -2.25, 1e300 }, samples_out[3];
+    char name[] = "wide";
+    views_MutableWide v;
+    views_MutableWide_default(&v);
+    v.lead = 0xa5;
+    v.samples = (double_seq){ 3, 3, samples, false };
+    v.name = name;
+    views_MutableWideBuilder b;
+    memset(&b, 0, sizeof b);
+    b.lead = 0xa5;
+    b.samples.count = 3;
+    b.name = "wide";
+    ZidlCdrWriter w;
+    EXPECT(views_MutableWide, &v);
+    BUILD(views_MutableWide, &b, &w);
+    CHECK(fill(&w, &b.samples, samples) == 0);
+    CHECK(views_MutableWide_commit_builder(&w, &b) == 0);
+    CHECK(w.len == expected_len && memcmp(built, expected, expected_len) == 0);
+    ZidlCdrReader r;
+    views_MutableWideView view;
+    CHECK(zidl_cdr_reader_init(&r, built, w.len) == 0);
+    CHECK(views_MutableWide_deserialize_view(&r, &view) == 0 && r.pos == w.len);
+    CHECK(zidl_cdr_view_copy(&view.samples, samples_out) == 0 && memcmp(samples_out, samples, sizeof samples) == 0);
+    CHECK(view.lead == 0xa5 && strcmp(view.name, "wide") == 0);
+    views_MutableWideView_free(&view);
+    return 0;
+}
+
 static int derived(int version, int order) {
     int64_t stamps[2] = { 11, -22 };
     uint16_t pixels[3] = { 1, 2, 65535 };
@@ -349,10 +380,9 @@ int main(void) {
     for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) {
         for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version) {
             if (final_frame(version, order) || append_frame(version, order) || derived(version, order) ||
-                keyed(version, order) || key_derived(version, order) || bounded(version, order)) return 1;
+                keyed(version, order) || key_derived(version, order) || bounded(version, order) ||
+                mutable_frame(version, order) || mutable_wide(version, order) || mutable_keyed(version, order)) return 1;
         }
-        /* XCDR1 has no ordinary mutable encoding. */
-        if (mutable_frame(ZIDL_XCDR2, order) || mutable_keyed(ZIDL_XCDR2, order)) return 1;
     }
     puts("builders: all checks passed");
     return 0;

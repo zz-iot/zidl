@@ -115,6 +115,20 @@ void shared_framing_layout(size_t out[6]) {
     out[5] = offsetof(ZidlEmHeader, payload_bytes);
 }
 
+void shared_member_layout(size_t out[11]) {
+    out[0] = sizeof(ZidlCdrMemberWrite);
+    out[1] = _Alignof(ZidlCdrMemberWrite);
+    out[2] = offsetof(ZidlCdrMemberWrite, kind);
+    out[3] = offsetof(ZidlCdrMemberWrite, scope);
+    out[4] = sizeof(ZidlCdrMemberRead);
+    out[5] = _Alignof(ZidlCdrMemberRead);
+    out[6] = offsetof(ZidlCdrMemberRead, member_id);
+    out[7] = offsetof(ZidlCdrMemberRead, must_understand);
+    out[8] = offsetof(ZidlCdrMemberRead, parent_data);
+    out[9] = offsetof(ZidlCdrMemberRead, parent_len);
+    out[10] = offsetof(ZidlCdrMemberRead, end);
+}
+
 void shared_pl_layout(size_t out[9]) {
     out[0] = sizeof(ZidlPlParamHandle);
     out[1] = _Alignof(ZidlPlParamHandle);

@@ -224,8 +224,9 @@ static void key_frame_errors(void) {
         }
     }
     TYPE(Nested) value=INIT; ZidlCdrWriter w;
+    /* An XCDR1 mutable key is a parameter list: m_long, then PID_LIST_END. */
     zidl_cdr_writer_init_counting(&w,ZIDL_XCDR1);
-    assert(Canonical_Nested_serialize_key(&w,&value)==ZIDL_CDR_INVALID && w.len==0);
+    assert(Canonical_Nested_serialize_key(&w,&value)==ZIDL_CDR_OK && w.len==20);
 }
 #ifndef __cplusplus
 typedef struct { size_t calls,frees,size; } KeyStats;

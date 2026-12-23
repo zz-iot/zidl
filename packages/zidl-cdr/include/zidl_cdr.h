@@ -540,8 +540,8 @@ int zidl_cdr_patch_emheader_checked(ZidlCdrWriter *w, size_t nextint_offset, siz
 
 /**
  * Read the DHEADER for a @mutable type and store the absolute end position
- * of the mutable payload in *out_end_pos.  Generated deserializers loop
- * while (zidl_cdr_mutable_has_more(r, end_pos)).
+ * of the mutable payload in *out_end_pos (XCDR2 only).  Generated code
+ * uses zidl_cdr_begin_mutable_read and zidl_cdr_next_member_read instead.
  */
 int  zidl_cdr_read_mutable_dheader(ZidlCdrReader *r, size_t *out_end_pos);
 
@@ -554,6 +554,41 @@ bool zidl_cdr_mutable_has_more(const ZidlCdrReader *r, size_t end_pos);
  * For LC >= 4: skips payload_bytes bytes directly.
  */
 int  zidl_cdr_skip_emheader_payload(ZidlCdrReader *r, const ZidlEmHeader *emh);
+
+/* @mutable structs and unions in either version. XCDR2 frames them with a
+ * DHEADER and an EMHEADER per member. XCDR1 writes each member as a parameter
+ * (extended header, exact length, its own alignment origin) and ends the list
+ * with PID_LIST_END (XTypes 1.3 §7.4.1.2). Readers also accept short headers,
+ * padded lengths and PID_IGNORE; report an unknown must_understand member as
+ * ZIDL_CDR_INVALID. */
+int zidl_cdr_begin_mutable_write(ZidlCdrWriter *w, size_t *frame);
+int zidl_cdr_end_mutable_write(ZidlCdrWriter *w, size_t frame);
+typedef struct ZidlCdrMemberWrite {
+    uint32_t kind;
+    ZidlCdrOptionalWrite scope;
+} ZidlCdrMemberWrite;
+/* lc 0–3 is the XCDR2 length code of a 1-, 2-, 4- or 8-byte value; pass 4
+ * for any other value. End each successful begin after the member's value. */
+int zidl_cdr_begin_member_write(ZidlCdrWriter *w, uint32_t member_id, bool must_understand,
+                                uint8_t lc, ZidlCdrMemberWrite *member);
+int zidl_cdr_end_member_write(ZidlCdrWriter *w, const ZidlCdrMemberWrite *member);
+
+/* The list's end: confine the reader to it with reader_limit. */
+int zidl_cdr_begin_mutable_read(ZidlCdrReader *r, size_t *list_end);
+typedef struct ZidlCdrMemberRead {
+    uint32_t member_id;
+    bool must_understand;
+    const uint8_t *parent_data;
+    size_t parent_len, end;
+} ZidlCdrMemberRead;
+/* Sets *more and, for a member, confines the reader to its value; call
+ * zidl_cdr_end_member_read after it, read or not, to move to the next. */
+int zidl_cdr_next_member_read(ZidlCdrReader *r, size_t list_end, ZidlCdrMemberRead *member, bool *more);
+void zidl_cdr_end_member_read(ZidlCdrReader *r, const ZidlCdrMemberRead *member);
+/* Whether the current member's value was read to its end (an XCDR1 length
+ * may include up to 3 bytes of padding). */
+bool zidl_cdr_member_read_complete(const ZidlCdrReader *r);
+int zidl_cdr_skip_mutable(ZidlCdrReader *r);
 
 /** Bulk primitive array bodies (no length prefix or framing).
  * The untyped functions accept widths 1, 2, 4 or 8. Host element width

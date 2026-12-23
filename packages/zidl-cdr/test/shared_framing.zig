@@ -367,3 +367,182 @@ test "PL oversized lengths fail before padding or narrowing" {
     try testing.expectError(error.Overflow, native.writeRawParam(0x10, payload));
     try testing.expectEqual(before, native.bytes().len);
 }
+
+extern fn shared_member_layout(*[11]usize) void;
+extern fn zidl_cdr_write_u32(*Writer, u32) c_int;
+extern fn zidl_cdr_write_f64(*Writer, f64) c_int;
+extern fn zidl_cdr_read_u8(*Reader, *u8) c_int;
+extern fn zidl_cdr_read_f64(*Reader, *f64) c_int;
+extern fn zidl_cdr_key_hash_init(*adapter.KeyHash) void;
+extern fn zidl_cdr_begin_mutable_write(*Writer, *usize) c_int;
+extern fn zidl_cdr_end_mutable_write(*Writer, usize) c_int;
+extern fn zidl_cdr_begin_member_write(*Writer, u32, bool, u8, *adapter.MemberWrite) c_int;
+extern fn zidl_cdr_end_member_write(*Writer, *const adapter.MemberWrite) c_int;
+extern fn zidl_cdr_begin_mutable_read(*Reader, *usize) c_int;
+extern fn zidl_cdr_next_member_read(*Reader, usize, *adapter.MemberRead, *bool) c_int;
+extern fn zidl_cdr_end_member_read(*Reader, *const adapter.MemberRead) void;
+extern fn zidl_cdr_member_read_complete(*const Reader) bool;
+extern fn zidl_cdr_skip_mutable(*Reader) c_int;
+
+test "mutable member C layouts are preserved" {
+    const W = adapter.MemberWrite;
+    const R = adapter.MemberRead;
+    var c: [11]usize = undefined;
+    shared_member_layout(&c);
+    const zig = [_]usize{ @sizeOf(W), @alignOf(W), @offsetOf(W, "kind"), @offsetOf(W, "scope"), @sizeOf(R), @alignOf(R), @offsetOf(R, "member_id"), @offsetOf(R, "must_understand"), @offsetOf(R, "parent_data"), @offsetOf(R, "parent_len"), @offsetOf(R, "end") };
+    try testing.expectEqualSlices(usize, &zig, &c);
+}
+
+// { 0: u8 (must understand, LC0), 1: f64 (LC3), 2: u32 (NEXTINT) }.
+fn mutableNative(w: anytype) !void {
+    try w.writeEncapHeaderMutable();
+    const frame = try w.beginMutable();
+    var m = try w.beginMember(0, true, 0);
+    try w.writeU8(0xa5);
+    try w.finishMember(m);
+    m = try w.beginMember(1, false, 3);
+    try w.writeF64(2.5);
+    try w.finishMember(m);
+    m = try w.beginMember(2, false, null);
+    try w.writeU32(7);
+    try w.finishMember(m);
+    try w.finishMutable(frame);
+}
+
+fn mutableForeign(w: *Writer) c_int {
+    var rc = zidl_cdr_write_encap_kind(w, 2);
+    if (rc != 0) return rc;
+    var frame: usize = undefined;
+    rc = zidl_cdr_begin_mutable_write(w, &frame);
+    if (rc != 0) return rc;
+    var m: adapter.MemberWrite = undefined;
+    rc = zidl_cdr_begin_member_write(w, 0, true, 0, &m);
+    if (rc == 0) rc = zidl_cdr_write_u8(w, 0xa5);
+    if (rc == 0) rc = zidl_cdr_end_member_write(w, &m);
+    if (rc == 0) rc = zidl_cdr_begin_member_write(w, 1, false, 3, &m);
+    if (rc == 0) rc = zidl_cdr_write_f64(w, 2.5);
+    if (rc == 0) rc = zidl_cdr_end_member_write(w, &m);
+    if (rc == 0) rc = zidl_cdr_begin_member_write(w, 2, false, 4, &m);
+    if (rc == 0) rc = zidl_cdr_write_u32(w, 7);
+    if (rc == 0) rc = zidl_cdr_end_member_write(w, &m);
+    if (rc != 0) return rc;
+    return zidl_cdr_end_mutable_write(w, frame);
+}
+
+test "mutable framing through native/C, both versions and byte orders" {
+    for ([_]rt.XcdrVersion{ .xcdr1, .xcdr2 }) |version| for ([_]rt.ByteOrder{ .little, .big }) |order| {
+        var expected: [128]u8 = undefined;
+        var native = rt.RuntimeWriter.initFixed(&expected, version, order);
+        try mutableNative(&native);
+        const want = native.bytes();
+        var bytes: [128]u8 = undefined;
+        var w: Writer = undefined;
+        const v: c_int = if (version == .xcdr1) 1 else 2;
+        zidl_cdr_writer_init_fixed(&w, &bytes, bytes.len, v);
+        zidl_cdr_writer_set_byte_order(&w, if (order == .little) 0 else 1);
+        try testing.expectEqual(@as(c_int, 0), mutableForeign(&w));
+        try testing.expectEqualSlices(u8, want, bytes[0..w.len]);
+        zidl_cdr_writer_init_counting(&w, v);
+        zidl_cdr_writer_set_byte_order(&w, if (order == .little) 0 else 1);
+        try testing.expectEqual(@as(c_int, 0), mutableForeign(&w));
+        try testing.expectEqual(want.len, w.len);
+
+        // Each member, confined to its value, then the list's end.
+        var r = try foreign(want);
+        var end: usize = undefined;
+        try testing.expectEqual(@as(c_int, 0), zidl_cdr_begin_mutable_read(&r, &end));
+        var member: adapter.MemberRead = undefined;
+        var more = false;
+        var seen: u32 = 0;
+        while (true) {
+            try testing.expectEqual(@as(c_int, 0), zidl_cdr_next_member_read(&r, end, &member, &more));
+            if (!more) break;
+            try testing.expectEqual(member.member_id == 0, member.must_understand);
+            switch (member.member_id) {
+                0 => {
+                    var b: u8 = undefined;
+                    try testing.expectEqual(@as(c_int, 0), zidl_cdr_read_u8(&r, &b));
+                    try testing.expectEqual(@as(u8, 0xa5), b);
+                },
+                1 => {
+                    var d: f64 = undefined;
+                    try testing.expectEqual(@as(c_int, 0), zidl_cdr_read_f64(&r, &d));
+                    try testing.expectEqual(@as(f64, 2.5), d);
+                },
+                else => {
+                    var u: u32 = undefined;
+                    try testing.expectEqual(@as(c_int, 0), zidl_cdr_read_u32(&r, &u));
+                    try testing.expectEqual(@as(u32, 7), u);
+                },
+            }
+            try testing.expect(zidl_cdr_member_read_complete(&r));
+            seen |= @as(u32, 1) << @intCast(member.member_id);
+            zidl_cdr_end_member_read(&r, &member);
+        }
+        try testing.expectEqual(@as(u32, 7), seen);
+        try testing.expectEqual(want.len, r.pos);
+        r = try foreign(want);
+        try testing.expectEqual(@as(c_int, 0), zidl_cdr_skip_mutable(&r));
+        try testing.expectEqual(want.len, r.pos);
+        // Every truncation is refused by the skip.
+        for (5..want.len) |n| {
+            r = try foreign(want[0..n]);
+            try testing.expectEqual(@as(c_int, -2), zidl_cdr_skip_mutable(&r));
+        }
+    };
+}
+
+test "mutable C framing refuses invalid members, hash writers and malformed lists" {
+    var bytes: [64]u8 = undefined;
+    var w: Writer = undefined;
+    var m: adapter.MemberWrite = undefined;
+    for ([_]c_int{ 1, 2 }) |version| {
+        zidl_cdr_writer_init_fixed(&w, &bytes, bytes.len, version);
+        try testing.expectEqual(@as(c_int, -3), zidl_cdr_begin_member_write(&w, 0x10000000, false, 4, &m));
+    }
+    m.kind = 9;
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_end_member_write(&w, &m));
+    // A key hash streams XCDR2 only: XCDR1 framing on one is refused.
+    var hash: adapter.KeyHash = undefined;
+    zidl_cdr_key_hash_init(&hash);
+    hash.writer.xcdr_version = 1;
+    var frame: usize = undefined;
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_begin_mutable_write(&hash.writer, &frame));
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_end_mutable_write(&hash.writer, std.math.maxInt(usize)));
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_begin_member_write(&hash.writer, 1, false, 4, &m));
+    // A fixed writer too small for the parameter header or the list's end.
+    zidl_cdr_writer_init_fixed(&w, &bytes, 2, 1);
+    try testing.expectEqual(@as(c_int, -1), zidl_cdr_begin_member_write(&w, 1, false, 4, &m));
+    try testing.expectEqual(@as(c_int, -1), zidl_cdr_end_mutable_write(&w, std.math.maxInt(usize)));
+    zidl_cdr_writer_init_fixed(&w, &bytes, 2, 2);
+    try testing.expectEqual(@as(c_int, -1), zidl_cdr_begin_member_write(&w, 1, false, 4, &m));
+
+    var member: adapter.MemberRead = undefined;
+    var more = true;
+    // XCDR1: an extended header whose length is not 8.
+    var r = try foreign(&.{ 0, 3, 0, 0, 0x01, 0x7f, 0x04, 0x00, 0, 0, 0, 0 });
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_next_member_read(&r, r.data_len, &member, &more));
+    try testing.expect(!more);
+    r = try foreign(&.{ 0, 3, 0, 0, 0x01, 0x7f, 0x04, 0x00, 0, 0, 0, 0 });
+    try testing.expectEqual(@as(c_int, -3), zidl_cdr_skip_mutable(&r));
+    // XCDR2: an EMHEADER past its list, and a NEXTINT past the data.
+    r = try foreign(&.{ 0, 0x0b, 0, 0, 2, 0, 0, 0, 0, 0 });
+    var end: usize = undefined;
+    try testing.expectEqual(@as(c_int, 0), zidl_cdr_begin_mutable_read(&r, &end));
+    try testing.expectEqual(@as(c_int, -2), zidl_cdr_next_member_read(&r, end, &member, &more));
+    r = try foreign(&.{ 0, 0x0b, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0x40, 0xff, 0, 0, 0 });
+    try testing.expectEqual(@as(c_int, 0), zidl_cdr_begin_mutable_read(&r, &end));
+    try testing.expectEqual(@as(c_int, -2), zidl_cdr_next_member_read(&r, end, &member, &more));
+    r = try foreign(&.{ 0, 0x0b, 0, 0, 1, 0 });
+    try testing.expectEqual(@as(c_int, -2), zidl_cdr_skip_mutable(&r));
+    // A reader without data.
+    r.data = null;
+    r.data_len = 8;
+    try testing.expectEqual(@as(c_int, -2), zidl_cdr_next_member_read(&r, 8, &member, &more));
+    // Only XCDR1 lengths may leave padding.
+    var padded = try foreign(&.{ 0, 3, 0, 0, 0, 0, 0 });
+    padded.pos = 5;
+    try testing.expect(zidl_cdr_member_read_complete(&padded));
+    padded.xcdr_version = 2;
+    try testing.expect(!zidl_cdr_member_read_complete(&padded));
+}

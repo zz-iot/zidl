@@ -1502,10 +1502,13 @@ pub fn build(b: *std.Build) void {
             validation_mod.addCSourceFile(.{ .file = b.path(if (cpp) fixture_dir ++ "test.cpp" else fixture_dir ++ "test.c"), .flags = flags });
             // Redirect only generated calls. Test injectors forward to the actual
             // runtime by default, and return OVERFLOW when failure is requested.
-            const generated_flags = b.allocator.alloc([]const u8, flags.len + 2) catch @panic("OOM");
+            const generated_flags = b.allocator.alloc([]const u8, flags.len + 4) catch @panic("OOM");
             @memcpy(generated_flags[0..flags.len], flags);
             generated_flags[flags.len] = "-Dzidl_cdr_patch_dheader_checked=validation_patch_dheader";
             generated_flags[flags.len + 1] = "-Dzidl_cdr_patch_emheader_checked=validation_patch_emheader";
+            // Mutable aggregates patch their headers in these runtime calls.
+            generated_flags[flags.len + 2] = "-Dzidl_cdr_end_mutable_write=validation_end_mutable";
+            generated_flags[flags.len + 3] = "-Dzidl_cdr_end_member_write=validation_end_member";
             validation_mod.addCSourceFile(.{
                 .file = dir.path(b, if (cpp) "validation_cdr.cpp" else "validation_cdr.c"),
                 .flags = generated_flags,
@@ -2140,6 +2143,25 @@ pub fn build(b: *std.Build) void {
             .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "fixture", .module = fixture } },
         }) });
         mutable_step.dependOn(&b.addRunArtifact(tests).step);
+        for ([_][]const u8{ "c", "cpp" }) |lang| {
+            const cpp = std.mem.eql(u8, lang, "cpp");
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", lang, "-o" });
+            const generated = gen.addOutputDirectoryArg(b.fmt("mutable-wire-{s}", .{lang}));
+            gen.addFileArg(b.path(dir ++ "shapes.idl"));
+            const m = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = cpp });
+            const flags: []const []const u8 = if (cpp) &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" } else &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+            m.addCSourceFile(.{ .file = b.path(if (cpp) dir ++ "test.cpp" else dir ++ "test.c"), .flags = flags });
+            m.addCSourceFile(.{ .file = generated.path(b, if (cpp) "shapes_cdr.cpp" else "shapes_cdr.c"), .flags = flags });
+            linkCdr(m, cdr_library);
+            m.addIncludePath(generated);
+            m.addIncludePath(b.path("packages/zidl-cdr/include"));
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = b.fmt("zidl-mutable-wire-{s}", .{lang}), .root_module = m }));
+            run.addFileArg(b.path(dir ++ "vectors.txt"));
+            run.addFileArg(b.path(dir ++ "reference.txt"));
+            run.addFileInput(b.path(dir ++ "test.c"));
+            mutable_step.dependOn(&run.step);
+        }
     }
 
     // Optional member framing and scoped alignment.

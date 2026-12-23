@@ -41,6 +41,22 @@ static size_t encode(const T &value, F serialize) {
     return w.len;
 }
 
+// As encode, with a mutable top-level type's header: PL_CDR in XCDR1.
+template <typename T, typename F>
+static size_t encode_mutable(const T &value, F serialize) {
+    ZidlCdrWriter w;
+    zidl_cdr_writer_init_fixed(&w, bytes, 4096, version);
+    zidl_cdr_writer_set_byte_order(&w, order);
+    CHECK(zidl_cdr_write_encap_kind(&w, 2) == 0);
+    CHECK(serialize(&w, &value) == 0);
+    CHECK(bytes[1] == (version == ZIDL_XCDR1 ? 2 : 10) + (order == ZIDL_CDR_LE));
+    return w.len;
+}
+
+static bool within(const char *p, size_t len) {
+    return reinterpret_cast<const uint8_t *>(p) >= bytes && reinterpret_cast<const uint8_t *>(p) + len <= bytes + 4096;
+}
+
 template <typename V, typename F>
 static int decode(size_t len, V *view, F deserialize) {
     ZidlCdrReader r;
@@ -133,10 +149,24 @@ static void mutable_frame() {
     v.nested.weights = {2.5f};
     v.count = 31;
     views::MutableFrameView view;
-    CHECK(decode(encode(v, views_MutableFrame_serialize), &view, views_MutableFrame_deserialize_view) == 0);
+    CHECK(decode(encode_mutable(v, views_MutableFrame_serialize), &view, views_MutableFrame_deserialize_view) == 0);
     CHECK(view.name == "mutable" && same(view.data, {4, 3, 2, 1}));
+    CHECK(within(view.name.data(), view.name.size()) && within(view.nested.label.data(), view.nested.label.size()));
     CHECK(view.nested.id == 7 && view.nested.label == "deep" && same(view.nested.weights, {2.5f}));
     CHECK(view.count && *view.count == 31);
+}
+
+// In XCDR1, samples starts 4 mod 8: its doubles are padded from the member's
+// own alignment origin.
+static void mutable_wide() {
+    views::MutableWide v{};
+    v.lead = 0xa5;
+    v.samples = {1.5, -2.25, 1e300};
+    v.name = "wide";
+    views::MutableWideView view;
+    CHECK(decode(encode_mutable(v, views_MutableWide_serialize), &view, views_MutableWide_deserialize_view) == 0);
+    CHECK(view.lead == 0xa5 && view.name == "wide" && within(view.name.data(), view.name.size()));
+    CHECK(same(view.samples, {1.5, -2.25, 1e300}));
 }
 
 static void derived() {
@@ -210,10 +240,10 @@ int main() {
             append_frame();
             derived();
             bounded();
+            mutable_frame();
+            mutable_wide();
         }
-        // XCDR1 has no ordinary mutable encoding.
         version = ZIDL_XCDR2;
-        mutable_frame();
         defaults();
         named_default();
         wide_defaults();

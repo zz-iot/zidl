@@ -27,6 +27,12 @@ int validation_patch_dheader(ZidlCdrWriter *w, size_t offset) {
 int validation_patch_emheader(ZidlCdrWriter *w, size_t offset, size_t start) {
     return fail_emheader ? ZIDL_CDR_OVERFLOW : zidl_cdr_patch_emheader_checked(w, offset, start);
 }
+int validation_end_mutable(ZidlCdrWriter *w, size_t frame) {
+    return fail_dheader ? ZIDL_CDR_OVERFLOW : zidl_cdr_end_mutable_write(w, frame);
+}
+int validation_end_member(ZidlCdrWriter *w, const ZidlCdrMemberWrite *member) {
+    return fail_emheader ? ZIDL_CDR_OVERFLOW : zidl_cdr_end_member_write(w, member);
+}
 
 #ifdef __cplusplus
 }
@@ -46,13 +52,14 @@ static void patches(void) {
 #endif
     {
         ZidlCdrWriter w;
+        /* XCDR1: one parameter (12-byte header, the 10-byte string, padding)
+         * and PID_LIST_END. A list without its end is truncated. */
         zidl_cdr_writer_init_counting(&w,ZIDL_XCDR1);
-        assert(Validation_Mut_serialize(&w,&mut)==ZIDL_CDR_INVALID && w.len==0);
-        const uint8_t header[] = {0,1,0,0};
+        assert(Validation_Mut_serialize(&w,&mut)==ZIDL_CDR_OK && w.len==28);
+        const uint8_t header[] = {0,3,0,0};
         ZidlCdrReader r;
         assert(zidl_cdr_reader_init(&r,header,sizeof header)==0);
-        assert(Validation_Mut_deserialize(&r,&mut)==ZIDL_CDR_INVALID && r.pos==4);
-        assert(Validation_Mut_skip(&r)==ZIDL_CDR_INVALID && r.pos==4);
+        assert(Validation_Mut_skip(&r)==ZIDL_CDR_TRUNCATED && r.pos==4);
     }
     for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; version++) {
         ZidlCdrWriter w;
