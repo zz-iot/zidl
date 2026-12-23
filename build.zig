@@ -2162,6 +2162,52 @@ pub fn build(b: *std.Build) void {
             run.addFileInput(b.path(dir ++ "test.c"));
             mutable_step.dependOn(&run.step);
         }
+        if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
+            const runtime = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=zidl_cdr", "--cfg", "feature=\"std\"" });
+            runtime.addFileArg(b.path("packages/zidl-cdr-rust/src/lib.rs"));
+            for ([_][]const u8{ "error", "constants", "md5", "fixed", "writer", "reader", "key_hash" }) |name| {
+                runtime.addFileInput(b.path(b.fmt("packages/zidl-cdr-rust/src/{s}.rs", .{name})));
+            }
+            runtime.addArg("-o");
+            const runtime_rlib = runtime.addOutputFileArg("libzidl_cdr.rlib");
+            const gen_rs = gens.run();
+            gen_rs.addArgs(&.{ "-b", "rust", "-o" });
+            const rs_dir = gen_rs.addOutputDirectoryArg("mutable-wire-rust");
+            gen_rs.addFileArg(b.path(dir ++ "shapes.idl"));
+            const lib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=shapes" });
+            lib.addPrefixedFileArg("--extern=zidl_cdr=", runtime_rlib);
+            lib.addFileArg(rs_dir.path(b, "shapes.rs"));
+            lib.addArg("-o");
+            const shapes_rlib = lib.addOutputFileArg("libshapes.rlib");
+            const test_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            test_bin.addPrefixedFileArg("--extern=zidl_cdr=", runtime_rlib);
+            test_bin.addPrefixedFileArg("--extern=shapes=", shapes_rlib);
+            test_bin.addPrefixedDirectoryArg("-Ldependency=", runtime_rlib.dirname());
+            test_bin.addFileInput(b.path(dir ++ "vectors.txt"));
+            test_bin.addFileInput(b.path(dir ++ "reference.txt"));
+            test_bin.addFileArg(b.path(dir ++ "test_rust.rs"));
+            test_bin.addArg("-o");
+            const run_rs = std.Build.Step.Run.create(b, "run mutable wire Rust vectors");
+            run_rs.addFileArg(test_bin.addOutputFileArg(b.fmt("test_mutable_wire_rust{s}", .{exe_suffix})));
+            mutable_step.dependOn(&run_rs.step);
+        }
+        if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+            const gen_py = gens.run();
+            gen_py.addArgs(&.{ "-b", "python", "-o" });
+            const py_dir = gen_py.addOutputDirectoryArg("mutable-wire-python");
+            gen_py.addFileArg(b.path(dir ++ "shapes.idl"));
+            const run_py = b.addSystemCommand(&.{ python, "-B" });
+            run_py.addFileArg(b.path(dir ++ "test_python.py"));
+            run_py.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_py.addDirectoryArg(py_dir);
+            run_py.addFileArg(b.path(dir ++ "vectors.txt"));
+            run_py.addFileArg(b.path(dir ++ "reference.txt"));
+            for ([_][]const u8{ "__init__", "constants", "errors", "fixed", "float128", "key_hash", "reader", "writer" }) |name| {
+                run_py.addFileInput(b.path(b.fmt("packages/zidl-cdr-python/src/zidl_cdr/{s}.py", .{name})));
+            }
+            mutable_step.dependOn(&run_py.step);
+        }
         const maybe_javac = b.findProgram(.{ .names = &.{"javac"} });
         const maybe_java = b.findProgram(.{ .names = &.{"java"} });
         if (maybe_javac != null and maybe_java != null) {

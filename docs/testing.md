@@ -271,7 +271,7 @@ built JAR to both compiler and JVM classpaths automatically.
 
 `zig build test-python-runtime` (also run under `zig build test` when `python3` is
 available) runs `packages/zidl-cdr-python/test.py`, checking standalone pure-Python
-CDR API level 3 against independent wire vectors (`xcdr_known_answer/vectors.txt`,
+CDR API level 4 against independent wire vectors (`xcdr_known_answer/vectors.txt`,
 exact 31-digit BCD fixed-point, XCDR1/XCDR2 framing and optionals, canonical key
 hashes, negative inputs) plus reproducible wheel and source-archive rebuilds.
 `zig build test-python-cdr` tests generated `-b python` codecs against the shared

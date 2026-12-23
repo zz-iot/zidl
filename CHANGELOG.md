@@ -9,12 +9,17 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Python and Rust mutable types encode in XCDR1.** Generated mutable structs
+  and unions write and read PL_CDR parameter lists in both byte orders,
+  including key-only payloads and skipping, so every backend now supports them.
+  The runtimes' `emheader`/`with_emheader`, `read_member` and `member_scope`
+  work in either version, beside new mutable framing scopes and `skip_mutable`.
+  Both runtimes move to API 4, which generated mutable types require.
 - **Java mutable types encode in XCDR1.** Generated mutable structs and unions
   write and read PL_CDR parameter lists through new Java runtime calls
   (`Cdr.beginMemberWrite`, `Cdr.nextMember` and their pairs, API 4), including
   key-only payloads and skipping. `detectXcdr` accepts the PL_CDR encapsulation.
-  Generated mutable types require runtime API 4. Python and Rust still reject
-  XCDR1 for mutable types.
+  Generated mutable types require runtime API 4.
 - **C and C++ mutable types encode in XCDR1.** Generated mutable structs and
   unions write and read PL_CDR parameter lists, as Zig's do, through new C
   runtime calls (`zidl_cdr_begin_member_write`, `zidl_cdr_next_member_read` and

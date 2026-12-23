@@ -365,6 +365,28 @@ pub fn generateFile(
     try gen.emitFile();
 }
 
+/// Whether a file declares a mutable struct or union, whose codecs need the
+/// version-neutral framing of runtime API 4.
+fn itemsUseMutable(items: []const ir.ModuleItem) bool {
+    for (items) |item| switch (item) {
+        .module => |m| if (itemsUseMutable(m.items)) return true,
+        .const_ => {},
+        .type_decl => |td| if (typeDeclUsesMutable(td)) return true,
+    };
+    return false;
+}
+
+fn typeDeclUsesMutable(td: ir.TypeDecl) bool {
+    return switch (td) {
+        .struct_ => |st| st.annotations.extensibility == .mutable,
+        .union_ => |u| u.annotations.extensibility == .mutable,
+        .interface => |iface| for (iface.type_decls) |nested| {
+            if (typeDeclUsesMutable(nested)) break true;
+        } else false,
+        else => false,
+    };
+}
+
 const Generator = struct {
     alloc: std.mem.Allocator,
     spec: *const ir.Spec,
@@ -425,7 +447,9 @@ const Generator = struct {
         const bulk = !self.opts.no_typesupport and cdr_skip.itemsUseBinary128Bulk(self.spec.items);
         if (!self.opts.no_typesupport or wide) {
             try self.write("\nimport zidl_cdr\n\n");
-            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (bulk) 3 else if (wide) 2 else 1)});
+            // API 4 frames mutable types in either version.
+            const mutable = !self.opts.no_typesupport and itemsUseMutable(self.spec.items);
+            try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
         }
         if (self.spec.imports.len > 0) {
             try self.write("\n");
@@ -1375,8 +1399,7 @@ const Generator = struct {
                 self.depth -= 1;
             },
             .mutable => {
-                try self.writeI("_w.require_xcdr2_mutable()\n");
-                try self.writeI("with _w.dheader():\n");
+                try self.writeI("with _w.mutable():\n");
                 self.depth += 1;
                 if (all_fields.len == 0) {
                     try self.writeI("pass\n");
@@ -1409,9 +1432,8 @@ const Generator = struct {
                 self.depth -= 1;
             },
             .mutable => {
-                try self.writeI("_r.require_xcdr2_mutable()\n");
                 try self.writeI("_seen: set[int] = set()\n");
-                try self.writeI("with _r.dheader_scope():\n");
+                try self.writeI("with _r.mutable_scope():\n");
                 self.depth += 1;
                 try self.writeI("while (_hdr := _r.read_member()) is not None:\n");
                 self.depth += 1;
@@ -1591,11 +1613,7 @@ const Generator = struct {
         try self.writeI("def _skip_cdr(_r: zidl_cdr.CdrReader) -> None:\n");
         self.depth += 1;
         if (ext == .mutable) {
-            try self.writeI("_r.require_xcdr2_mutable()\n");
-            try self.writeI("with _r.dheader_scope():\n");
-            self.depth += 1;
-            try self.writeI("return\n");
-            self.depth -= 1;
+            try self.writeI("_r.skip_mutable()\n");
         } else if (ext == .appendable) {
             try self.writeI("if _r.version == zidl_cdr.XcdrVersion.XCDR2:\n");
             self.depth += 1;
@@ -1778,8 +1796,7 @@ const Generator = struct {
                     self.depth -= 1;
                 },
                 .mutable => {
-                    try self.writeI("_w.require_xcdr2_mutable()\n");
-                    try self.writeI("with _w.dheader():\n");
+                    try self.writeI("with _w.mutable():\n");
                     self.depth += 1;
                     if (key_fields_wire.len == 0) {
                         try self.writeI("pass\n");
@@ -1817,9 +1834,8 @@ const Generator = struct {
                     self.depth -= 1;
                 },
                 .mutable => {
-                    try self.writeI("_r.require_xcdr2_mutable()\n");
                     try self.writeI("_seen: set[int] = set()\n");
-                    try self.writeI("with _r.dheader_scope():\n");
+                    try self.writeI("with _r.mutable_scope():\n");
                     self.depth += 1;
                     try self.writeI("while (_hdr := _r.read_member()) is not None:\n");
                     self.depth += 1;
@@ -1873,8 +1889,7 @@ const Generator = struct {
                     self.depth -= 1;
                 },
                 .mutable => {
-                    try self.writeI("_w.require_xcdr2_mutable()\n");
-                    try self.writeI("with _w.dheader():\n");
+                    try self.writeI("with _w.mutable():\n");
                     self.depth += 1;
                     try self.writeI("pass\n");
                     self.depth -= 1;
@@ -1904,10 +1919,9 @@ const Generator = struct {
                     self.depth -= 1;
                 },
                 .mutable => {
-                    try self.writeI("_r.require_xcdr2_mutable()\n");
-                    try self.writeI("with _r.dheader_scope():\n");
+                    try self.writeI("with _r.mutable_scope():\n");
                     self.depth += 1;
-                    try self.writeI("if _r.remaining != 0:\n");
+                    try self.writeI("if _r.read_member() is not None:\n");
                     self.depth += 1;
                     try self.writeI("raise zidl_cdr.CdrInvalidDataError(\"keyless key-only frame must be empty\")\n");
                     self.depth -= 1;
@@ -2221,8 +2235,7 @@ const Generator = struct {
                 self.depth -= 1;
             },
             .mutable => {
-                try self.writeI("_w.require_xcdr2_mutable()\n");
-                try self.writeI("with _w.dheader():\n");
+                try self.writeI("with _w.mutable():\n");
                 self.depth += 1;
                 const disc_lc = fixedLengthCode(u.discriminant, &.{});
                 if (disc_lc) |lc| {
@@ -2272,13 +2285,12 @@ const Generator = struct {
                 try self.writeI("return cls(_d, _val)\n");
             },
             .mutable => {
-                try self.writeI("_r.require_xcdr2_mutable()\n");
                 try self.writeI("_has_d = False\n");
                 try self.writeI("_d: Any = None\n");
                 try self.writeI("_val: Any = _UNSET\n");
                 try self.writeI("_arm_id: int | None = None\n");
                 try self.writeI("_seen: set[int] = set()\n");
-                try self.writeI("with _r.dheader_scope():\n");
+                try self.writeI("with _r.mutable_scope():\n");
                 self.depth += 1;
                 try self.writeI("while (_hdr := _r.read_member()) is not None:\n");
                 self.depth += 1;

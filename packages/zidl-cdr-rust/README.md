@@ -16,8 +16,11 @@ XCDR1/XCDR2 serialization runtime used by `zidl -b rust` generated code.
   guarantees.
 - **Lossless `fixed<D, S>`:** `Fixed<const D: u8, const S: u8>` stores all
   1..31 decimal digits exactly in `i128` with strict packed-BCD encode/decode.
+- **Mutable types in either version (API 4):** `with_mutable`, `mutable_scope`
+  and `skip_mutable`, with `with_emheader`, `read_member` and `member_scope`
+  writing and reading parameter lists in XCDR1 (XTypes 1.3 §7.4.1.2).
 - **Compile-time API compatibility:** generated code emits
-  `const _: () = zidl_cdr::require_api::<1>();`.
+  `const _: () = zidl_cdr::require_api::<N>();`, 4 when it declares `@mutable` types.
 
 ## Testing
 

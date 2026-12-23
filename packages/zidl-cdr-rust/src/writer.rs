@@ -592,7 +592,7 @@ impl<O: CdrOutput> CdrWriter<O> {
         self.write_encap_header(extensibility, false, 0)
     }
 
-    /// Reject ordinary XCDR1 `@mutable` encoding (matches C/C++/Java/Zig/Python).
+    /// Reject XCDR1; kept for code generated before API 4.
     #[inline]
     pub fn require_xcdr2_mutable(&self) -> Result<()> {
         if self.version != XcdrVersion::Xcdr2 {
@@ -991,7 +991,24 @@ impl<O: CdrOutput> CdrWriter<O> {
         self.patch_dheader(nextint_offset)
     }
 
-    /// Write an EMHEADER-framed mutable member (`fixed_lc = Some(0..=3)` or `None` for LC4).
+    /// Write a mutable struct or union (XTypes 1.3 §7.4.3.5.3, §7.4.1.2): a DHEADER
+    /// frame in XCDR2; in XCDR1 a parameter list ended by PID_LIST_END carrying
+    /// FLAG_MUST_UNDERSTAND.
+    pub fn with_mutable<F>(&mut self, f: F) -> Result<()>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
+        if self.version == XcdrVersion::Xcdr2 {
+            return self.with_dheader(f);
+        }
+        f(self)?;
+        self.align(4)?;
+        self.write_u16(0x7F02)?;
+        self.write_u16(0)
+    }
+
+    /// Write one member of a mutable type: an EMHEADER in XCDR2 (`fixed_lc = Some(0..=3)`
+    /// or `None` for LC4); in XCDR1 a parameter header, where `fixed_lc` doesn't apply.
     pub fn with_emheader<F>(
         &mut self,
         member_id: u32,
@@ -1002,6 +1019,9 @@ impl<O: CdrOutput> CdrWriter<O> {
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
+        if self.version != XcdrVersion::Xcdr2 {
+            return self.with_parameter(member_id, must_understand, f);
+        }
         if let Some(lc) = fixed_lc {
             self.write_emheader_fixed(member_id, must_understand, lc)?;
             f(self)
@@ -1036,6 +1056,15 @@ impl<O: CdrOutput> CdrWriter<O> {
             return Ok(());
         }
 
+        self.with_parameter(member_id, must_understand, |w| if present { f(w) } else { Ok(()) })
+    }
+
+    /// Write an XCDR1 extended parameter header with an exact length; the value
+    /// aligns from its own origin.
+    fn with_parameter<F>(&mut self, member_id: u32, must_understand: bool, f: F) -> Result<()>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
         if member_id > 0x0FFF_FFFF {
             return Err(CdrError::InvalidData);
         }
@@ -1062,7 +1091,7 @@ impl<O: CdrOutput> CdrWriter<O> {
 
         let old_origin = self.origin;
         self.origin = self.output.len();
-        let res = if present { f(self) } else { Ok(()) };
+        let res = f(self);
         self.origin = old_origin;
         res?;
         self.patch_dheader(length_offset)

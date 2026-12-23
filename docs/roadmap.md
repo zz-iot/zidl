@@ -23,9 +23,6 @@ These gaps affect existing backends. See *Planned Features* for proposed languag
 
 ### All backends
 
-- **Ordinary mutable XCDR1** requires ParameterList framing, which the Zig, C,
-  C++ and Java backends write and read (`docs/xcdr_encoding.md`). The Python and
-  Rust mutable codecs still reject it.
 - **Metadata outside generated code** remains partial. See the
   [shared encoder and generated constants](implementation_status.md#srcbackendzig_typeobjectzig).
   The opt-in [wire typesupport library prototype](../packages/zidl-typesupport/README.md)

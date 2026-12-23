@@ -337,6 +337,28 @@ pub fn generateFile(
     try gen.emitFile();
 }
 
+/// Whether a file declares a mutable struct or union, whose codecs need the
+/// version-neutral framing of runtime API 4.
+fn itemsUseMutable(items: []const ir.ModuleItem) bool {
+    for (items) |item| switch (item) {
+        .module => |m| if (itemsUseMutable(m.items)) return true,
+        .const_ => {},
+        .type_decl => |td| if (typeDeclUsesMutable(td)) return true,
+    };
+    return false;
+}
+
+fn typeDeclUsesMutable(td: ir.TypeDecl) bool {
+    return switch (td) {
+        .struct_ => |st| st.annotations.extensibility == .mutable,
+        .union_ => |u| u.annotations.extensibility == .mutable,
+        .interface => |iface| for (iface.type_decls) |nested| {
+            if (typeDeclUsesMutable(nested)) break true;
+        } else false,
+        else => false,
+    };
+}
+
 const Generator = struct {
     alloc: std.mem.Allocator,
     spec: *const ir.Spec,
@@ -381,7 +403,9 @@ const Generator = struct {
         const wide = interface.itemsUseBinary128(self.spec.items);
         const bulk = !self.opts.no_typesupport and cdr_skip.itemsUseBinary128Bulk(self.spec.items);
         if (!self.opts.no_typesupport or wide) {
-            try self.print("\nconst _: () = ::zidl_cdr::require_api::<{d}>();\n", .{@as(u8, if (bulk) 3 else if (wide) 2 else 1)});
+            // API 4 frames mutable types in either version.
+            const mutable = !self.opts.no_typesupport and itemsUseMutable(self.spec.items);
+            try self.print("\nconst _: () = ::zidl_cdr::require_api::<{d}>();\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
         }
 
         const wrap_mod = self.opts.rust_module.len > 0;
@@ -1214,8 +1238,7 @@ const Generator = struct {
                 try self.writeI("})\n");
             },
             .mutable => {
-                try self.writeI("_w.require_xcdr2_mutable()?;\n");
-                try self.writeI("_w.with_dheader(|_w| {\n");
+                try self.writeI("_w.with_mutable(|_w| {\n");
                 self.depth += 1;
                 for (all_fields) |f| try self.emitWriteMutableStructField(f.member.*, f.id);
                 try self.writeI("Ok(())\n");
@@ -1244,9 +1267,8 @@ const Generator = struct {
                 try self.writeI("})?;\n");
             },
             .mutable => {
-                try self.writeI("_r.require_xcdr2_mutable()?;\n");
                 try self.writeI("let mut _seen = ::std::collections::BTreeSet::<u32>::new();\n");
-                try self.writeI("_r.dheader_scope(|_r| {\n");
+                try self.writeI("_r.mutable_scope(|_r| {\n");
                 self.depth += 1;
                 try self.writeI("while let ::core::option::Option::Some(_hdr) = _r.read_member()? {\n");
                 self.depth += 1;
@@ -1415,8 +1437,7 @@ const Generator = struct {
         self.depth += 1;
         switch (ext) {
             .mutable => {
-                try self.writeI("_r.require_xcdr2_mutable()?;\n");
-                try self.writeI("_r.dheader_scope(|_| Ok(()))\n");
+                try self.writeI("_r.skip_mutable()\n");
             },
             .appendable => try self.writeI("if _r.version() == ::zidl_cdr::XcdrVersion::Xcdr2 { return _r.dheader_scope(|_| Ok(())); }\n"),
             .final => {},
@@ -1602,8 +1623,7 @@ const Generator = struct {
                     try self.writeI("})\n");
                 },
                 .mutable => {
-                    try self.writeI("_w.require_xcdr2_mutable()?;\n");
-                    try self.writeI("_w.with_dheader(|_w| {\n");
+                    try self.writeI("_w.with_mutable(|_w| {\n");
                     self.depth += 1;
                     for (key_fields_wire) |f| try self.emitWriteMutableStructField(f.member.*, f.id);
                     try self.writeI("Ok(())\n");
@@ -1637,9 +1657,8 @@ const Generator = struct {
                     try self.writeI("})?;\n");
                 },
                 .mutable => {
-                    try self.writeI("_r.require_xcdr2_mutable()?;\n");
                     try self.writeI("let mut _seen = ::std::collections::BTreeSet::<u32>::new();\n");
-                    try self.writeI("_r.dheader_scope(|_r| {\n");
+                    try self.writeI("_r.mutable_scope(|_r| {\n");
                     self.depth += 1;
                     try self.writeI("while let ::core::option::Option::Some(_hdr) = _r.read_member()? {\n");
                     self.depth += 1;
@@ -1697,8 +1716,7 @@ const Generator = struct {
                 .final => try self.writeI("Ok(())\n"),
                 .appendable => try self.writeI("_w.with_dheader_if_xcdr2(|_| Ok(()))\n"),
                 .mutable => {
-                    try self.writeI("_w.require_xcdr2_mutable()?;\n");
-                    try self.writeI("_w.with_dheader(|_| Ok(()))\n");
+                    try self.writeI("_w.with_mutable(|_| Ok(()))\n");
                 },
             }
         } else {
@@ -1724,10 +1742,9 @@ const Generator = struct {
                     try self.writeI("})?;\n");
                 },
                 .mutable => {
-                    try self.writeI("_r.require_xcdr2_mutable()?;\n");
-                    try self.writeI("_r.dheader_scope(|_r| {\n");
+                    try self.writeI("_r.mutable_scope(|_r| {\n");
                     self.depth += 1;
-                    try self.writeI("if _r.remaining() != 0 { return Err(::zidl_cdr::CdrError::InvalidData); }\n");
+                    try self.writeI("if _r.read_member()?.is_some() { return Err(::zidl_cdr::CdrError::InvalidData); }\n");
                     try self.writeI("Ok(())\n");
                     self.depth -= 1;
                     try self.writeI("})?;\n");
@@ -2075,8 +2092,7 @@ const Generator = struct {
                 try self.writeI("})\n");
             },
             .mutable => {
-                try self.writeI("_w.require_xcdr2_mutable()?;\n");
-                try self.writeI("_w.with_dheader(|_w| {\n");
+                try self.writeI("_w.with_mutable(|_w| {\n");
                 self.depth += 1;
                 const disc_lc = fixedLengthCode(u.discriminant, &.{});
                 if (disc_lc) |lc| {
@@ -2133,12 +2149,11 @@ const Generator = struct {
                 try self.writeI("})\n");
             },
             .mutable => {
-                try self.writeI("_r.require_xcdr2_mutable()?;\n");
                 try self.printI("let mut _d_opt: ::core::option::Option<{s}> = ::core::option::Option::None;\n", .{disc_ty});
                 try self.printI("let mut _val_opt: ::core::option::Option<{s}> = ::core::option::Option::None;\n", .{val_enum});
                 try self.writeI("let mut _arm_id: ::core::option::Option<u32> = ::core::option::Option::None;\n");
                 try self.writeI("let mut _seen = ::std::collections::BTreeSet::<u32>::new();\n");
-                try self.writeI("_r.dheader_scope(|_r| {\n");
+                try self.writeI("_r.mutable_scope(|_r| {\n");
                 self.depth += 1;
                 try self.writeI("while let ::core::option::Option::Some(_hdr) = _r.read_member()? {\n");
                 self.depth += 1;
@@ -3377,7 +3392,7 @@ test "rust backend: keyword escaping handles raw and non-raw Rust keywords" {
     try testing.expect(std.mem.indexOf(u8, code, "pub super_: i32,") != null);
 }
 
-test "rust backend: mutable struct and union emit XCDR2 validation" {
+test "rust backend: mutable struct and union frame either version" {
     const testing = std.testing;
     const src =
         \\@mutable struct MutS {
@@ -3392,8 +3407,11 @@ test "rust backend: mutable struct and union emit XCDR2 validation" {
     const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "mut" });
     defer testing.allocator.free(code);
 
-    try testing.expect(std.mem.indexOf(u8, code, "_w.require_xcdr2_mutable()?") != null);
-    try testing.expect(std.mem.indexOf(u8, code, "_r.require_xcdr2_mutable()?") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_w.with_mutable(|_w| {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_r.mutable_scope(|_r| {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_r.skip_mutable()") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "require_xcdr2_mutable") == null);
+    try testing.expect(std.mem.indexOf(u8, code, "::zidl_cdr::require_api::<4>()") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub enum MutUValue") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn new_i(") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn as_s(") != null);

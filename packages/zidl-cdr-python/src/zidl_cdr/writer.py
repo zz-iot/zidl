@@ -119,6 +119,7 @@ class CdrWriter:
         self._origin = len(self._buf)
 
     def require_xcdr2_mutable(self) -> None:
+        """Refuse XCDR1; kept for code generated before API 4."""
         if self._version is not XcdrVersion.XCDR2:
             raise CdrUnsupportedEncodingError(
                 "ordinary XCDR1 @mutable encoding is unsupported"
@@ -393,6 +394,42 @@ class CdrWriter:
         self.patch_dheader(nextint_offset)
 
     @contextmanager
+    def mutable(self) -> Iterator[None]:
+        """Frame a mutable struct or union (XTypes 1.3 §7.4.3.5.3, §7.4.1.2).
+
+        XCDR2 writes a DHEADER; XCDR1 ends the parameter list with
+        PID_LIST_END carrying FLAG_MUST_UNDERSTAND.
+        """
+        if self._version is XcdrVersion.XCDR2:
+            with self.dheader():
+                yield
+            return
+        yield
+        self.align(4)
+        self.write_u16(0x7F02)
+        self.write_u16(0)
+
+    @contextmanager
+    def _parameter(self, member_id: int, must_understand: bool) -> Iterator[None]:
+        """An XCDR1 extended parameter header with an exact length; the value
+        aligns from its own origin."""
+        if member_id < 0 or member_id > 0x0FFFFFFF:
+            raise CdrInvalidDataError(f"invalid XCDR1 member_id={member_id}")
+        self.align(4)
+        self.write_u16(0x7F01)
+        self.write_u16(8)
+        self.write_u32(member_id | ((1 if must_understand else 0) << 30))
+        length_offset = len(self._buf)
+        self._buf.extend(b"\x00\x00\x00\x00")
+        old_origin = self._origin
+        self._origin = len(self._buf)
+        try:
+            yield
+        finally:
+            self.patch_dheader(length_offset)
+            self._origin = old_origin
+
+    @contextmanager
     def emheader(
         self,
         member_id: int,
@@ -400,6 +437,12 @@ class CdrWriter:
         *,
         fixed_lc: int | None = None,
     ) -> Iterator[None]:
+        """Frame one member of a mutable type: an EMHEADER in XCDR2, a
+        parameter header in XCDR1, where ``fixed_lc`` doesn't apply."""
+        if self._version is not XcdrVersion.XCDR2:
+            with self._parameter(member_id, must_understand):
+                yield
+            return
         if fixed_lc is not None:
             self.write_emheader_fixed(member_id, must_understand, fixed_lc)
             yield
@@ -422,18 +465,5 @@ class CdrWriter:
             yield bool(present)
             return
 
-        if member_id < 0 or member_id > 0x0FFFFFFF:
-            raise CdrInvalidDataError(f"invalid XCDR1 optional member_id={member_id}")
-        self.align(4)
-        self.write_u16(0x7F01)
-        self.write_u16(8)
-        self.write_u32(member_id | ((1 if must_understand else 0) << 30))
-        length_offset = len(self._buf)
-        self._buf.extend(b"\x00\x00\x00\x00")
-        old_origin = self._origin
-        self._origin = len(self._buf)
-        try:
+        with self._parameter(member_id, must_understand):
             yield bool(present)
-        finally:
-            self.patch_dheader(length_offset)
-            self._origin = old_origin

@@ -42,7 +42,8 @@ fn wire_u32_le(words: &[u32]) -> Vec<u8> {
 
 #[test]
 fn api_level_checks() {
-    assert_eq!(API_LEVEL, 3);
+    assert_eq!(API_LEVEL, 4);
+    const _: () = require_api::<4>();
     const _: () = require_api::<3>();
     const _: () = require_api::<2>();
     const _: () = require_api::<1>();
@@ -77,9 +78,14 @@ fn encapsulation_roundtrip_and_errors() {
         assert_eq!(parsed.options, 0x1234);
     }
 
+    // XCDR1 serializes a mutable type as a parameter list.
     assert_eq!(
         encapsulation_id(XcdrVersion::Xcdr1, ByteOrder::Little, Extensibility::Mutable, false),
-        Err(CdrError::UnsupportedEncoding)
+        Ok(ENCAP_PL_CDR_LE)
+    );
+    assert_eq!(
+        encapsulation_id(XcdrVersion::Xcdr1, ByteOrder::Big, Extensibility::Mutable, false),
+        Ok(ENCAP_PL_CDR_BE)
     );
     assert_eq!(
         encapsulation_id(XcdrVersion::Xcdr2, ByteOrder::Little, Extensibility::Mutable, true),
@@ -441,11 +447,122 @@ fn dheader_emheader_and_unknown_member_skipping() {
     assert_eq!(r_ov.read_member(), Err(CdrError::InvalidData));
     assert_eq!(r_ov.pos(), 0);
 
-    // Ordinary XCDR1 @mutable rejected on both writer and reader.
+    // The raw EMHEADER helpers and require_xcdr2_mutable stay XCDR2-only.
     let mut w1 = CdrWriter::new(XcdrVersion::Xcdr1, ByteOrder::Little);
     assert_eq!(w1.reserve_emheader(1, false), Err(CdrError::UnsupportedEncoding));
-    let mut r1 = CdrReader::new(&[0; 8], XcdrVersion::Xcdr1, ByteOrder::Little);
-    assert_eq!(r1.read_member(), Err(CdrError::UnsupportedEncoding));
+    let r1 = CdrReader::new(&[0; 8], XcdrVersion::Xcdr1, ByteOrder::Little);
+    assert_eq!(r1.require_xcdr2_mutable(), Err(CdrError::UnsupportedEncoding));
+}
+
+#[test]
+fn xcdr1_parameter_lists() {
+    // Writers: an extended header with an exact length, a new alignment origin
+    // for the value, and PID_LIST_END with FLAG_MUST_UNDERSTAND.
+    for order in [ByteOrder::Little, ByteOrder::Big] {
+        let u16b = |v: u16| match order { ByteOrder::Little => v.to_le_bytes(), ByteOrder::Big => v.to_be_bytes() };
+        let u32b = |v: u32| match order { ByteOrder::Little => v.to_le_bytes(), ByteOrder::Big => v.to_be_bytes() };
+        let u64b = |v: u64| match order { ByteOrder::Little => v.to_le_bytes(), ByteOrder::Big => v.to_be_bytes() };
+        let mut expected = vec![7u8, 0, 0, 0];
+        for (id, len) in [(0x4000_0003u32, 1u32)] {
+            expected.extend_from_slice(&u16b(0x7F01));
+            expected.extend_from_slice(&u16b(8));
+            expected.extend_from_slice(&u32b(id));
+            expected.extend_from_slice(&u32b(len));
+        }
+        expected.extend_from_slice(&[9, 0, 0, 0]);
+        expected.extend_from_slice(&u16b(0x7F01));
+        expected.extend_from_slice(&u16b(8));
+        expected.extend_from_slice(&u32b(4));
+        expected.extend_from_slice(&u32b(8));
+        expected.extend_from_slice(&u64b(5));
+        expected.extend_from_slice(&u16b(0x7F02));
+        expected.extend_from_slice(&u16b(0));
+
+        let mut w = CdrWriter::new(XcdrVersion::Xcdr1, order);
+        w.write_u8(7).unwrap();
+        w.with_mutable(|w| {
+            w.with_emheader(3, true, Some(0), |w| w.write_u8(9))?;
+            w.with_emheader(4, false, None, |w| w.write_u64(5))
+        })
+        .unwrap();
+        assert_eq!(w.as_bytes(), &expected[..]);
+
+        let mut r = CdrReader::with_bounds(&expected, XcdrVersion::Xcdr1, order, 1, 0, expected.len()).unwrap();
+        r.mutable_scope(|r| {
+            let hdr = r.read_member()?.unwrap();
+            assert_eq!((hdr.member_id, hdr.must_understand, hdr.lc, hdr.payload_bytes), (3, true, 4, 1));
+            r.member_scope(hdr, |r| {
+                assert_eq!(r.read_u8()?, 9);
+                Ok(())
+            })?;
+            assert_eq!(r.pos(), 17);
+            let hdr = r.read_member()?.unwrap();
+            r.member_scope(hdr, |r| {
+                assert_eq!(r.read_u64()?, 5);
+                Ok(())
+            })?;
+            assert_eq!(r.read_member()?, None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(r.remaining(), 0);
+        let mut r = CdrReader::with_bounds(&expected, XcdrVersion::Xcdr1, order, 1, 0, expected.len()).unwrap();
+        r.skip_mutable().unwrap();
+        assert_eq!(r.remaining(), 0);
+    }
+
+    // Readers: implementation-specific parameters, PID_IGNORE (even with
+    // FLAG_MUST_UNDERSTAND) and reserved IDs without it are skipped; a short
+    // header names a member; PID_LIST_END needs no flag.
+    let mut lenient = Vec::new();
+    for half in [0x8005u16, 4] {
+        lenient.extend_from_slice(&half.to_le_bytes());
+    }
+    lenient.extend_from_slice(&0xDDCC_BBAAu32.to_le_bytes());
+    for half in [0x7F01u16, 8] {
+        lenient.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [0x8000_0007u32, 2] {
+        lenient.extend_from_slice(&word.to_le_bytes());
+    }
+    lenient.extend_from_slice(&[0xEE, 0xFF, 0, 0]);
+    for half in [0x7F03u16, 0, 0x3F04, 0, 0x0005, 2] {
+        lenient.extend_from_slice(&half.to_le_bytes());
+    }
+    lenient.extend_from_slice(&[0x11, 0x22, 0, 0]);
+    for half in [0x3F02u16, 0] {
+        lenient.extend_from_slice(&half.to_le_bytes());
+    }
+    let mut r = CdrReader::new(&lenient, XcdrVersion::Xcdr1, ByteOrder::Little);
+    let hdr = r.read_member().unwrap().unwrap();
+    assert_eq!((hdr.member_id, hdr.must_understand, hdr.payload_bytes, hdr.end), (5, false, 2, 38));
+    r.skip(4).unwrap();
+    assert_eq!(r.read_member().unwrap(), None);
+    assert_eq!(r.remaining(), 0);
+
+    let halves = |hs: &[u16]| hs.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>();
+    let mut bad_extended = halves(&[0x7F01, 4]);
+    bad_extended.extend_from_slice(&[0; 4]);
+    let mut overlong = halves(&[0x0005, 8]);
+    overlong.push(0);
+    for (bad, err) in [
+        (bad_extended, CdrError::InvalidData),
+        (halves(&[0x7F04, 0]), CdrError::InvalidData),
+        (overlong, CdrError::Truncated),
+        (halves(&[0x0005, 0]), CdrError::Truncated),
+    ] {
+        let mut r = CdrReader::new(&bad, XcdrVersion::Xcdr1, ByteOrder::Little);
+        let res = (|| {
+            while r.read_member()?.is_some() {}
+            Ok(())
+        })();
+        assert_eq!(res, Err(err));
+        if err == CdrError::InvalidData {
+            assert_eq!(r.pos(), 0);
+        }
+    }
+    let mut w = CdrWriter::new(XcdrVersion::Xcdr1, ByteOrder::Little);
+    assert_eq!(w.with_emheader(0x1000_0000, false, None, |_| Ok(())), Err(CdrError::InvalidData));
 }
 
 #[test]
