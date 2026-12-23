@@ -143,6 +143,7 @@ class Wire:
             1: (1, False, 2, lambda: self.i(-5, 4)),
             2: (2, False, None, lambda: self.text('two')),
             3: (3, False, None, lambda: self.leaf(4, 8.0)),
+            4: (4, False, None, lambda: (self.u(0x0102030405060708, 8), self.u(9, 8))),
         }[case]
         self.mutable([disc, arm])
 
@@ -176,7 +177,7 @@ def payload(name, variant, version, order, loose):
 
 
 rows = []
-for name, variants in [('Sample', [0, 1]), ('SampleKey', [0]), ('Holder', [0]), ('Wrapper', list(range(6)))]:
+for name, variants in [('Sample', [0, 1]), ('SampleKey', [0]), ('Holder', [0]), ('Wrapper', list(range(8)))]:
     for variant in variants:
         for version in [1, 2]:
             for order in ['little', 'big']:

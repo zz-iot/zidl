@@ -24,6 +24,7 @@ module MutableWire {
         case 1: long number;
         case 2: string text;
         case 3: Leaf node;
+        case 4: unsigned long long grid[2];
     };
     @mutable struct Wrapper {
         Choice pick;

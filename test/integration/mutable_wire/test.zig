@@ -23,7 +23,8 @@ fn choice(case: i16) M.Choice {
     return switch (case) {
         1 => .{ ._d = 1, ._u = .{ .number = -5 } },
         2 => .{ ._d = 2, ._u = .{ .text = "two" } },
-        else => .{ ._d = 3, ._u = .{ .node = .{ .tag = 4, .value = 8.0 } } },
+        3 => .{ ._d = 3, ._u = .{ .node = .{ .tag = 4, .value = 8.0 } } },
+        else => .{ ._d = 4, ._u = .{ .grid = .{ 0x0102030405060708, 9 } } },
     };
 }
 
@@ -143,7 +144,7 @@ test "generated mutable codecs match independent PL_CDR and PL_CDR2 vectors" {
         } else try check(M.Wrapper, false, wrapper(variant), exact, loose);
         count += 1;
     }
-    try testing.expectEqual(@as(usize, 40), count);
+    try testing.expectEqual(@as(usize, 48), count);
 }
 
 /// The index of the space after a row's first `n` fields.

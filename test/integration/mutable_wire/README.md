@@ -3,7 +3,7 @@
 Run `zig build test-mutable-wire`; the root `test` target includes it.
 Regenerate the independent vectors with `python3 make_vectors.py` in this directory.
 
-`vectors.txt` has forty rows:
+`vectors.txt` has forty-eight rows:
 
 ```
 type variant version byte_order exact_payload_hex loose_payload_hex
@@ -22,7 +22,7 @@ coincide.
 The shapes cover a mutable struct with a key, every member alignment, a string,
 a sequence of mutable structs, a final struct, an absent and present optional, an
 extended member ID and a nested mutable struct; its key-only payload; a final
-struct holding a mutable one; and a mutable union in each of its arms, directly
+struct holding a mutable one; and a mutable union in each of its arms, one an array,, directly
 and as an optional member.
 
 `reference.txt` holds the same values encoded by an independent XTypes

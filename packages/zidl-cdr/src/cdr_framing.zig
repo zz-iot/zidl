@@ -343,3 +343,45 @@ test "XCDR1 parameter headers: an extended header's length is 8, and reserved mu
     try std.testing.expectEqual(@as(?Parameter, null), try readParameter(&skipped, &pos, .little));
     try std.testing.expectEqual(skipped.len, pos);
 }
+
+test "XCDR1 parameter headers: extended and short member headers, impl-extension parameters skipped" {
+    // Origin padding, an impl-extension short parameter (skipped), an
+    // impl-extension extended parameter (skipped), an extended must-understand
+    // member 0x123456, a short member 5, then PID_LIST_END.
+    const bytes = [_]u8{
+        0,    0,    0,    0,
+        0x05, 0x80, 0x04, 0x00,
+        0xaa, 0xbb, 0xcc, 0xdd,
+        0x01, 0x7f, 0x08, 0x00,
+        0x07, 0x00, 0x00, 0x80,
+        0x02, 0x00, 0x00, 0x00,
+        0xee, 0xff, 0,    0,
+        0x01, 0x7f, 0x08, 0x00,
+        0x56, 0x34, 0x12, 0x40,
+        0x01, 0x00, 0x00, 0x00,
+        0x99, 0,    0,    0,
+        0x05, 0x00, 0x02, 0x00,
+        0x11, 0x22, 0,    0,
+        0x02, 0x7f, 0x00, 0x00,
+    };
+    var pos: usize = 4;
+    const first = (try readParameter(&bytes, &pos, .little)).?;
+    try std.testing.expectEqual(@as(u28, 0x123456), first.member_id);
+    try std.testing.expect(first.must_understand);
+    try std.testing.expectEqual(@as(usize, 40), first.start);
+    try std.testing.expectEqual(@as(usize, 41), first.end);
+    pos = first.end;
+    const second = (try readParameter(&bytes, &pos, .little)).?;
+    try std.testing.expectEqual(@as(u28, 5), second.member_id);
+    try std.testing.expect(!second.must_understand);
+    try std.testing.expectEqual(@as(usize, 2), second.end - second.start);
+    pos = second.end;
+    try std.testing.expectEqual(@as(?Parameter, null), try readParameter(&bytes, &pos, .little));
+    try std.testing.expectEqual(bytes.len, pos);
+    // A big-endian extended header.
+    const be = [_]u8{ 0, 0, 0, 0, 0x7f, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00 };
+    pos = 4;
+    const third = (try readParameter(&be, &pos, .big)).?;
+    try std.testing.expectEqual(@as(u28, 9), third.member_id);
+    try std.testing.expectEqual(third.start, third.end);
+}
