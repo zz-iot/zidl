@@ -149,7 +149,13 @@ test "a view decodes in place: final, appendable and derived, both XCDR versions
     }
 }
 
-test "a mutable view dispatches on member ids" {
+test "a mutable view dispatches on member ids, both XCDR versions" {
+    inline for (.{ cdr.XcdrVersion.xcdr1, cdr.XcdrVersion.xcdr2 }) |version| try mutableView(version);
+}
+
+// Each XCDR1 member has its own alignment origin: borrowed strings and
+// primitive runs must still point at their bytes.
+fn mutableView(comptime version: cdr.XcdrVersion) !void {
     var data = [_]u8{ 4, 3, 2, 1 };
     var weights = [_]f32{2.5};
     const v: V.MutableFrame = .{
@@ -158,19 +164,46 @@ test "a mutable view dispatches on member ids" {
         .nested = .{ .id = 7, .label = "deep", .weights = .{ ._length = 1, ._maximum = 1, ._buffer = &weights } },
         .count = 31,
     };
-    const bytes = try encode(V.MutableFrame, .xcdr2, .mutable, v);
+    const bytes = try encode(V.MutableFrame, version, .mutable, v);
     defer t.allocator.free(bytes);
+    try t.expectEqual(@as(u8, if (version == .xcdr1) 0x03 else 0x0b), bytes[1]);
     var r = try cdr.CdrReader.init(bytes);
     var view: V.MutableFrame.View = .{};
     try V.MutableFrame.deserializeView(&view, &r, t.allocator);
     defer view.deinit(t.allocator);
+    try t.expectEqual(bytes.len, r.pos);
     try t.expectEqualStrings("mutable", view.name);
+    try t.expect(within(bytes, view.name));
     try t.expectEqualSlices(u8, &data, view.data.bytes);
+    try t.expect(within(bytes, view.data.bytes));
     try t.expectEqual(@as(i32, 7), view.nested.id);
     try t.expectEqualStrings("deep", view.nested.label);
+    try t.expect(within(bytes, view.nested.label));
     var f32s: [1]f32 = undefined;
     try t.expectEqualSlices(f32, &weights, copied(f32, view.nested.weights, &f32s));
     try t.expectEqual(@as(?i32, 31), view.count);
+}
+
+test "a mutable view's members align from their own origin in XCDR1" {
+    inline for (.{ cdr.XcdrVersion.xcdr1, cdr.XcdrVersion.xcdr2 }) |version| {
+        var samples = [_]f64{ 1.5, -2.25, 1e300 };
+        const bytes = try encode(V.MutableWide, version, .mutable, .{
+            .lead = 0xa5,
+            .samples = .{ ._length = 3, ._maximum = 3, ._buffer = &samples },
+            .name = "wide",
+        });
+        defer t.allocator.free(bytes);
+        var r = try cdr.CdrReader.init(bytes);
+        var view: V.MutableWide.View = .{};
+        try V.MutableWide.deserializeView(&view, &r, t.allocator);
+        defer view.deinit(t.allocator);
+        try t.expectEqual(bytes.len, r.pos);
+        try t.expectEqual(@as(u8, 0xa5), view.lead);
+        var f64s: [3]f64 = undefined;
+        try t.expectEqualSlices(f64, &samples, copied(f64, view.samples, &f64s));
+        try t.expectEqualStrings("wide", view.name);
+        try t.expect(within(bytes, view.name));
+    }
 }
 
 test "a view enforces a bounded string's bound" {
