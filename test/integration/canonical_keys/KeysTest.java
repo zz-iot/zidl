@@ -297,11 +297,10 @@ public final class KeysTest {
                 } catch(InvocationTargetException e) { check(e.getCause() instanceof RuntimeException,"truncated key-only error"); }
             }
         }
-        ByteBuffer unsupported=ByteBuffer.allocate(16); unsupported.position(4);
-        try {
-            type("Nested").getMethod("serializeKey",ByteBuffer.class,int.class,int.class).invoke(nested,unsupported,4,1);
-            throw new AssertionError("accepted mutable key XCDR1");
-        } catch(InvocationTargetException e) { check(e.getCause() instanceof IllegalArgumentException && unsupported.position()==4,"unsupported encoding before writes"); }
+        // An XCDR1 mutable key is a parameter list: m_long, then PID_LIST_END.
+        ByteBuffer xcdr1=ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN); xcdr1.position(4);
+        type("Nested").getMethod("serializeKey",ByteBuffer.class,int.class,int.class).invoke(nested,xcdr1,4,1);
+        check(xcdr1.position()==24 && xcdr1.getShort(4)==0x7f01 && xcdr1.getInt(8)==0x40000000 && xcdr1.getInt(12)==4 && xcdr1.getShort(20)==0x7f02,"XCDR1 mutable key parameter list");
         byte[] baseKey=hex(Files.readAllLines(Paths.get(args[0]).resolveSibling("key_wire.txt")).get(0).split(" +")[2]);
         for(int mode=0;mode<3;mode++) {
             byte[] bad=Arrays.copyOf(baseKey,baseKey.length);

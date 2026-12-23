@@ -244,8 +244,9 @@ FLAG_MUST_UNDERSTAND in bit 14, and a 16-bit length), lengths padded to 4 as XTy
 implementation-specific parameters and unknown members, but an unknown
 must-understand member makes the sample unreadable.
 
-Supported in the Zig, C and C++ backends. The C runtime frames members with
-`zidl_cdr_begin_member_write` and `zidl_cdr_next_member_read` in either version.
+Supported in the Zig, C, C++ and Java backends. The C runtime frames members with
+`zidl_cdr_begin_member_write` and `zidl_cdr_next_member_read` in either version;
+the Java runtime with `Cdr.beginMemberWrite` and `Cdr.nextMember` (API 4).
 
 ---
 

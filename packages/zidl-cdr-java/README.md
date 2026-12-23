@@ -34,7 +34,8 @@ java -cp classes:zidl-cdr-java.jar MyApp
 Use `;` instead of `:` on Windows. `--no-typesupport` output remains runtime-free.
 Previously generated inline codecs remain usable without the JAR. Newly generated
 code calls `Cdr.requireApi(2)` when its shared helper class initializes, and classes
-for `long double` types call `Cdr.requireApi(3)`. Compatible
+for `long double` types call `Cdr.requireApi(3)`, and `@mutable` types call
+`Cdr.requireApi(4)`. Compatible
 runtime releases continue supporting API 1; a lower API raises `LinkageError`.
 A missing JAR produces the JVM's missing-class diagnostic. Match the JAR to the zidl release
 that generated the sources, or use an explicitly compatible newer runtime. `API_LEVEL` is the highest
@@ -75,6 +76,12 @@ Reads reject nonzero padding, nondecimal digits, and sign nibbles other than
 `0xC` and `0xD`. Encapsulation lookup recognizes LE IDs only;
 callers retain complete-header validation. These extraction policies are detailed
 in `docs/design/java-cdr-extraction-2.md` in the zidl source.
+
+API 4 adds version-neutral framing for `@mutable` types: `beginMutableWrite`,
+`endMutableWrite`, `beginMemberWrite`, `endMemberWrite`, `beginMutableRead`,
+`nextMember`, `memberComplete` and `skipMutable`. XCDR2 uses a DHEADER and
+EMHEADERs; XCDR1 uses a parameter list (XTypes 1.3 §7.4.1.2). `detectXcdr`
+also accepts the little-endian PL_CDR encapsulation.
 
 API 3 adds `io.zidl.cdr.Float128` for lossless IEEE 754 `binary128` (`long double`)
 values along with `zeroF128Array`, scalar helpers (`readF128`, `writeF128`,

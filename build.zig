@@ -2162,6 +2162,33 @@ pub fn build(b: *std.Build) void {
             run.addFileInput(b.path(dir ++ "test.c"));
             mutable_step.dependOn(&run.step);
         }
+        const maybe_javac = b.findProgram(.{ .names = &.{"javac"} });
+        const maybe_java = b.findProgram(.{ .names = &.{"java"} });
+        if (maybe_javac != null and maybe_java != null) {
+            for ([_]bool{ false, true }) |split| {
+                const gen = gens.run();
+                gen.addArgs(&.{ "-b", "java" });
+                if (split) gen.addArgs(&.{ "--split-files", "--java-package", "mutablewire" });
+                gen.addArg("-o");
+                const generated = gen.addOutputDirectoryArg(if (split) "mutable-wire-java-split" else "mutable-wire-java");
+                gen.addFileArg(b.path(dir ++ "shapes.idl"));
+                const compile_java = javaCommand(b, &.{ maybe_javac.?, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+                const classes = compile_java.addOutputDirectoryArg(if (split) "mutable-wire-java-split-classes" else "mutable-wire-java-classes");
+                if (split) {
+                    for ([_][]const u8{ "ShapesCdrUtils", "Pair", "Leaf", "Sample", "Holder", "Choice", "Wrapper" }) |name| {
+                        compile_java.addFileArg(generated.path(b, b.fmt("{s}.java", .{name})));
+                    }
+                } else compile_java.addFileArg(generated.path(b, "Shapes.java"));
+                compile_java.addFileArg(b.path(dir ++ "MutableTest.java"));
+                const run = javaCommand(b, &.{ maybe_java.?, "-cp" }, java_cdr);
+                run.addDirectoryArg(classes);
+                run.addArg("MutableTest");
+                run.addFileArg(b.path(dir ++ "vectors.txt"));
+                run.addFileArg(b.path(dir ++ "reference.txt"));
+                run.addArg(if (split) "mutablewire." else "Shapes$MutableWire$");
+                mutable_step.dependOn(&run.step);
+            }
+        }
     }
 
     // Optional member framing and scoped alignment.

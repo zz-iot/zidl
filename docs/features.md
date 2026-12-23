@@ -33,7 +33,7 @@ names vary by language. See the [testing guide](testing.md) for verification.
 | CDR `@final` (no framing) | Implemented |
 | CDR `@appendable` | XCDR1 plain, XCDR2 DHEADER |
 | CDR `@mutable` (XCDR2 EMHEADER) | Implemented in all backends |
-| Mutable XCDR1 | PL_CDR parameter lists in the Zig, C and C++ backends; Java, Python and Rust reject it. Zig `--zig-pl-cdr` supplies separate discovery helpers. |
+| Mutable XCDR1 | PL_CDR parameter lists in the Zig, C, C++ and Java backends; Python and Rust reject it. Zig `--zig-pl-cdr` supplies separate discovery helpers. |
 | Selective decoding | [Field masks and fallback](implementation_status.md#selective-decoding) for final and appendable topics |
 | `--generate-interfaces` | Language-specific bindings with [adapter limitations](roadmap.md) |
 | `--plugin <name>` | External companion file generators, including [zzdds](plugins.md#zzdds-migration) |

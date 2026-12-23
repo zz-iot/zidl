@@ -127,7 +127,7 @@ java -cp classes:zidl-cdr-java.jar MyApp
 ```
 
 Use `;` in place of `:` on Windows. Generated helpers require Java runtime API 2
-(or API 3 for types using `long double`); see the
+(API 3 for types using `long double`, API 4 for `@mutable` types); see the
 [helper extraction checkpoint](design/java-cdr-extraction-2.md).
 
 ## CDR Serialize/Deserialize Signatures
