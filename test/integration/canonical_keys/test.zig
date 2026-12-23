@@ -231,8 +231,13 @@ test "independent key-only frames and recursive keyed values" {
     try checkKeyWire(C.UnkeyedNested, .{ .inner = .{ .hi = 0xaa, .lo = 0x1234 } }, "UnkeyedNested");
     var data_fixed: [1 << 16]u8 = undefined;
     var writer = zidl_cdr.RuntimeWriter.initFixed(&data_fixed, .xcdr1, .little);
-    try testing.expectError(error.UnsupportedKeyEncoding, C.Nested.serializeKey(&writer, .{}));
-    try testing.expectEqual(@as(usize, 0), writer.bytes().len);
+    // An XCDR1 mutable key is a parameter list of its key members: member 0,
+    // must-understand as a key, then PID_LIST_END (XTypes 1.3 §7.4.1.2).
+    try C.Nested.serializeKey(&writer, .{ .m_long = 0x12345678 });
+    try testing.expectEqualSlices(u8, &.{
+        0x01, 0x7f, 0x08, 0x00, 0x00, 0x00, 0x00, 0x40, 0x04, 0x00, 0x00, 0x00,
+        0x78, 0x56, 0x34, 0x12, 0x02, 0x7f, 0x00, 0x00,
+    }, writer.bytes());
 }
 
 fn keyOracle(name: []const u8, storage: []u8) ![]u8 {

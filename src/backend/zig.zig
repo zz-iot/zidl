@@ -818,6 +818,19 @@ const Generator = struct {
         try self.write("        if (_reader.pos != _reader.data.len) return error.TrailingBytes;\n        _reader.strict_validation = reader.strict_validation;\n        reader.* = _reader;\n    }\n");
     }
 
+    /// The selected case of a mutable union, as its member.
+    fn emitMutableUnionCaseWrite(self: *Generator, cas: ir.UnionCase, member_id: u32, access: []const u8) anyerror!void {
+        try self.ind();
+        try self.print("                const _em_case = try writer.beginMember({d}, false, {s});\n", .{ member_id, lcLiteral(lcForTypeRef(cas.type_ref, cas.dimensions)) });
+        if (cas.dimensions.len > 0) {
+            try self.emitWriteArray(cas.type_ref, access, cas.dimensions, "                ", 0);
+        } else {
+            try self.emitWriteForTypeRef(cas.type_ref, access, "                ");
+        }
+        try self.ind();
+        try self.write("                try writer.finishMember(_em_case);\n");
+    }
+
     fn emitUnionCdr(self: *Generator, u: *const ir.Union) anyerror!void {
         const ext = u.annotations.extensibility;
         const mutable = ext == .mutable;
@@ -854,22 +867,15 @@ const Generator = struct {
         try self.write("    pub fn serialize(writer: anytype, value: @This()) !void {\n");
 
         if (mutable) {
-            // @mutable union: DHEADER + EMHEADER(0) for discriminant + EMHEADER(N) for case.
+            // @mutable union: the discriminator as member 0, then the selected
+            // case (XTypes 1.3 §7.4.3.5.3 rules 27 and 28).
             try self.ind();
-            try self.write("        const _dh = try writer.reserveDheader();\n");
-            // Discriminant: member_id=0.
-            const disc_lc = lcForTypeRef(u.discriminant, &.{});
-            if (disc_lc) |lc| {
-                try self.ind();
-                try self.print("        try writer.writeEmheaderFixed(0, true, {d});\n", .{lc});
-                try self.emitDiscWriteZig(u.discriminant, "value._d", "        ");
-            } else {
-                try self.ind();
-                try self.write("        const _em_disc = try writer.reserveEmheader(0, true);\n");
-                try self.emitDiscWriteZig(u.discriminant, "value._d", "        ");
-                try self.ind();
-                try self.write("        try writer.patchEmheaderChecked(_em_disc);\n");
-            }
+            try self.write("        const _mutable = try writer.beginMutable();\n");
+            try self.ind();
+            try self.print("        const _em_disc = try writer.beginMember(0, true, {s});\n", .{lcLiteral(lcForTypeRef(u.discriminant, &.{}))});
+            try self.emitDiscWriteZig(u.discriminant, "value._d", "        ");
+            try self.ind();
+            try self.write("        try writer.finishMember(_em_disc);\n");
             // Case value uses the normalized IR member identity.
             try self.ind();
             try self.write("        switch (value._d) {\n");
@@ -880,25 +886,7 @@ const Generator = struct {
                 try self.write(" => {\n");
                 const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
                 defer self.alloc.free(access);
-                if (lcForTypeRef(cas.type_ref, cas.dimensions)) |lc| {
-                    try self.ind();
-                    try self.print("                try writer.writeEmheaderFixed({d}, false, {d});\n", .{ case_member_id, lc });
-                    if (cas.dimensions.len > 0) {
-                        try self.emitWriteArray(cas.type_ref, access, cas.dimensions, "                ", 0);
-                    } else {
-                        try self.emitWriteForTypeRef(cas.type_ref, access, "                ");
-                    }
-                } else {
-                    try self.ind();
-                    try self.print("                const _em_case = try writer.reserveEmheader({d}, false);\n", .{case_member_id});
-                    if (cas.dimensions.len > 0) {
-                        try self.emitWriteArray(cas.type_ref, access, cas.dimensions, "                ", 0);
-                    } else {
-                        try self.emitWriteForTypeRef(cas.type_ref, access, "                ");
-                    }
-                    try self.ind();
-                    try self.write("                try writer.patchEmheaderChecked(_em_case);\n");
-                }
+                try self.emitMutableUnionCaseWrite(cas, case_member_id, access);
                 try self.ind();
                 try self.write("            },\n");
             }
@@ -908,25 +896,7 @@ const Generator = struct {
                 defer self.alloc.free(dc_access);
                 try self.ind();
                 try self.write("            else => {\n");
-                if (lcForTypeRef(dc.type_ref, dc.dimensions)) |lc| {
-                    try self.ind();
-                    try self.print("                try writer.writeEmheaderFixed({d}, false, {d});\n", .{ dc_member_id, lc });
-                    if (dc.dimensions.len > 0) {
-                        try self.emitWriteArray(dc.type_ref, dc_access, dc.dimensions, "                ", 0);
-                    } else {
-                        try self.emitWriteForTypeRef(dc.type_ref, dc_access, "                ");
-                    }
-                } else {
-                    try self.ind();
-                    try self.print("                const _em_case = try writer.reserveEmheader({d}, false);\n", .{dc_member_id});
-                    if (dc.dimensions.len > 0) {
-                        try self.emitWriteArray(dc.type_ref, dc_access, dc.dimensions, "                ", 0);
-                    } else {
-                        try self.emitWriteForTypeRef(dc.type_ref, dc_access, "                ");
-                    }
-                    try self.ind();
-                    try self.write("                try writer.patchEmheaderChecked(_em_case);\n");
-                }
+                try self.emitMutableUnionCaseWrite(dc, dc_member_id, dc_access);
                 try self.ind();
                 try self.write("            },\n");
             } else if (!unionLabelsExhaustive(u)) {
@@ -936,7 +906,7 @@ const Generator = struct {
             try self.ind();
             try self.write("        }\n");
             try self.ind();
-            try self.write("        try writer.patchDheaderChecked(_dh);\n");
+            try self.write("        try writer.finishMutable(_mutable);\n");
         } else {
             if (appendable) {
                 try self.ind();
@@ -1059,18 +1029,12 @@ const Generator = struct {
             try self.ind();
             try self.print("        var _d: {s} = {s};\n", .{ disc_zig, disc_default });
             try self.write("        var _saw_disc = false;\n        var _saw_case = false;\n");
-            try self.ind();
-            try self.write("        const _em_end = try reader.readMutableDheader();\n");
-            try self.emitReaderWindow("        ", "@as(?usize, _em_end)");
-            try self.ind();
-            try self.write("        while (reader.mutableHasMore(_em_end)) {\n");
-            try self.ind();
-            try self.write("            const _emh = try reader.readEmheader();\n");
-            try self.emitReaderWindow("            ", "@as(?usize, try reader.emheaderEnd(_emh))");
+            try self.emitMutableReadOpen();
+            try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n                0 => {\n                    if (_saw_disc) return error.DuplicateMember;\n");
             try self.emitDiscReadZig(u.discriminant, "_d", "                    ");
-            try self.write("                    _saw_disc = true;\n                    if (reader.pos != reader.data.len) return error.InvalidMemberLength;\n                },\n");
+            try self.write("                    _saw_disc = true;\n                    if (!reader.memberFullyRead()) return error.InvalidMemberLength;\n                },\n");
             for (u.cases, 0..) |cas, cas_idx| {
                 try self.ind();
                 try self.print("                {d} => {{\n", .{cas.annotations.memberId(@intCast(cas_idx + 1))});
@@ -1096,10 +1060,10 @@ const Generator = struct {
                     try self.ind();
                     try self.write("                    _published = true;\n");
                 }
-                try self.write("                    if (reader.pos != reader.data.len) return error.InvalidMemberLength;\n                },\n");
+                try self.write("                    if (!reader.memberFullyRead()) return error.InvalidMemberLength;\n                },\n");
             }
             try self.ind();
-            try self.write("                else => {\n                    if (_emh.must_understand) return error.UnknownMustUnderstand;\n                    try reader.skipEmheaderPayload(_emh);\n                },\n            }\n        }\n        if (!_saw_disc) return error.MissingDiscriminator;\n        if (!_saw_case) {\n            switch (_d) {\n");
+            try self.write("                else => {\n                    if (_emh.must_understand) return error.UnknownMustUnderstand;\n                },\n            }\n        }\n        if (!_saw_disc) return error.MissingDiscriminator;\n        if (!_saw_case) {\n            switch (_d) {\n");
             for (u.cases) |cas| {
                 if (isDefaultUnionCase(cas)) continue;
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "                ");
@@ -1169,9 +1133,7 @@ const Generator = struct {
         try self.write("    /// Structural traversal only; success is not sample admission.\n    pub fn skip(reader: anytype) !void {\n");
         if (mutable) {
             try self.ind();
-            try self.write("        const _end = try reader.readMutableDheader();\n");
-            try self.ind();
-            try self.write("        try reader.seekTo(_end);\n");
+            try self.write("        try reader.skipMutable();\n");
         } else {
             if (appendable) {
                 try self.ind();
@@ -4573,18 +4535,12 @@ const Generator = struct {
         try self.ind();
         try self.write("        errdefer out.deinit(allocator);\n");
         if (mutable) {
-            try self.ind();
-            try self.write("        const _em_end = try reader.readMutableDheader();\n");
-            try self.emitReaderWindow("        ", "@as(?usize, _em_end)");
+            try self.emitMutableReadOpen();
             if (wire_fields.len > 0) {
                 try self.ind();
                 try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
             }
-            try self.ind();
-            try self.write("        while (reader.mutableHasMore(_em_end)) {\n");
-            try self.ind();
-            try self.write("            const _emh = try reader.readEmheader();\n");
-            try self.emitReaderWindow("            ", "@as(?usize, try reader.emheaderEnd(_emh))");
+            try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
             for (wire_fields, 0..) |field, seen_idx| {
@@ -4604,7 +4560,7 @@ const Generator = struct {
                     try self.emitViewMemberRead(m, out_expr, "                    ");
                 }
                 try self.ind();
-                try self.write("                    if (reader.strict_validation and reader.pos != reader.data.len) return error.InvalidMemberLength;\n");
+                try self.write("                    if (reader.strict_validation and !reader.memberFullyRead()) return error.InvalidMemberLength;\n");
                 try self.ind();
                 try self.write("                },\n");
             }
@@ -4612,8 +4568,6 @@ const Generator = struct {
             try self.write("                else => {\n");
             try self.ind();
             try self.write("                    if (_emh.must_understand) return error.UnknownMustUnderstand;\n");
-            try self.ind();
-            try self.write("                    try reader.skipEmheaderPayload(_emh);\n");
             try self.ind();
             try self.write("                },\n");
             try self.ind();
@@ -5222,11 +5176,10 @@ const Generator = struct {
         const previous = self.wire_key;
         self.wire_key = key_only;
         defer self.wire_key = previous;
-        // @mutable: outer DHEADER + per-member EMHEADER framing.
+        // @mutable: a member list, each member framed (XTypes 1.3 §7.4.3.5.3
+        // rules 21-25); an absent optional member is left out.
         try self.ind();
-        if (key_only) {
-            try self.write("        const _dh = (try writer.reserveDheaderMaybe()) orelse return error.UnsupportedKeyEncoding;\n");
-        } else try self.write("        const _dh = try writer.reserveDheader();\n");
+        try self.write("        const _mutable = try writer.beginMutable();\n");
         for (wire_fields) |field| {
             var m = field.member.*;
             const path = try canonical.zigMemberPath(self.alloc, field);
@@ -5234,10 +5187,9 @@ const Generator = struct {
             m.name = path;
             const idx = field.index;
             const member_id: u32 = memberIdAt(m, idx);
-            const mu_flag = m.annotations.wireMustUnderstand();
-            const mu_str = if (mu_flag) "true" else "false";
+            const mu_str = if (m.annotations.wireMustUnderstand()) "true" else "false";
+            const lc = lcLiteral(lcForTypeRef(m.type_ref, m.dimensions));
             if (m.annotations.is_optional) {
-                // Optional member: only emit EMHEADER when value is present.
                 const opt_var = try std.fmt.allocPrint(self.alloc, "_opt_{s}", .{field.member.name});
                 defer self.alloc.free(opt_var);
                 const cap = try self.optionalCapture(m, opt_var);
@@ -5245,38 +5197,25 @@ const Generator = struct {
                 defer self.alloc.free(cap.access);
                 try self.ind();
                 try self.print("        if (value.{s}) |{s}| {{\n", .{ m.name, cap.capture });
-                if (lcForTypeRef(m.type_ref, m.dimensions)) |lc| {
-                    try self.ind();
-                    try self.print("            try writer.writeEmheaderFixed({d}, {s}, {d});\n", .{ member_id, mu_str, lc });
-                } else {
-                    try self.ind();
-                    try self.print("            const _em{d} = try writer.reserveEmheader({d}, {s});\n", .{ idx, member_id, mu_str });
-                }
+                try self.ind();
+                try self.print("            const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ idx, member_id, mu_str, lc });
                 try self.emitStructMemberWrite(m, cap.access, "            ");
-                if (lcForTypeRef(m.type_ref, m.dimensions) == null) {
-                    try self.ind();
-                    try self.print("            try writer.patchEmheaderChecked(_em{d});\n", .{idx});
-                }
+                try self.ind();
+                try self.print("            try writer.finishMember(_em{d});\n", .{idx});
                 try self.ind();
                 try self.write("        }\n");
                 continue;
             }
             const access = try std.fmt.allocPrint(self.alloc, "value.{s}", .{m.name});
             defer self.alloc.free(access);
-            if (lcForTypeRef(m.type_ref, m.dimensions)) |lc| {
-                try self.ind();
-                try self.print("        try writer.writeEmheaderFixed({d}, {s}, {d});\n", .{ member_id, mu_str, lc });
-                try self.emitStructMemberWrite(m, access, "        ");
-            } else {
-                try self.ind();
-                try self.print("        const _em{d} = try writer.reserveEmheader({d}, {s});\n", .{ idx, member_id, mu_str });
-                try self.emitStructMemberWrite(m, access, "        ");
-                try self.ind();
-                try self.print("        try writer.patchEmheaderChecked(_em{d});\n", .{idx});
-            }
+            try self.ind();
+            try self.print("        const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ idx, member_id, mu_str, lc });
+            try self.emitStructMemberWrite(m, access, "        ");
+            try self.ind();
+            try self.print("        try writer.finishMember(_em{d});\n", .{idx});
         }
         try self.ind();
-        try self.write("        try writer.patchDheaderChecked(_dh);\n");
+        try self.write("        try writer.finishMutable(_mutable);\n");
     }
 
     /// The body of `serialize` (or `serializeKeyValue`) over `value` and
@@ -5375,20 +5314,10 @@ const Generator = struct {
         }
 
         if (mutable) {
-            if (projection) {
-                try self.ind();
-                try self.write("        if (!reader.isXcdr2()) return error.UnsupportedKeyEncoding;\n");
-            }
             // @mutable: read DHEADER for end pos, loop on EMHEADER-framed members.
-            try self.ind();
-            try self.write("        const _em_end = try reader.readMutableDheader();\n");
-            try self.emitReaderWindow("        ", "@as(?usize, _em_end)");
+            try self.emitMutableReadOpen();
             if (wire_fields.len > 0) try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
-            try self.ind();
-            try self.write("        while (reader.mutableHasMore(_em_end)) {\n");
-            try self.ind();
-            try self.write("            const _emh = try reader.readEmheader();\n");
-            try self.emitReaderWindow("            ", "@as(?usize, try reader.emheaderEnd(_emh))");
+            try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
             for (wire_fields, 0..) |field, seen_idx| {
@@ -5414,15 +5343,13 @@ const Generator = struct {
                     }
                 }
                 try self.ind();
-                try self.write("                    if (reader.strict_validation and reader.pos != reader.data.len) return error.InvalidMemberLength;\n");
+                try self.write("                    if (reader.strict_validation and !reader.memberFullyRead()) return error.InvalidMemberLength;\n");
                 try self.write("                },\n");
             }
             try self.ind();
             try self.write("                else => {\n");
             try self.ind();
             try self.write("                    if (_emh.must_understand) return error.UnknownMustUnderstand;\n");
-            try self.ind();
-            try self.write("                    try reader.skipEmheaderPayload(_emh);\n");
             try self.ind();
             try self.write("                },\n");
             try self.ind();
@@ -5502,9 +5429,7 @@ const Generator = struct {
         if (!mutable and !appendable and s.members.len == 0 and s.base == null) try self.write("        _ = reader;\n");
         if (mutable) {
             try self.ind();
-            try self.write("        const _end = try reader.readMutableDheader();\n");
-            try self.ind();
-            try self.write("        try reader.seekTo(_end);\n");
+            try self.write("        try reader.skipMutable();\n");
         } else {
             if (appendable) {
                 try self.ind();
@@ -8149,6 +8074,27 @@ const Generator = struct {
 
     /// end_expr produces an optional absolute end. Stack windows preserve the
     /// alignment origin and restore the enclosing limit on every error path.
+    /// Opens a mutable struct's or union's member list as `_mutable`: on
+    /// XCDR2 the reader is bounded to its DHEADER's end.
+    fn emitMutableReadOpen(self: *Generator) !void {
+        try self.ind();
+        try self.write("        const _mutable = try reader.beginMutableRead();\n");
+        try self.emitReaderWindow("        ", "_mutable.end");
+    }
+
+    /// Opens the loop over `_mutable`'s members: each, `_emh`, is read
+    /// within its own scope, which skips what isn't read.
+    fn emitMutableMemberLoop(self: *Generator) !void {
+        try self.ind();
+        try self.write("        while (try reader.nextMember(_mutable)) |_emh| {\n");
+        try self.ind();
+        try self.write("            var _member = try reader.openMember(_emh);\n");
+        try self.ind();
+        try self.write("            defer _member.close();\n");
+        try self.ind();
+        try self.write("            errdefer _member.cancel();\n");
+    }
+
     fn emitReaderWindow(self: *Generator, extra: []const u8, end_expr: []const u8) !void {
         const id = self.reader_window_id;
         self.reader_window_id += 1;
@@ -8884,6 +8830,16 @@ fn isDefaultUnionCase(cas: ir.UnionCase) bool {
 /// Determine the EMHEADER LC value (0–3) for a fixed-size scalar type.
 /// Returns null if the member requires LC=4 (NEXTINT) — i.e. variable-length
 /// or complex (string, sequence, array, struct, union, typedef, etc.).
+/// `lc` for `beginMember`: the member's fixed-size length code, or null.
+fn lcLiteral(lc: ?u2) []const u8 {
+    return if (lc) |code| switch (code) {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+    } else "null";
+}
+
 fn lcForTypeRef(type_ref: ir.TypeRef, dimensions: []const u64) ?u2 {
     if (dimensions.len > 0) return null;
     return switch (type_ref) {
@@ -12745,7 +12701,7 @@ test "zig_backend: unresolved mutable default IDs use declaration indices" {
     defer out.deinit(testing.allocator);
     var gen = Generator{ .alloc = testing.allocator, .opts = .{ .input_stem = "sample" }, .out = &out };
     try gen.emitUnionCdr(&u);
-    try testing.expect(has(out.items, "writeEmheaderFixed(1, false, 2)"));
+    try testing.expect(has(out.items, "beginMember(1, false, 2)"));
     try testing.expect(!has(out.items, "4294967295"));
 
     std.mem.swap(ir.UnionCase, &cases[0], &cases[1]);
@@ -12754,7 +12710,7 @@ test "zig_backend: unresolved mutable default IDs use declaration indices" {
     cases[1].type_ref = .{ .string = null };
     out.clearRetainingCapacity();
     try gen.emitUnionCdr(&u);
-    try testing.expect(has(out.items, "reserveEmheader(2, false)"));
+    try testing.expect(has(out.items, "beginMember(2, false, null)"));
     try testing.expect(!has(out.items, "4294967295"));
 }
 
@@ -13214,7 +13170,7 @@ test "zig_backend: a mutable view dispatches on member ids" {
     const s = out.items;
     const start = std.mem.indexOf(u8, s, "pub fn deserializeView").?;
     const body = s[start..];
-    try testing.expect(has(body, "const _em_end = try reader.readMutableDheader();"));
+    try testing.expect(has(body, "const _mutable = try reader.beginMutableRead();"));
     try testing.expect(has(body, "if (_seen[0]) return error.DuplicateMember; _seen[0] = true;"));
     try testing.expect(has(body, "var _opt_b: zidl_cdr.cdr_primitives.PrimitivesView = .{ .width = 4, .order = .little };"));
     try testing.expect(has(body, "if (reader.strict_validation and !_seen[0]) return error.MissingRequiredMember;"));

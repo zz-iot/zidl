@@ -2119,6 +2119,29 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Mutable struct and union framing: PL_CDR and PL_CDR2.
+    {
+        const mutable_step = b.step("test-mutable-wire", "Check mutable struct and union framing in both encoding versions");
+        test_step.dependOn(mutable_step);
+        const dir = "test/integration/mutable_wire/";
+        const gen_zig = gens.run();
+        gen_zig.addArgs(&.{ "-b", "zig", "-o" });
+        const zig_dir = gen_zig.addOutputDirectoryArg("mutable-wire-zig");
+        gen_zig.addFileArg(b.path(dir ++ "shapes.idl"));
+        const fixture = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "shapes.zig"),
+            .target = target,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const tests = b.addTest(.{ .name = "zidl-mutable-wire", .root_module = b.createModule(.{
+            .root_source_file = b.path(dir ++ "test.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings }, .{ .name = "fixture", .module = fixture } },
+        }) });
+        mutable_step.dependOn(&b.addRunArtifact(tests).step);
+    }
+
     // Optional member framing and scoped alignment.
     {
         const projection_step = b.step("test-optional-wire", "Check optional member framing and scoped alignment");

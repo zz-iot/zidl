@@ -338,6 +338,92 @@ pub fn Reader(comptime cfg: ReaderConfig) type {
             return end_pos <= self.data.len and self.pos < end_pos;
         }
 
+        // ── Mutable structs and unions (PL_CDR2 or PL_CDR) ────────────────────
+
+        /// A mutable aggregate's member list: it ends at its DHEADER's end on
+        /// XCDR2, and at PID_LIST_END on XCDR1 (`end` null).
+        pub const MutableReadFrame = struct { end: ?usize };
+
+        pub fn beginMutableRead(self: *Self) !MutableReadFrame {
+            if (self.version() == .xcdr1) return .{ .end = null };
+            return .{ .end = try self.readMutableDheader() };
+        }
+
+        /// A member's header: its value runs from the reader's position to
+        /// `end`. On XCDR1 the value has its own alignment origin
+        /// (`openMember` sets it).
+        pub const MemberHeader = struct {
+            member_id: u28,
+            must_understand: bool,
+            end: usize,
+            parameter: bool,
+        };
+
+        /// The next member of `frame`, or null after its last.
+        pub fn nextMember(self: *Self, frame: MutableReadFrame) !?MemberHeader {
+            if (frame.end) |end| {
+                if (!self.mutableHasMore(end)) return null;
+                const emh = try self.readEmheader();
+                return .{ .member_id = emh.member_id, .must_understand = emh.must_understand, .end = try self.emheaderEnd(emh), .parameter = false };
+            }
+            const p = (try framing.readParameter(self.data, &self.pos, self.order())) orelse return null;
+            return .{ .member_id = p.member_id, .must_understand = p.must_understand, .end = p.end, .parameter = true };
+        }
+
+        /// A member's value, bounded to its length. Close on success and
+        /// failure before closing any enclosing frame; success leaves the
+        /// reader after the member, skipping what wasn't read.
+        pub const MemberScope = struct {
+            reader: *Self,
+            parent: Self,
+            /// Where the value's bytes start in the parent's data, less the 4
+            /// the reader's alignment origin sits at.
+            base: usize,
+            end: usize,
+            complete: bool = true,
+
+            pub fn cancel(self: *MemberScope) void {
+                self.complete = false;
+            }
+
+            pub fn close(self: *MemberScope) void {
+                const consumed = self.base + self.reader.pos;
+                self.reader.* = self.parent;
+                self.reader.pos = if (self.complete) self.end else consumed;
+            }
+        };
+
+        /// Usage: defer scope.close(); errdefer scope.cancel();
+        pub fn openMember(self: *Self, h: MemberHeader) !MemberScope {
+            try framing.validateLimit(self.pos, self.data.len, h.end);
+            const parent = self.*;
+            if (!h.parameter) {
+                self.data = self.data[0..h.end];
+                return .{ .reader = self, .parent = parent, .base = 0, .end = h.end };
+            }
+            // The 4 bytes before the value are its header's length: the
+            // window starts there so the value's origin falls at 4.
+            const base = self.pos - 4;
+            self.data = self.data[base..h.end];
+            self.pos = 4;
+            return .{ .reader = self, .parent = parent, .base = base, .end = h.end };
+        }
+
+        /// Skips a mutable struct or union.
+        pub fn skipMutable(self: *Self) !void {
+            const frame = try self.beginMutableRead();
+            if (frame.end) |end| return self.seekTo(end);
+            while (try framing.readParameter(self.data, &self.pos, self.order())) |p| self.pos = p.end;
+        }
+
+        /// Whether a member's value was read to its end. XCDR1 lengths are
+        /// exact (§7.4.1.2), but XTypes 1.1 padded them to 4, and some
+        /// writers still do.
+        pub fn memberFullyRead(self: *const Self) bool {
+            if (self.pos == self.data.len) return true;
+            return self.version() == .xcdr1 and self.pos < self.data.len and self.data.len - self.pos < 4;
+        }
+
         pub fn emheaderEnd(self: *const Self, emh: EmHeader) !usize {
             return framing.memberEnd(self.pos, self.data.len, self.cap(), emh.lc, emh.payload_bytes);
         }

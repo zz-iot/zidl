@@ -44,6 +44,15 @@ module views {
         @optional long count;
     };
 
+    // In XCDR1, `samples` starts 4 mod 8: its doubles' padding depends on the
+    // member's own alignment origin.
+    @mutable
+    struct MutableWide {
+        octet lead;
+        sequence<double> samples;
+        string name;
+    };
+
     @final
     struct Base {
         string id;

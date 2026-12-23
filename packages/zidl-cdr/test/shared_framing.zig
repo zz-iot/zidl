@@ -140,7 +140,8 @@ test "all encapsulation IDs preserve endian, version, PL distinction and unused 
         zidl_cdr_writer_init_fixed(&w, &bytes, bytes.len, version);
         zidl_cdr_writer_set_byte_order(&w, order);
         try testing.expectEqual(@as(c_int, 0), zidl_cdr_write_encap_kind(&w, kind));
-        const base: u8 = if (version == 1) 0 else if (version == 3) 2 else if (kind == 0) 6 else if (kind == 1) 8 else 10;
+        // XCDR1 serializes a mutable top-level type as PL_CDR (XTypes 1.3 Table 35).
+        const base: u8 = if (version == 1) (if (kind == 2) 2 else 0) else if (version == 3) 2 else if (kind == 0) 6 else if (kind == 1) 8 else 10;
         try testing.expectEqualSlices(u8, &.{ 0, base + @as(u8, if (order == 0) 1 else 0), 0, 0 }, &bytes);
         try testing.expectEqual(@as(usize, 0), w.pos);
     };

@@ -115,7 +115,7 @@ fn finalFrame(version: cdr.XcdrVersion, order: Order) !void {
     try t.expectError(error.StringTooLong, V.FinalFrame.Builder.serialize(&c, &b));
 }
 
-fn mutableFrame(order: Order) !void {
+fn mutableFrame(version: cdr.XcdrVersion, order: Order) !void {
     var data = [_]u8{ 4, 3, 2, 1 };
     var weights = [_]f32{2.5};
     const v: V.MutableFrame = .{
@@ -130,14 +130,37 @@ fn mutableFrame(order: Order) !void {
         .nested = .{ .id = 7, .label = "deep", .weights = .{ .count = 1 } },
         .count = 31,
     };
-    const want = try expected(V.MutableFrame, .xcdr2, order, v);
+    const want = try expected(V.MutableFrame, version, order, v);
     defer t.allocator.free(want);
     var buf: [4096]u8 = undefined;
-    const w = try build(V.MutableFrame, &buf, .xcdr2, order, &b);
+    const w = try build(V.MutableFrame, &buf, version, order, &b);
     try fill(u8, b.data, &data);
     try fill(f32, b.nested.weights, &weights);
     b.commit();
     try t.expectEqualSlices(u8, want, w.bytes());
+}
+
+// In XCDR1 the doubles' reservation is padded from `samples`' own origin.
+fn mutableWide(version: cdr.XcdrVersion, order: Order) !void {
+    var samples = [_]f64{ 1.5, -2.25, 1e300 };
+    const v: V.MutableWide = .{ .lead = 0xa5, .samples = .{ ._length = 3, ._maximum = 3, ._buffer = &samples }, .name = "wide" };
+    var b: V.MutableWide.Builder = .{ .lead = 0xa5, .samples = .{ .count = 3 }, .name = "wide" };
+    const want = try expected(V.MutableWide, version, order, v);
+    defer t.allocator.free(want);
+    var buf: [4096]u8 = undefined;
+    const w = try build(V.MutableWide, &buf, version, order, &b);
+    try fill(f64, b.samples, &samples);
+    b.commit();
+    try t.expectEqualSlices(u8, want, w.bytes());
+    // The reader aligns independently of the writer: misplaced doubles show.
+    var r = try cdr.CdrReader.init(w.bytes());
+    var view: V.MutableWide.View = .{};
+    try V.MutableWide.deserializeView(&view, &r, t.allocator);
+    defer view.deinit(t.allocator);
+    var got: [3]f64 = undefined;
+    view.samples.copyTo(std.mem.sliceAsBytes(&got));
+    try t.expectEqualSlices(f64, &samples, &got);
+    try t.expectEqualStrings("wide", view.name);
 }
 
 fn derived(version: cdr.XcdrVersion, order: Order) !void {
@@ -206,8 +229,8 @@ test "a builder writes the struct's bytes: final, mutable, derived and keyed, bo
             try derived(version, order);
             try keyed(version, order);
             try bounded(version);
+            try mutableFrame(version, order);
+            try mutableWide(version, order);
         }
-        // XCDR1 has no ordinary mutable encoding.
-        try mutableFrame(order);
     }
 }

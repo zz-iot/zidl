@@ -14,6 +14,18 @@ const FailingWriter = struct {
     pub fn reserveEmheader(_: *@This(), _: u28, _: bool) !usize {
         return 0;
     }
+    pub fn beginMutable(_: *@This()) !usize {
+        return 0;
+    }
+    pub fn beginMember(_: *@This(), _: u28, _: bool, _: ?u2) !usize {
+        return 0;
+    }
+    pub fn finishMutable(_: *@This(), _: usize) !void {
+        return error.PatchFailure;
+    }
+    pub fn finishMember(_: *@This(), _: usize) !void {
+        return error.PatchFailure;
+    }
     pub fn writeI32(_: *@This(), _: i32) !void {}
     pub fn writeU32(_: *@This(), _: u32) !void {}
     pub fn writeString(_: *@This(), _: []const u8) !void {}
