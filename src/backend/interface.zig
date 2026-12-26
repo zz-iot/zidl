@@ -382,6 +382,26 @@ pub const Options = struct {
         return self.unsupportedMember(language, hit.qualified_name, hit.member, "a type that contains itself through @external is not supported yet", error.UnsupportedExternalMember);
     }
 
+    /// Fails generation at the first `@external` struct member or union case
+    /// in `spec`, for an output that does not support them yet.
+    pub fn rejectExternal(self: Options, spec: *const ir.Spec, language: []const u8, reason: []const u8) anyerror!void {
+        return self.rejectExternalIn(spec.items, language, reason);
+    }
+
+    fn rejectExternalIn(self: Options, items: []const ir.ModuleItem, language: []const u8, reason: []const u8) anyerror!void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.rejectExternalIn(m.items, language, reason),
+            .type_decl => |td| switch (td) {
+                .struct_ => |s| for (s.members) |m| if (m.annotations.is_external)
+                    return self.unsupportedMember(language, s.qualified_name, m.name, reason, error.UnsupportedExternalMember),
+                .union_ => |u| for (u.cases) |c| if (c.annotations.is_external)
+                    return self.unsupportedMember(language, u.qualified_name, c.name, reason, error.UnsupportedExternalMember),
+                else => {},
+            },
+            .const_ => {},
+        };
+    }
+
     pub fn checkMemberNames(
         self: Options,
         language: []const u8,

@@ -9,6 +9,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C holds `@external` members as pointers.** A struct or union is pointed at
+  by its tag, so the XTypes TypeObject IDL now generates and compiles in C,
+  split files included. An optional external member is absent when NULL and
+  takes no `_present` bit; `_free` frees external members, decoding allocates
+  them, and serializing an unset non-optional one fails with
+  `ZIDL_CDR_INVALID`. Rust and Python `--generate-interfaces` bindings, which
+  share C's layout, reject external members.
 - **`@external` members.** A type may contain itself through one (XTypes 1.3
   §7.2.2.4.9), so the XTypes TypeObject IDL now generates; a member of a type
   not yet complete that is neither external nor a sequence's element is an

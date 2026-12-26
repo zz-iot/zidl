@@ -84,13 +84,37 @@ test "backends that hold @external members by value refuse a type that contains 
     try az.analyze(&spec);
     var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
-    for ([_][]const u8{ "c", "cpp", "rust" }, [_][]const u8{ "C", "C++", "Rust" }) |id, language| {
+    for ([_][]const u8{ "cpp", "rust" }, [_][]const u8{ "C++", "Rust" }) |id, language| {
         const be = (try findByLanguageId(alloc, id)).?;
         defer be.deinit();
         var buf: [256]u8 = undefined;
         var diag: std.Io.Writer = .fixed(&buf);
         try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "list", .diagnostic = &diag }));
         const want = try std.fmt.allocPrint(alloc, "{s}: List.next: a type that contains itself through @external is not supported yet.", .{language});
+        defer alloc.free(want);
+        try std.testing.expectEqualStrings(want, diag.buffered());
+    }
+}
+
+test "C ABI bindings over the C layout reject @external members" {
+    const alloc = std.testing.allocator;
+    const ir = @import("../ir/root.zig");
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var p = @import("../parser.zig").Parser.init("struct Leaf { long v; }; union Pick switch (long) { case 1: @external Leaf big; };", arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try @import("../semantic/root.zig").Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    for ([_][]const u8{ "rust", "python" }, [_][]const u8{ "Rust", "Python" }) |id, language| {
+        const be = (try findByLanguageId(alloc, id)).?;
+        defer be.deinit();
+        var buf: [256]u8 = undefined;
+        var diag: std.Io.Writer = .fixed(&buf);
+        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "pick", .generate_interfaces = true, .diagnostic = &diag }));
+        const want = try std.fmt.allocPrint(alloc, "{s}: Pick.big: the C ABI bindings (--generate-interfaces) do not support @external members yet.", .{language});
         defer alloc.free(want);
         try std.testing.expectEqualStrings(want, diag.buffered());
     }

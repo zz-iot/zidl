@@ -67,6 +67,7 @@ pub const PythonBackend = struct {
         }
 
         if (opts.generate_interfaces) {
+            try opts.rejectExternal(spec, "Python", "the C ABI bindings (--generate-interfaces) do not support @external members yet");
             var c_buf = std.ArrayList(u8).empty;
             defer c_buf.deinit(self.alloc);
             try python_capi.generateCSource(self.alloc, spec, opts, &c_buf);

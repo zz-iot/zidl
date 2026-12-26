@@ -66,7 +66,7 @@ pub const CBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *CBackend = @ptrCast(@alignCast(ctx));
-        try opts.rejectExternalCycle(self.alloc, spec, "C");
+        if (viewsEnabledC(opts)) try opts.rejectExternal(spec, "C", "views and builders (--generate-views) do not support @external members yet");
         if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -573,7 +573,7 @@ const Generator = struct {
 
         var opt_count: u32 = 0;
         for (s.members) |m| {
-            if (m.annotations.is_optional) {
+            if (hasPresentBit(m)) {
                 opt_count += 1;
             }
         }
@@ -597,7 +597,10 @@ const Generator = struct {
             try self.write("    uint64_t _present;\n");
         }
         for (s.members) |m| {
-            try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
+            if (m.annotations.is_external) {
+                if (m.annotations.default_value != null) return self.opts.unsupportedMember("C", s.qualified_name, m.name, "an @external member takes no @default", error.UnsupportedExternalMember);
+                try self.emitExternalMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
+            } else try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
         }
         if (was_forward_declared) {
             try self.write("};\n\n");
@@ -607,7 +610,7 @@ const Generator = struct {
 
         if (has_optional) {
             for (s.members, 0..) |m, idx| {
-                if (!m.annotations.is_optional) continue;
+                if (!hasPresentBit(m)) continue;
                 const bit_idx = optBitIdxForMember(s.*, idx);
                 try self.print(
                     "#define {s}_has_{s}(p)   ((p)->_present & (1ULL << {d}u))\n",
@@ -861,7 +864,9 @@ const Generator = struct {
         try self.print("    {s}{s}_d;\n", .{ disc_c, ptrSep(disc_c) });
         try self.write("    union {\n");
         for (u.cases) |cas| {
-            try self.emitMemberDecl(cas.type_ref, cas.name, cas.dimensions, "        ");
+            if (cas.annotations.is_external) {
+                try self.emitExternalMemberDecl(cas.type_ref, cas.name, cas.dimensions, "        ");
+            } else try self.emitMemberDecl(cas.type_ref, cas.name, cas.dimensions, "        ");
         }
         try self.write("    } _u;\n");
         if (was_forward_declared) {
@@ -1536,6 +1541,39 @@ const Generator = struct {
         try self.write(";\n");
     }
 
+    /// An `@external` member: a pointer to its value (IDL4 to C++ 1.0 Table
+    /// C.5), NULL until set. A struct or union is named by its tag, so a
+    /// type may point at itself or at one declared later.
+    fn emitExternalMemberDecl(self: *Generator, type_ref: ir.TypeRef, name: []const u8, dims: []const u64, indent: []const u8) !void {
+        const pointee: []u8 = switch (type_ref) {
+            .string => |bound| if (bound != null) try self.alloc.dupe(u8, "char") else try self.typeRefToC(type_ref),
+            .wstring => |bound| if (bound != null) try self.alloc.dupe(u8, "uint16_t") else try self.typeRefToC(type_ref),
+            .named => |td| switch (td) {
+                .struct_, .union_ => blk: {
+                    const c = try self.prefixedCName(ir.typeDeclQualifiedName(td));
+                    defer self.alloc.free(c);
+                    break :blk try std.fmt.allocPrint(self.alloc, "struct {s}_s", .{c});
+                },
+                else => try self.typeRefToC(type_ref),
+            },
+            else => try self.typeRefToC(type_ref),
+        };
+        defer self.alloc.free(pointee);
+        // A bounded string is a char array, one more dimension.
+        const string_len: ?u64 = switch (type_ref) {
+            .string, .wstring => |bound| if (bound) |n| n + 1 else null,
+            else => null,
+        };
+        if (dims.len == 0 and string_len == null) {
+            try self.print("{s}{s}{s}*{s};\n", .{ indent, pointee, ptrSep(pointee), name });
+            return;
+        }
+        try self.print("{s}{s}{s}(*{s})", .{ indent, pointee, ptrSep(pointee), name });
+        for (dims) |d| try self.print("[{d}]", .{d});
+        if (string_len) |n| try self.print("[{d}]", .{n});
+        try self.write(";\n");
+    }
+
     // ── Type-ref → C type string ──────────────────────────────────────────────
 
     /// Convert a `TypeRef` to its C type expression string.
@@ -1742,9 +1780,23 @@ fn memberIdAtC(m: ir.StructMember, idx: usize) u32 {
 fn optBitIdxForMember(s: ir.Struct, target_idx: usize) u32 {
     var count: u32 = 0;
     for (s.members[0..target_idx]) |m| {
-        if (m.annotations.is_optional) count += 1;
+        if (hasPresentBit(m)) count += 1;
     }
     return count;
+}
+
+/// Whether struct member `m` has a bit in `_present`: an optional member,
+/// unless it is external, which is absent when NULL (IDL4 to C++ 1.0 Table
+/// D.5: external and optional maps as external).
+fn hasPresentBit(m: ir.StructMember) bool {
+    return m.annotations.is_optional and !m.annotations.is_external;
+}
+
+/// Whether struct member or union case `m` owns heap memory its `_free`
+/// releases. An external one always does; deciding it first also keeps
+/// these checks from following a type that contains itself.
+fn memberOwnsHeap(m: anytype) bool {
+    return m.annotations.is_external or typeRefHasSequence(m.type_ref);
 }
 
 /// Re-escape a decoded string value for embedding in a C/C++ string literal.
@@ -1825,7 +1877,7 @@ fn structHasSequenceFields(s: *const ir.Struct) bool {
         }
     }
     for (s.members) |m| {
-        if (typeRefHasSequence(m.type_ref)) return true;
+        if (memberOwnsHeap(m)) return true;
     }
     return false;
 }
@@ -1869,7 +1921,7 @@ fn typeRefHasSequence(tr: ir.TypeRef) bool {
 /// switch had no `.union_` arm at all.
 fn unionHasSequenceFields(u: *const ir.Union) bool {
     for (u.cases) |cas| {
-        if (typeRefHasSequence(cas.type_ref)) return true;
+        if (memberOwnsHeap(cas)) return true;
     }
     return false;
 }
@@ -1898,7 +1950,7 @@ fn structHasDefault(s: *const ir.Struct) bool {
     }
     for (s.members) |m| {
         if (m.annotations.default_value != null) return true;
-        if (typeRefHasStructDefault(m.type_ref)) return true;
+        if (!m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) return true;
     }
     return false;
 }
@@ -1922,7 +1974,7 @@ fn structHasOwnedFields(s: *const ir.Struct) bool {
         }
     }
     for (s.members) |m| {
-        if (typeRefHasOwnedFields(m.type_ref)) return true;
+        if (m.annotations.is_external or typeRefHasOwnedFields(m.type_ref)) return true;
     }
     return false;
 }
@@ -1956,7 +2008,7 @@ fn structHasStringDefault(s: *const ir.Struct) bool {
                 else => {},
             }
         }
-        if (typeRefHasStringDefault(m.type_ref)) return true;
+        if (!m.annotations.is_external and typeRefHasStringDefault(m.type_ref)) return true;
     }
     return false;
 }
@@ -1988,7 +2040,7 @@ fn structHasNonOptionalStringDefault(s: *const ir.Struct) bool {
                 }
             }
         }
-        if (typeRefHasNonOptionalStringDefault(m.type_ref)) return true;
+        if (!m.annotations.is_external and typeRefHasNonOptionalStringDefault(m.type_ref)) return true;
     }
     return false;
 }
@@ -2252,12 +2304,13 @@ const CdrGenerator = struct {
             const member_id: u32 = memberIdAtC(m, idx);
             const mu: u8 = if (m.annotations.wireMustUnderstand()) 1 else 0;
             const lc: u8 = lcForCTypeRef(m.type_ref, m.dimensions) orelse 4;
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            const access = try self.memberWriteAccess(m);
             defer self.alloc.free(access);
             if (m.annotations.is_optional) {
                 // @mutable + @optional: an absent member has no member header.
-                const bit_idx = optBitIdxForMember(field.owner.*, idx);
-                try self.printI("if (_v->_present & (1ULL << {d}u)) {{\n", .{bit_idx});
+                const present = try self.presentCond(field.owner.*, m, idx);
+                defer self.alloc.free(present);
+                try self.printI("if ({s}) {{\n", .{present});
                 self.indent_depth += 1;
             }
             try cdr_skip.emitMemberWrite(self, idx, member_id, mu, lc, m, access);
@@ -2313,7 +2366,15 @@ const CdrGenerator = struct {
         try self.writeI("if (_rc) return _rc;\n");
 
         try self.printI("if (_present) _rc = {s}_optional_read_value_{d}{s}(_r, _v);\n", .{ c_name, id, suffix });
-        try self.printI("else _v->_present &= ~(1ULL << {d}u);\n", .{optBitIdxForMember(field.owner.*, field.index)});
+        if (m.annotations.is_external) {
+            try self.writeI("else {\n");
+            self.indent_depth += 1;
+            const ptr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            defer self.alloc.free(ptr);
+            try self.emitFreeExternal(m.type_ref, m.dimensions, ptr);
+            self.indent_depth -= 1;
+            try self.writeI("}\n");
+        } else try self.printI("else _v->_present &= ~(1ULL << {d}u);\n", .{optBitIdxForMember(field.owner.*, field.index)});
         try self.writeI("zidl_cdr_end_optional_read(_r, &_scope);\n");
         try self.writeI("return _rc;\n");
         try self.write("}\n\n");
@@ -2331,7 +2392,7 @@ const CdrGenerator = struct {
         else
             try std.fmt.allocPrint(self.alloc, "const {s}", .{owner});
         defer self.alloc.free(owner_type);
-        const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        const access = if (m.annotations.is_external) try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name}) else try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
         defer self.alloc.free(access);
         try self.print("static int {s}_optional_write_value_{d}{s}(ZidlCdrWriter *_w, {s} *_v) {{\n", .{ c_name, id, suffix, owner_type });
         try self.writeI("int _rc = 0; (void)_rc;\n");
@@ -2340,7 +2401,9 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
         try self.print("static int {s}_optional_write_{d}{s}(ZidlCdrWriter *_w, {s} *_v) {{\n", .{ c_name, id, suffix, owner_type });
         try self.writeI("ZidlCdrOptionalWrite _scope;\n");
-        try self.printI("bool _present = (_v->_present & (1ULL << {d}u)) != 0;\n", .{optBitIdxForMember(field.owner.*, field.index)});
+        const present = try self.presentCond(field.owner.*, m, field.index);
+        defer self.alloc.free(present);
+        try self.printI("bool _present = {s};\n", .{present});
         // Nothing reserved for an absent member: its loan data is NULL.
         if (self.builderReserves(m)) try self.printI("if (!_present) memset(&{s}, 0, sizeof {s});\n", .{ access, access });
         try self.printI("int _rc = zidl_cdr_begin_optional_write(_w, {d}, {d}, _present, &_scope);\n", .{ id, @intFromBool(m.annotations.wireMustUnderstand()) });
@@ -2697,7 +2760,7 @@ const CdrGenerator = struct {
                 try self.closeWireField(field, true);
                 continue;
             }
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            const access = try self.memberWriteAccess(m);
             defer self.alloc.free(access);
             try self.emitStructMemberWrite(m, access);
 
@@ -2734,7 +2797,7 @@ const CdrGenerator = struct {
         if (mutable) {
             try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
             for (wire_fields) |field| {
-                if (!field.member.annotations.is_optional or optBitIdxForMember(field.owner.*, @intCast(field.index)) != 0) continue;
+                if (!hasPresentBit(field.member.*) or optBitIdxForMember(field.owner.*, @intCast(field.index)) != 0) continue;
                 try self.openWireField(field, false, true);
                 try self.writeI("_v->_present = 0;\n");
                 try self.closeWireField(field, true);
@@ -2750,22 +2813,14 @@ const CdrGenerator = struct {
                 try self.printI("case {d}: {{\n", .{member_id});
                 self.indent_depth += 1;
                 try self.openWireField(field, false, false);
-                if (m.annotations.is_optional) {
+                if (hasPresentBit(m)) {
                     // @mutable + @optional: receiving the EMHEADER means the field is present.
                     // Zero it first so a partial read stays freeable.
                     const bit_idx = optBitIdxForMember(field.owner.*, idx);
                     try self.printI("memset(&_v->{s}, 0, sizeof(_v->{s}));\n", .{ m.name, m.name });
                     try self.printI("_v->_present |= (1ULL << {d}u);\n", .{bit_idx});
                 }
-                {
-                    const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-                    defer self.alloc.free(lval);
-                    if (m.dimensions.len > 0) {
-                        try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-                    } else {
-                        try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-                    }
-                }
+                try self.emitReadMember(m);
                 try self.writeI("break;\n");
 
                 try self.closeWireField(field, false);
@@ -2781,12 +2836,13 @@ const CdrGenerator = struct {
             try self.writeI("}\n"); // switch
             self.indent_depth -= 1;
             try self.writeI("}\n"); // while
+            try self.emitExternalDefaultsC(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         } else {
             try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
             for (wire_fields) |field| {
-                if (!field.member.annotations.is_optional or optBitIdxForMember(field.owner.*, @intCast(field.index)) != 0) continue;
+                if (!hasPresentBit(field.member.*) or optBitIdxForMember(field.owner.*, @intCast(field.index)) != 0) continue;
                 try self.openWireField(field, false, true);
                 try self.writeI("_v->_present = 0;\n");
                 try self.closeWireField(field, true);
@@ -2811,16 +2867,11 @@ const CdrGenerator = struct {
                     try self.closeWireField(field, true);
                     continue;
                 }
-                const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-                defer self.alloc.free(lval);
-                if (m.dimensions.len > 0) {
-                    try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-                } else {
-                    try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-                }
+                try self.emitReadMember(m);
 
                 try self.closeWireField(field, true);
             }
+            if (appendable) try self.emitExternalDefaultsC(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         }
@@ -2841,7 +2892,7 @@ const CdrGenerator = struct {
     fn emitStructFns(self: *CdrGenerator, s: *const ir.Struct) !void {
         var opt_count: u32 = 0;
         for (s.members) |m| {
-            if (m.annotations.is_optional) {
+            if (hasPresentBit(m)) {
                 opt_count += 1;
             }
         }
@@ -3043,10 +3094,18 @@ const CdrGenerator = struct {
         } else {
             var any = false;
             for (s.members, 0..) |m, idx| {
-                if (!typeRefHasSequence(m.type_ref)) continue;
+                if (!memberOwnsHeap(m)) continue;
                 any = true;
                 try self.printI("if (_want & (1ull << {d})) {{\n", .{idx});
                 self.indent_depth += 1;
+                if (m.annotations.is_external) {
+                    const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                    defer self.alloc.free(lval);
+                    try self.emitFreeExternal(m.type_ref, m.dimensions, lval);
+                    self.indent_depth -= 1;
+                    try self.writeI("}\n");
+                    continue;
+                }
                 if (m.annotations.is_optional) {
                     const bit_idx = optBitIdxForMember(s.*, idx);
                     try self.printI("if (_v->_present & (1ULL << {d}u)) {{\n", .{bit_idx});
@@ -3149,7 +3208,7 @@ const CdrGenerator = struct {
                 const case_member_id: u32 = cas.annotations.memberId(@intCast(cas_idx + 1));
                 try self.emitUnionCaseLabelLinesC(u.discriminant, cas);
                 self.indent_depth += 1;
-                const access = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
+                const access = try self.caseWriteAccess(cas);
                 defer self.alloc.free(access);
                 const lc: u8 = lcForCTypeRef(cas.type_ref, cas.dimensions) orelse 4;
                 try self.printI("{{ ZidlCdrMemberWrite _em_c{d};\n", .{cas_idx});
@@ -3190,13 +3249,11 @@ const CdrGenerator = struct {
                 if (isDefaultUnionCase(cas)) has_default = true;
                 try self.emitUnionCaseLabelLinesC(u.discriminant, cas);
                 self.indent_depth += 1;
+                const access = try self.caseWriteAccess(cas);
+                defer self.alloc.free(access);
                 if (cas.dimensions.len > 0) {
-                    const access = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
-                    defer self.alloc.free(access);
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
-                    defer self.alloc.free(access);
                     try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
                 }
                 try self.writeI("break;\n");
@@ -3252,14 +3309,19 @@ const CdrGenerator = struct {
                 // C output is caller-initialized and freeable even if this arm
                 // fails part-way. Never change its discriminator again afterward.
                 try self.writeI("memset(&_v->_u,0,sizeof(_v->_u)); _v->_d=_disc;\n");
-                const lval = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
+                const lval = try self.caseReadLval(cas);
                 defer self.alloc.free(lval);
                 if (cas.dimensions.len > 0) try self.emitReadArray(cas.type_ref, cas.name, lval, cas.dimensions, 0) else try self.emitReadForTypeRef(cas.type_ref, cas.name, lval);
                 try self.writeI("_seen_value=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
             }
             try self.writeI(cdr_skip.unknown_member ++ "}\n");
             self.indent_depth -= 1;
-            try self.writeI("}\nif (!_seen_disc) return ZIDL_CDR_INVALID;\nif (!_seen_value) { memset(&_v->_u,0,sizeof(_v->_u)); _v->_d=_disc; }\nreturn ZIDL_CDR_OK;\n");
+            try self.writeI("}\nif (!_seen_disc) return ZIDL_CDR_INVALID;\nif (!_seen_value) {\n");
+            self.indent_depth += 1;
+            try self.writeI("memset(&_v->_u,0,sizeof(_v->_u)); _v->_d=_disc;\n");
+            try self.emitMissingExternalCase(u);
+            self.indent_depth -= 1;
+            try self.writeI("}\nreturn ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         } else {
             try self.writeI("int _rc;\n");
@@ -3281,13 +3343,11 @@ const CdrGenerator = struct {
                 if (isDefaultUnionCase(cas)) has_default = true;
                 try self.emitUnionCaseLabelLinesC(u.discriminant, cas);
                 self.indent_depth += 1;
+                const lval = try self.caseReadLval(cas);
+                defer self.alloc.free(lval);
                 if (cas.dimensions.len > 0) {
-                    const lval = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
-                    defer self.alloc.free(lval);
                     try self.emitReadArray(cas.type_ref, cas.name, lval, cas.dimensions, 0);
                 } else {
-                    const lval = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
-                    defer self.alloc.free(lval);
                     try self.emitReadForTypeRef(cas.type_ref, cas.name, lval);
                 }
                 try self.writeI("break;\n");
@@ -3910,9 +3970,47 @@ const CdrGenerator = struct {
         try self.writeI("}\n");
     }
 
+    /// Frees external member `ptr` (an lvalue of its pointer) and what its
+    /// value owns, leaving it NULL.
+    fn emitFreeExternal(self: *CdrGenerator, tr: ir.TypeRef, dims: []const u64, ptr: []const u8) anyerror!void {
+        try self.printI("if ({s}) {{\n", .{ptr});
+        self.indent_depth += 1;
+        if (typeRefHasSequence(tr)) {
+            const value = try std.fmt.allocPrint(self.alloc, "(*{s})", .{ptr});
+            defer self.alloc.free(value);
+            if (dims.len > 0) {
+                try self.emitFreeArrayElementsGeneral(tr, value, dims, 0);
+            } else try self.emitFreeTypeRefGeneral(tr, value, 0);
+        }
+        try self.printI("zidl_cdr_free({s}, sizeof *{s});\n", .{ ptr, ptr });
+        try self.printI("{s} = NULL;\n", .{ptr});
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    /// Gives external member `ptr` a zeroed value when it has none.
+    fn emitAllocExternal(self: *CdrGenerator, ptr: []const u8) !void {
+        try self.printI("if (!{s}) {{\n", .{ptr});
+        self.indent_depth += 1;
+        try self.printI("{s} = zidl_cdr_alloc(sizeof *{s});\n", .{ ptr, ptr });
+        try self.printI("if (!{s}) {{\n", .{ptr});
+        self.indent_depth += 1;
+        try self.emitReturnRc("ZIDL_CDR_OVERFLOW");
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+        try self.printI("memset({s}, 0, sizeof *{s});\n", .{ ptr, ptr });
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    /// Reads struct member `m` of `_v` in place; an external one into its
+    /// value, allocated if need be.
     fn emitReadMember(self: *CdrGenerator, m: ir.StructMember) anyerror!void {
-        const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        const ptr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        defer self.alloc.free(ptr);
+        const lval = if (m.annotations.is_external) try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name}) else try self.alloc.dupe(u8, ptr);
         defer self.alloc.free(lval);
+        if (m.annotations.is_external) try self.emitAllocExternal(ptr);
         if (m.dimensions.len > 0) {
             try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
         } else {
@@ -3920,7 +4018,91 @@ const CdrGenerator = struct {
         }
     }
 
+    /// How struct member `m` of `_v` is reached for writing: an external one
+    /// through its pointer, after a check that a non-optional one is set
+    /// (XTypes 1.3 §7.3.1.2.1.4).
+    pub fn memberWriteAccess(self: *CdrGenerator, m: ir.StructMember) ![]u8 {
+        if (!m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        if (!m.annotations.is_optional) {
+            try self.printI("if (!_v->{s}) {{\n", .{m.name});
+            self.indent_depth += 1;
+            try self.emitReturnRc("ZIDL_CDR_INVALID");
+            self.indent_depth -= 1;
+            try self.writeI("}\n");
+        }
+        return std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
+    }
+
+    /// How union case `cas` of `_v` is reached for writing: an external one
+    /// through its pointer, which must be set.
+    fn caseWriteAccess(self: *CdrGenerator, cas: ir.UnionCase) ![]u8 {
+        if (!cas.annotations.is_external) return std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
+        try self.printI("if (!_v->_u.{s}) {{\n", .{cas.name});
+        self.indent_depth += 1;
+        try self.emitReturnRc("ZIDL_CDR_INVALID");
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+        return std.fmt.allocPrint(self.alloc, "(*_v->_u.{s})", .{cas.name});
+    }
+
+    /// Where union case `cas` of `_v` is read to: an external one into its
+    /// value, allocated if need be.
+    fn caseReadLval(self: *CdrGenerator, cas: ir.UnionCase) ![]u8 {
+        const ptr = try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
+        if (!cas.annotations.is_external) return ptr;
+        defer self.alloc.free(ptr);
+        try self.emitAllocExternal(ptr);
+        return std.fmt.allocPrint(self.alloc, "(*{s})", .{ptr});
+    }
+
+    /// A mutable union whose selected external case the data left out
+    /// gives that case its zero value: it is never NULL once read.
+    fn emitMissingExternalCase(self: *CdrGenerator, u: *const ir.Union) !void {
+        var any = false;
+        for (u.cases) |cas| any = any or cas.annotations.is_external;
+        if (!any) return;
+        try self.printI("switch ({s}_v->_d) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
+        var has_default = false;
+        // Every case is listed, so an external default case takes only the
+        // discriminators no other case does.
+        for (u.cases) |cas| {
+            if (isDefaultUnionCase(cas)) has_default = true;
+            try self.emitUnionCaseLabelLinesC(u.discriminant, cas);
+            self.indent_depth += 1;
+            if (cas.annotations.is_external) {
+                const lval = try self.caseReadLval(cas);
+                self.alloc.free(lval);
+            }
+            try self.writeI("break;\n");
+            self.indent_depth -= 1;
+        }
+        if (!has_default) try self.writeI("default: break;\n");
+        try self.writeI("}\n");
+    }
+
+    /// The C condition for optional member `m` (at `idx` of `owner`) being present.
+    fn presentCond(self: *CdrGenerator, owner: ir.Struct, m: ir.StructMember, idx: usize) ![]u8 {
+        if (m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "_v->{s} != NULL", .{m.name});
+        return std.fmt.allocPrint(self.alloc, "(_v->_present & (1ULL << {d}u)) != 0", .{optBitIdxForMember(owner, idx)});
+    }
+
+    /// A non-optional external member the data left out (an appendable or
+    /// mutable struct's) takes its zero value, in an allocation of its own:
+    /// it is never NULL once read.
+    fn emitExternalDefaultsC(self: *CdrGenerator, wire_fields: []const canonical.Field) !void {
+        for (wire_fields) |field| {
+            const m = field.member.*;
+            if (!m.annotations.is_external or m.annotations.is_optional) continue;
+            try self.openWireField(field, false, true);
+            const ptr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            defer self.alloc.free(ptr);
+            try self.emitAllocExternal(ptr);
+            try self.closeWireField(field, true);
+        }
+    }
+
     fn emitReadPresentMember(self: *CdrGenerator, m: ir.StructMember, bit_idx: u32) anyerror!void {
+        if (m.annotations.is_external) return self.emitReadMember(m);
         if (m.annotations.is_optional) {
             try self.printI("memset(&_v->{s}, 0, sizeof(_v->{s}));\n", .{ m.name, m.name });
             try self.printI("_v->_present |= (1ULL << {d}u);\n", .{bit_idx});
@@ -4265,7 +4447,7 @@ const CdrGenerator = struct {
         for (s.members, 0..) |m, idx| {
             if (m.annotations.default_value) |dv| {
                 try self.emitMemberDefaultAssign(s, m, idx, dv, true);
-            } else if (!m.annotations.is_optional and typeRefHasStructDefault(m.type_ref)) {
+            } else if (!m.annotations.is_optional and !m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) {
                 const field_expr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
                 defer self.alloc.free(field_expr);
                 try self.emitNestedStructDefault(field_expr, m.type_ref, m.dimensions, 0);
@@ -4295,7 +4477,7 @@ const CdrGenerator = struct {
         for (s.members, 0..) |m, idx| {
             if (m.annotations.default_value) |dv| {
                 try self.emitMemberDefaultAssign(s, m, idx, dv, false);
-            } else if (typeRefHasStructDefault(m.type_ref)) {
+            } else if (!m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) {
                 const field_expr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
                 defer self.alloc.free(field_expr);
                 if (m.annotations.is_optional) {
@@ -4335,6 +4517,12 @@ const CdrGenerator = struct {
             }
         }
         for (s.members, 0..) |m, idx| {
+            if (m.annotations.is_external) {
+                const lval = try std.fmt.allocPrint(self.alloc, "v->{s}", .{m.name});
+                defer self.alloc.free(lval);
+                try self.emitFreeExternal(m.type_ref, m.dimensions, lval);
+                continue;
+            }
             if (!typeRefHasSequence(m.type_ref)) continue;
             const needs_guard = m.annotations.is_optional;
             if (needs_guard) {
@@ -4380,7 +4568,11 @@ const CdrGenerator = struct {
             // running the default string case's free() on a non-pointer.
             try self.emitUnionCaseLabelLinesC(u.discriminant, cas);
             self.indent_depth += 1;
-            if (typeRefHasSequence(cas.type_ref)) {
+            if (cas.annotations.is_external) {
+                const access = try std.fmt.allocPrint(self.alloc, "v->_u.{s}", .{cas.name});
+                defer self.alloc.free(access);
+                try self.emitFreeExternal(cas.type_ref, cas.dimensions, access);
+            } else if (typeRefHasSequence(cas.type_ref)) {
                 const access = try std.fmt.allocPrint(self.alloc, "v->_u.{s}", .{cas.name});
                 defer self.alloc.free(access);
                 if (cas.dimensions.len > 0) {
@@ -4899,11 +5091,11 @@ fn collectHeaderDeps(
     switch (td) {
         .struct_ => |s| {
             if (s.base) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
-            for (s.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
+            for (s.members) |m| if (externalTag(m) == null) try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
         },
         .union_ => |u| {
             try collectTypeRefDeps(alloc, u.discriminant, my_stem, out_set);
-            for (u.cases) |c| try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
+            for (u.cases) |c| if (externalTag(c) == null) try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
         },
         .exception => |e| {
             for (e.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
@@ -4921,6 +5113,34 @@ fn collectHeaderDeps(
             if (bs.base) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
         },
         .bitmask, .enum_, .native => {},
+    }
+}
+
+/// The struct or union an external member or case points at by its tag,
+/// which its header needs no include for: two types may point at each other.
+fn externalTag(m: anytype) ?ir.TypeDecl {
+    if (!m.annotations.is_external) return null;
+    return switch (m.type_ref) {
+        .named => |td| switch (td) {
+            .struct_, .union_ => td,
+            else => null,
+        },
+        else => null,
+    };
+}
+
+/// The headers a type's `_cdr.c` needs beyond its own: those of the types its
+/// external members point at by tag.
+fn collectExternalSourceDeps(
+    alloc: std.mem.Allocator,
+    td: ir.TypeDecl,
+    my_stem: []const u8,
+    out_set: *std.StringHashMapUnmanaged(void),
+) !void {
+    switch (td) {
+        .struct_ => |s| for (s.members) |m| if (externalTag(m)) |t| try addNamedDep(alloc, ir.typeDeclQualifiedName(t), my_stem, out_set),
+        .union_ => |u| for (u.cases) |c| if (externalTag(c)) |t| try addNamedDep(alloc, ir.typeDeclQualifiedName(t), my_stem, out_set),
+        else => {},
     }
 }
 
@@ -5093,6 +5313,24 @@ fn generateTypeCdrSource(
     var gen = CdrGenerator{ .alloc = alloc, .opts = opts, .out = out };
     try gen.print("/* Generated by zidl from {s}.idl — DO NOT EDIT */\n\n", .{opts.input_stem});
     try gen.print("#include \"{s}.h\"\n", .{type_stem});
+    var external_deps: std.StringHashMapUnmanaged(void) = .empty;
+    defer {
+        var it = external_deps.keyIterator();
+        while (it.next()) |k| alloc.free(k.*);
+        external_deps.deinit(alloc);
+    }
+    try collectExternalSourceDeps(alloc, td, type_stem, &external_deps);
+    const dep_names = try alloc.alloc([]const u8, external_deps.count());
+    defer alloc.free(dep_names);
+    var dep_it = external_deps.keyIterator();
+    var n: usize = 0;
+    while (dep_it.next()) |k| : (n += 1) dep_names[n] = k.*;
+    std.mem.sort([]const u8, dep_names, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+    for (dep_names) |dep| try gen.print("#include \"{s}.h\"\n", .{dep});
     try gen.write("#include \"zidl_cdr.h\"\n");
     try gen.write("#include <string.h>\n\n");
     try gen.emitTypeDecl(td);
@@ -7474,4 +7712,68 @@ test "c_backend: empty struct deserialize_selected omits invalid zero compound l
     defer out.deinit(testing.allocator);
     try testing.expect(has(out.items, "Empty_deserialize_selected"));
     try testing.expect(!has(out.items, "*_v = (Empty){0};"));
+}
+
+test "c_backend: an @external member is a pointer, NULL when absent, by tag for a struct or union" {
+    const source =
+        \\struct Leaf { long v; };
+        \\struct Holder { @external Leaf one; @external @optional Leaf maybe; @external long arr[2]; @external string<8> name; @optional long n; };
+        \\struct List { long v; @external @optional List next; };
+        \\union Pick switch (long) { case 1: @external Leaf big; default: long small; };
+    ;
+    var h = try testGen(source, "ext_t");
+    defer h.deinit(testing.allocator);
+    const s = h.items;
+    try testing.expect(has(s, "    struct Leaf_s *one;\n"));
+    try testing.expect(has(s, "    struct Leaf_s *maybe;\n"));
+    try testing.expect(has(s, "    int32_t (*arr)[2];\n"));
+    try testing.expect(has(s, "    char (*name)[9];\n"));
+    try testing.expect(has(s, "    struct List_s *next;\n"));
+    try testing.expect(has(s, "        struct Leaf_s *big;\n"));
+    // Only the inline optional takes a `_present` bit.
+    try testing.expect(has(s, "#define Holder_has_n(p)   ((p)->_present & (1ULL << 0u))"));
+    try testing.expect(!has(s, "Holder_has_maybe"));
+
+    var c = try testGenCdr(source, "ext_t");
+    defer c.deinit(testing.allocator);
+    const src = c.items;
+    // Unset and not optional: nothing to encode.
+    try testing.expect(has(src, "if (!_v->one) {\n        return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(src, "bool _present = _v->maybe != NULL;"));
+    try testing.expect(has(src, "_v->one = zidl_cdr_alloc(sizeof *_v->one);"));
+    try testing.expect(has(src, "zidl_cdr_free(v->one, sizeof *v->one);"));
+    try testing.expect(has(src, "zidl_cdr_free(v->_u.big, sizeof *v->_u.big);"));
+}
+
+test "c_backend: views and builders reject an @external member" {
+    var diag_buf: [256]u8 = undefined;
+    var diag: std.Io.Writer = .fixed(&diag_buf);
+    const alloc = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var p = parser_mod.Parser.init("struct Leaf { long v; }; struct Holder { @external Leaf one; };", arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try semantic_mod.Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    const be = try CBackend.create(alloc);
+    const backend = be.backend();
+    defer backend.deinit();
+    try testing.expectError(error.UnsupportedExternalMember, backend.generate(&ir_spec, .{ .input_stem = "ext_t", .generate_views = true, .diagnostic = &diag }));
+    try testing.expectEqualStrings("C: Holder.one: views and builders (--generate-views) do not support @external members yet.", diag.buffered());
+
+    diag = .fixed(&diag_buf);
+    var dp = parser_mod.Parser.init("struct Holder { @external @default(3) long n; };", arena.allocator());
+    const dspec = try dp.parseSpecification();
+    var daz = try semantic_mod.Analyzer.init(alloc);
+    defer daz.deinit();
+    try daz.analyze(&dspec);
+    var dir_spec = try ir.build(alloc, &dspec, daz.global_scope, &.{});
+    defer dir_spec.deinit();
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    try testing.expectError(error.UnsupportedExternalMember, generateHeader(alloc, &dir_spec, .{ .input_stem = "ext_t", .diagnostic = &diag }, &out));
+    try testing.expectEqualStrings("C: Holder.n: an @external member takes no @default.", diag.buffered());
 }

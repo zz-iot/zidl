@@ -50,4 +50,6 @@ module X {
   // member is not fully read.
   @final struct LeafLonger { long v; string label; long extra; };
   @mutable union MutCaseLonger switch (long) { case 1: LeafLonger big; case 2: long small; };
+  // An external default case takes only the discriminators no other case does.
+  @mutable union MutDefaultExt switch (long) { case 2: long small; default: @external Leaf big; };
 };
