@@ -298,8 +298,23 @@ Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
   it, and one the data leaves out takes its default. Types holding one have
   `anyerror` results. It takes no `@default`, and is not yet supported with
   views and builders, TOML decoding or the C ABI.
-- **C, C++, Rust:** held by value for now; a type that contains itself through
-  one is an error.
+- **C:** the member is a pointer, `struct T_s *` for a struct or union (so two
+  types may point at each other) and `T (*)[N]` for an array, NULL until set
+  (IDL4 to C++ 1.0 Table C.5). An optional one is absent when NULL and takes
+  no `_present` bit (Table D.5). `_free` frees it and sets it NULL; decoding
+  allocates it, and one the data leaves out takes its zero value. Serializing
+  an unset non-optional one fails with `ZIDL_CDR_INVALID`. It takes no
+  `@default`, and is not yet supported with views and builders or the
+  `--generate-interfaces` bindings of Rust and Python, which share C's layout.
+  Split headers leave out the include of a type pointed at; its `_cdr.c`
+  includes it.
+- **C++:** a `zidl::external<T>`, a `std::shared_ptr<T>` whose copies are
+  deep (IDL4 to C++ 1.0 Table 7.18); empty until set, and absent when empty
+  for an optional one. Serializing an unset non-optional one fails with
+  `ZIDL_CDR_INVALID`. The types it points at are declared ahead, so a type may
+  contain itself; see `docs/backend_cpp.md`.
+- **Rust:** held by value for now; a type that contains itself through one is
+  an error.
 - **Java, Python:** members are references already.
 
 ### @nested

@@ -40,4 +40,8 @@ module CXX11 {
     Flags mask;
     Bits packed;
   };
+
+  // External members (zidl_external.hpp): a type that contains itself.
+  @final struct Tree { long v; @external sequence<Tree> kids; @external Base root; };
+  union Fork switch (long) { case 1: @external Tree grown; default: long leaf; };
 };

@@ -115,6 +115,35 @@ static void mutable_union(int order) {
   CHECK(out._d() == 1 && out.value() == third);
 }
 
+static void external_members(int version) {
+  CXX11::Base inner;
+  inner.id = 3;
+  CXX11::Tree leaf;
+  leaf.v = 2;
+  leaf.kids = std::vector<CXX11::Tree>();
+  leaf.root = inner;
+  CXX11::Tree tree;
+  tree.v = 1;
+  tree.kids = std::vector<CXX11::Tree>(1, leaf);
+  tree.root = inner;
+  CXX11::Fork value;
+  value._d(1);
+  value.grown(tree);
+
+  uint8_t bytes[512];
+  ZidlCdrWriter w;
+  zidl_cdr_writer_init_fixed(&w, bytes, sizeof bytes, version);
+  CHECK(!zidl_cdr_write_encap(&w) && !CXX11_Fork_serialize(&w, &value));
+  CXX11::Fork out;
+  ZidlCdrReader r;
+  CHECK(!zidl_cdr_reader_init(&r, bytes, w.len) && !CXX11_Fork_deserialize(&r, &out));
+  CHECK(out._d() == 1 && out.grown()->v == 1 && out.grown()->kids->size() == 1);
+  CHECK((*out.grown()->kids)[0].v == 2 && (*out.grown()->kids)[0].root->id == 3);
+  // Copies are deep.
+  const CXX11::Fork copy = out;
+  CHECK(copy.grown().get() != out.grown().get() && copy.grown()->kids.get() != out.grown()->kids.get());
+}
+
 int main() {
   float128_equality();
   CHECK(nonzero(CXX11::Record::type_information, sizeof CXX11::Record::type_information));
@@ -122,4 +151,5 @@ int main() {
   for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version)
     for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) round_trip(version, order);
   for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) mutable_union(order);
+  for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version) external_members(version);
 }

@@ -50,4 +50,14 @@ module X {
   // member is not fully read.
   @final struct LeafLonger { long v; string label; long extra; };
   @mutable union MutCaseLonger switch (long) { case 1: LeafLonger big; case 2: long small; };
+  // An external default case takes only the discriminators no other case does.
+  @mutable union MutDefaultExt switch (long) { case 2: long small; default: @external Leaf big; };
+  @mutable union MutArrCaseExt switch (long) { case 2: long small; default: @external Leaf pair[2]; };
+  @mutable union MutArrCaseInline switch (long) { case 2: long small; default: Leaf pair[2]; };
+
+  // Several types pointed at, through a typedef and a map, and a bounded wide
+  // string.
+  typedef Leaf LeafAlias;
+  @appendable struct ManyExt { @external Leaf a; @external LeafLonger b; @external wstring<4> w; @external map<long, Leaf> m; @external LeafAlias la; };
+  @appendable struct ManyInline { Leaf a; LeafLonger b; wstring<4> w; map<long, Leaf> m; LeafAlias la; };
 };

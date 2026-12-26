@@ -264,16 +264,24 @@ pub fn emitCStruct(self: anytype, s: *const ir.Struct, name: []const u8, value_t
         defer self.canonical_key = old;
         for (members) |field| {
             const access = if (cpp) blk: {
-                break :blk if (field.base_depth == 0)
+                const path = if (field.base_depth == 0)
                     try std.fmt.allocPrint(self.alloc, "_v->{s}", .{field.member.name})
                 else
                     try std.fmt.allocPrint(self.alloc, "static_cast<const ::{s}{s} *>(_v)->{s}", .{ field.owner_name, owner_suffix, field.member.name });
+                if (!field.member.annotations.is_external) break :blk path;
+                defer self.alloc.free(path);
+                // C++ holds an external member in a `zidl::external`; it must be set.
+                try self.printI("if (!{s}) return ZIDL_CDR_INVALID;\n", .{path});
+                break :blk try std.fmt.allocPrint(self.alloc, "(*{s})", .{path});
             } else blk: {
                 var path = std.ArrayList(u8).empty;
                 defer path.deinit(self.alloc);
                 try path.appendSlice(self.alloc, "_v->");
                 for (0..field.base_depth) |_| try path.appendSlice(self.alloc, "_base.");
-                break :blk try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ path.items, field.member.name });
+                if (!field.member.annotations.is_external) break :blk try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ path.items, field.member.name });
+                // C holds an external member by pointer; it must be set.
+                try self.printI("if (!{s}{s}) return ZIDL_CDR_INVALID;\n", .{ path.items, field.member.name });
+                break :blk try std.fmt.allocPrint(self.alloc, "(*{s}{s})", .{ path.items, field.member.name });
             };
             defer self.alloc.free(access);
             if (field.member.dimensions.len != 0) {
@@ -308,9 +316,11 @@ pub fn emitCUnion(self: anytype, u: *const ir.Union, name: []const u8, value_typ
             if (cpp) try self.writeI("{\n");
             self.indent_depth += 1;
             const access = if (cpp)
-                (if (cas.dimensions.len != 0) try std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name}) else try self.emitUnionCaseSerializeAccess(cas))
-            else
-                try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
+                (if (cas.dimensions.len != 0 and !cas.annotations.is_external) try std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name}) else try self.emitUnionCaseSerializeAccess(cas))
+            else if (cas.annotations.is_external) blk: {
+                try self.printI("if (!_v->_u.{s}) return ZIDL_CDR_INVALID;\n", .{cas.name});
+                break :blk try std.fmt.allocPrint(self.alloc, "(*_v->_u.{s})", .{cas.name});
+            } else try std.fmt.allocPrint(self.alloc, "_v->_u.{s}", .{cas.name});
             defer self.alloc.free(access);
             if (cas.dimensions.len != 0) {
                 try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);

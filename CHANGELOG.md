@@ -9,14 +9,32 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C++ holds `@external` members as `zidl::external<T>`,** a
+  `std::shared_ptr<T>` whose copies are deep (new `zidl_external.hpp`), so the
+  XTypes TypeObject IDL now generates and compiles in C++, split files
+  included. An optional external member is absent when empty; serializing an
+  unset non-optional one fails with `ZIDL_CDR_INVALID`. C++ views and
+  `--generate-interfaces` reject external members.
+- **A C++ struct with a member named `default_value`** (the XTypes
+  `AnnotationParameter`s') keeps it and goes without the generated
+  `default_value()` helper, which clashed with it; `T{}` is the same value.
+- **C external arrays** include their element's header in split files; one
+  whose element is defined after it is an error.
+- **C holds `@external` members as pointers.** A struct or union is pointed at
+  by its tag, so the XTypes TypeObject IDL now generates and compiles in C,
+  split files included. An optional external member is absent when NULL and
+  takes no `_present` bit; `_free` frees external members, decoding allocates
+  them, and serializing an unset non-optional one fails with
+  `ZIDL_CDR_INVALID`. Rust and Python `--generate-interfaces` bindings, which
+  share C's layout, reject external members.
 - **`@external` members.** A type may contain itself through one (XTypes 1.3
   §7.2.2.4.9), so the XTypes TypeObject IDL now generates; a member of a type
   not yet complete that is neither external nor a sequence's element is an
   error. Generated Zig holds one as an owned `?*T`, freed by `deinit` and
   copied by `clone`; serializing an unset non-optional one fails with
   `error.MissingExternalMember`. Zig types holding one have `anyerror` results.
-  C, C++ and Rust still hold external members by value, and reject a type that
-  contains itself through one. Plugins receive `is_external` on members, and
+  Rust still holds external members by value, and rejects a type that contains
+  itself through one. Plugins receive `is_external` on members, and
   `@external` is no longer among their raw annotations.
 - **A Zig union whose case is a struct owning memory no longer frees an
   undefined value** when the case's decode fails.

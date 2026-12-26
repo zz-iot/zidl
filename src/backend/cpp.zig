@@ -80,7 +80,8 @@ pub const CppBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *CppBackend = @ptrCast(@alignCast(ctx));
-        try opts.rejectExternalCycle(self.alloc, spec, "C++");
+        if (viewsEnabledCpp(opts)) try opts.rejectExternal(spec, "C++", "views and builders (--generate-views) do not support @external members yet");
+        if (opts.generate_interfaces) try opts.rejectExternal(spec, "C++", "the C ABI bindings (--generate-interfaces) do not support @external members yet");
         if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -208,6 +209,7 @@ const Generator = struct {
         union_arrays: bool = false,
         memory: bool = false,
         union_lifetime: bool = false,
+        external: bool = false,
     };
 
     fn scanIncludes(items: []const ir.ModuleItem) IncludeNeeds {
@@ -224,12 +226,14 @@ const Generator = struct {
                     .struct_ => |s| {
                         for (s.members) |mem| {
                             if (mem.annotations.is_optional) needs.optional = true;
+                            if (mem.annotations.is_external) needs.external = true;
                             scanIncludesTypeRef(mem.type_ref, needs);
                         }
                     },
                     .union_ => |u| {
                         for (u.cases) |c| {
                             if (c.dimensions.len > 0) needs.union_arrays = true;
+                            if (c.annotations.is_external) needs.external = true;
                             scanIncludesTypeRef(c.type_ref, needs);
                         }
                         if (unionNeedsCppLifetime(u)) needs.union_lifetime = true;
@@ -295,6 +299,7 @@ const Generator = struct {
         if (needs.optional) try self.write("#include <optional>\n");
         if (needs.union_arrays) try self.write("#include <cstring>\n#include <new>\n#include <stdexcept>\n");
         if (needs.union_lifetime) try self.write("#include <new>\n");
+        if (needs.external) try self.write("#include \"zidl_external.hpp\"\n");
         try self.write("#include <array>\n");
         try self.write("#include <stdexcept>\n");
         if (!self.opts.no_typesupport) {
@@ -333,6 +338,7 @@ const Generator = struct {
             try self.print("namespace {s} {{\n\n", .{self.opts.cpp_namespace});
         }
 
+        try self.emitExternalForwardDecls(spec.items);
         try self.emitItems(spec.items);
 
         // CDR protos are suppressed when the C header ({stem}.h) is included by
@@ -363,6 +369,38 @@ const Generator = struct {
         if (!self.opts.pragma_once) {
             try self.print("#endif // {s}\n", .{guard});
         }
+    }
+
+    /// Declares ahead every module-scope struct and union an `@external`
+    /// member names, which may be defined after it or be its own type.
+    fn emitExternalForwardDecls(self: *Generator, items: []const ir.ModuleItem) !void {
+        var module_scope = std.StringHashMapUnmanaged(void).empty;
+        defer module_scope.deinit(self.alloc);
+        var pointees = std.ArrayList(ir.TypeDecl).empty;
+        defer pointees.deinit(self.alloc);
+        try self.collectModuleScopePointees(items, &module_scope, &pointees);
+        var any = false;
+        for (pointees.items) |td| {
+            // A type nested in an interface cannot be declared ahead of it.
+            if (!module_scope.contains(ir.typeDeclQualifiedName(td))) continue;
+            try emitForwardDecl(self, td);
+            any = true;
+        }
+        if (any) try self.write("\n");
+    }
+
+    fn collectModuleScopePointees(self: *Generator, items: []const ir.ModuleItem, module_scope: *std.StringHashMapUnmanaged(void), pointees: *std.ArrayList(ir.TypeDecl)) !void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.collectModuleScopePointees(m.items, module_scope, pointees),
+            .type_decl => |td| switch (td) {
+                .struct_, .union_ => {
+                    try module_scope.put(self.alloc, ir.typeDeclQualifiedName(td), {});
+                    try collectExternalPointees(self.alloc, td, true, pointees);
+                },
+                else => {},
+            },
+            else => {},
+        };
     }
 
     /// `{Type}_deserialize_view` for every struct, as `emitStructCdrProtos`
@@ -638,11 +676,23 @@ const Generator = struct {
         }
         try self.write(" {\n");
         for (s.members) |m| {
+            if (m.annotations.is_external) {
+                if (m.annotations.default_value != null) return self.opts.unsupportedMember("C++", s.qualified_name, m.name, "an @external member takes no @default", error.UnsupportedExternalMember);
+                // Optional or not, empty until set (IDL4 to C++ 1.0 Table 7.18).
+                const ext = try externalCppType(self.alloc, self.opts, m.type_ref, m.dimensions);
+                defer self.alloc.free(ext);
+                try self.print("    {s} {s}{{}};\n", .{ ext, m.name });
+                continue;
+            }
             try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, m.annotations.is_optional, memberDefaultCpp(m), "    ");
         }
         // Aggregate value-initialization zero-fills members without explicit
-        // initializers, including raw array members.
-        try self.print("\n    static {s} default_value() {{ return {s}{{}}; }}\n", .{ s.name, s.name });
+        // initializers, including raw array members. A member of that name
+        // (the XTypes AnnotationParameter's) keeps it; `T{}` is the same.
+        const has_default_member = for (s.members) |m| {
+            if (std.mem.eql(u8, m.name, "default_value")) break true;
+        } else false;
+        if (!has_default_member) try self.print("\n    static {s} default_value() {{ return {s}{{}}; }}\n", .{ s.name, s.name });
         try self.emitTypeObjectConsts(s);
         try self.print("}}; // struct {s}\n\n", .{s.name});
         try self.emitVerbatimForPlacement(s.annotations.raw, "after-declaration");
@@ -748,6 +798,8 @@ const Generator = struct {
     // ── Union ─────────────────────────────────────────────────────────────────
 
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+        for (u.cases) |c| if (c.annotations.is_external and c.annotations.default_value != null)
+            return self.opts.unsupportedMember("C++", u.qualified_name, c.name, "an @external case takes no @default", error.UnsupportedExternalMember);
         try self.emitVerbatimForPlacement(u.annotations.raw, "before-declaration");
         const disc_cpp = try self.typeRefToCpp(u.discriminant);
         defer self.alloc.free(disc_cpp);
@@ -792,6 +844,15 @@ const Generator = struct {
         // Case accessors (setter + getter). Valid once _d() has selected the
         // matching case -- a no-op for a union with no non-trivial cases.
         for (u.cases) |cas| {
+            if (cas.annotations.is_external) {
+                // Held as `zidl::external`; the getter returns it, empty
+                // until set, rather than a copy of what it points at.
+                const ext = try externalCppType(self.alloc, self.opts, cas.type_ref, cas.dimensions);
+                defer self.alloc.free(ext);
+                try self.print("    void {s}({s} v) noexcept {{ _u._{s} = std::move(v); }}\n", .{ cas.name, ext, cas.name });
+                try self.print("    const {s} &{s}() const noexcept {{ return _u._{s}; }}\n", .{ ext, cas.name, cas.name });
+                continue;
+            }
             const mem_cpp = try self.typeRefToCpp(cas.type_ref);
             defer self.alloc.free(mem_cpp);
             if (cas.dimensions.len > 0) {
@@ -841,6 +902,12 @@ const Generator = struct {
             try self.write("    union {\n");
         }
         for (u.cases) |cas| {
+            if (cas.annotations.is_external) {
+                const ext = try externalCppType(self.alloc, self.opts, cas.type_ref, cas.dimensions);
+                defer self.alloc.free(ext);
+                try self.print("        {s} _{s};\n", .{ ext, cas.name });
+                continue;
+            }
             const mem_cpp = try self.typeRefToCpp(cas.type_ref);
             defer self.alloc.free(mem_cpp);
             if (cas.dimensions.len > 0) {
@@ -1861,13 +1928,42 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             } else {
-                const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                const access = try self.memberWriteAccess(m);
                 defer self.alloc.free(access);
                 try cdr_skip.emitMemberWrite(self, idx, member_id, mu, lc, m, access);
             }
             try self.closeWireField(field, true);
         }
         try self.writeI("_rc = zidl_cdr_end_mutable_write(_w, _dh); if (_rc) return _rc;\n");
+    }
+
+    /// `_v->m`, or for an `@external` member `(*_v->m)`, after failing when
+    /// it is unset (XTypes 1.3 7.3.1.2.1.4: only an optional one may be).
+    fn memberWriteAccess(self: *CdrGenerator, m: ir.StructMember) ![]u8 {
+        if (!m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        try self.printI("if (!_v->{s}) return ZIDL_CDR_INVALID;\n", .{m.name});
+        return std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
+    }
+
+    /// `_v->m`, or for an `@external` member `(*_v->m)` on a new object, so
+    /// reading never writes through to one shared with another value.
+    fn memberReadLval(self: *CdrGenerator, m: ir.StructMember) ![]u8 {
+        if (!m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        try self.printI("_v->{s}.emplace();\n", .{m.name});
+        return std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
+    }
+
+    /// Gives each non-optional `@external` member a mutable struct's data left
+    /// out a value, unless it holds one already: as an inline member, it keeps
+    /// what a reused value held.
+    fn emitExternalDefaultsCpp(self: *CdrGenerator, wire_fields: []const canonical.Field) !void {
+        for (wire_fields) |field| {
+            const m = field.member.*;
+            if (!m.annotations.is_external or m.annotations.is_optional) continue;
+            try self.openWireField(field, false, true);
+            try self.printI("if (!_v->{s}) _v->{s}.emplace();\n", .{ m.name, m.name });
+            try self.closeWireField(field, true);
+        }
     }
 
     fn openWireField(self: *CdrGenerator, field: canonical.Field, read_only: bool, scope: bool) !void {
@@ -2238,7 +2334,7 @@ const CdrGenerator = struct {
                 try self.closeWireField(field, true);
                 continue;
             }
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            const access = try self.memberWriteAccess(m);
             defer self.alloc.free(access);
             try self.emitStructMemberWrite(m, access);
 
@@ -2308,7 +2404,7 @@ const CdrGenerator = struct {
                         try self.emitReadForTypeRef(m.type_ref, m.name, deref);
                     }
                 } else {
-                    const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                    const lval = try self.memberReadLval(m);
                     defer self.alloc.free(lval);
                     if (m.dimensions.len > 0) {
                         try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
@@ -2331,6 +2427,7 @@ const CdrGenerator = struct {
             try self.writeI("}\n"); // switch
             self.indent_depth -= 1;
             try self.writeI("}\n"); // while
+            try self.emitExternalDefaultsCpp(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         } else {
@@ -2355,7 +2452,7 @@ const CdrGenerator = struct {
                     try self.closeWireField(field, true);
                     continue;
                 }
-                const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                const lval = try self.memberReadLval(m);
                 defer self.alloc.free(lval);
                 if (m.dimensions.len > 0) {
                     try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
@@ -2627,6 +2724,10 @@ const CdrGenerator = struct {
     /// For those, declare a local `const` copy first and return its name (a
     /// real lvalue) instead of the raw getter-call expression.
     pub fn emitUnionCaseSerializeAccess(self: *CdrGenerator, cas: ir.UnionCase) anyerror![]u8 {
+        if (cas.annotations.is_external) {
+            try self.printI("if (!_v->{s}()) return ZIDL_CDR_INVALID;\n", .{cas.name});
+            return std.fmt.allocPrint(self.alloc, "(*_v->{s}())", .{cas.name});
+        }
         if (typeRefNeedsAddressableAccess(cas.type_ref)) {
             const cpp_type = try cppTypeStr(self.alloc, self.opts, cas.type_ref);
             defer self.alloc.free(cpp_type);
@@ -2635,6 +2736,41 @@ const CdrGenerator = struct {
             return tmp_name;
         }
         return std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name});
+    }
+
+    /// Reads an `@external` case into a new object `tmp`, then sets it.
+    fn emitExternalCaseRead(self: *CdrGenerator, cas: ir.UnionCase, tmp: []const u8) anyerror!void {
+        const ext = try externalCppType(self.alloc, self.opts, cas.type_ref, cas.dimensions);
+        defer self.alloc.free(ext);
+        try self.printI("{s} {s}; {s}.emplace();\n", .{ ext, tmp, tmp });
+        const lval = try std.fmt.allocPrint(self.alloc, "(*{s})", .{tmp});
+        defer self.alloc.free(lval);
+        if (cas.dimensions.len > 0) {
+            try self.emitReadArray(cas.type_ref, cas.name, lval, cas.dimensions, 0);
+        } else try self.emitReadForTypeRef(cas.type_ref, cas.name, lval);
+        try self.printI("_v->{s}(std::move({s}));\n", .{ cas.name, tmp });
+    }
+
+    /// A mutable union whose data selects an `@external` case but leaves its
+    /// member out: the case gets a value of its own, as a left-out member of
+    /// a mutable struct does. Every case is labeled, so a default case
+    /// takes only the discriminators no other case does.
+    fn emitMissingExternalCaseCpp(self: *CdrGenerator, u: *const ir.Union) anyerror!void {
+        for (u.cases) |cas| {
+            if (cas.annotations.is_external) break;
+        } else return;
+        try self.printI("if (!_seen_value) switch ({s}_disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
+        for (u.cases) |cas| {
+            try self.emitUnionCaseLabelLinesCpp(u.discriminant, cas);
+            if (cas.annotations.is_external) {
+                const ext = try externalCppType(self.alloc, self.opts, cas.type_ref, cas.dimensions);
+                defer self.alloc.free(ext);
+                try self.printI("{{ {s} _e; _e.emplace(); _v->{s}(std::move(_e)); }}\n", .{ ext, cas.name });
+            }
+            try self.writeI("break;\n");
+        }
+        if (!unionHasDefaultCaseCpp(u)) try self.writeI("default: break;\n");
+        try self.writeI("}\n");
     }
 
     fn emitUnionFns(self: *CdrGenerator, u: *const ir.Union) anyerror!void {
@@ -2682,14 +2818,16 @@ const CdrGenerator = struct {
                 try self.printI("ZidlCdrMemberWrite _em_c{d};\n", .{cas_idx});
                 try self.printI("_rc = zidl_cdr_begin_member_write(_w, {d}, 0, {d}, &_em_c{d});\n", .{ case_member_id, lc, cas_idx });
                 try self.writeI("if (_rc) return _rc;\n");
-                if (cas.dimensions.len > 0) {
+                if (cas.dimensions.len > 0 and !cas.annotations.is_external) {
                     const access = try std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name});
                     defer self.alloc.free(access);
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
                 } else {
                     const access = try self.emitUnionCaseSerializeAccess(cas);
                     defer self.alloc.free(access);
-                    try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
+                    if (cas.dimensions.len > 0) {
+                        try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
+                    } else try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
                 }
                 try self.printI("_rc = zidl_cdr_end_member_write(_w, &_em_c{d}); if (_rc) return _rc;\n", .{cas_idx});
                 try self.writeI("break;\n");
@@ -2721,14 +2859,16 @@ const CdrGenerator = struct {
                 try self.emitUnionCaseLabelLinesCpp(u.discriminant, cas);
                 try self.writeI("{\n");
                 self.indent_depth += 1;
-                if (cas.dimensions.len > 0) {
+                if (cas.dimensions.len > 0 and !cas.annotations.is_external) {
                     const access = try std.fmt.allocPrint(self.alloc, "_v->{s}()", .{cas.name});
                     defer self.alloc.free(access);
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
                 } else {
                     const access = try self.emitUnionCaseSerializeAccess(cas);
                     defer self.alloc.free(access);
-                    try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
+                    if (cas.dimensions.len > 0) {
+                        try self.emitWriteArray(cas.type_ref, access, cas.dimensions, 0);
+                    } else try self.emitWriteForTypeRef(cas.type_ref, cas.name, access);
                 }
                 try self.writeI("break;\n");
                 self.indent_depth -= 1;
@@ -2779,6 +2919,11 @@ const CdrGenerator = struct {
                     try self.writeI("break;\ndefault: return ZIDL_CDR_INVALID;\n");
                 }
                 try self.writeI("}\n_v->_d(_disc);\n");
+                if (cas.annotations.is_external) {
+                    try self.emitExternalCaseRead(cas, "_tmp");
+                    try self.writeI("_seen_value=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
+                    continue;
+                }
                 const cpp_type = try cppTypeStr(self.alloc, self.opts, cas.type_ref);
                 defer self.alloc.free(cpp_type);
                 if (cas.dimensions.len > 0) {
@@ -2795,7 +2940,9 @@ const CdrGenerator = struct {
             }
             try self.writeI(cdr_skip.unknown_member ++ "}\n");
             self.indent_depth -= 1;
-            try self.writeI("}\nif (!_seen_disc) return ZIDL_CDR_INVALID;\nif (!_seen_value) _v->_d(_disc);\n}\n*_destination=std::move(_candidate);\nreturn ZIDL_CDR_OK;\n");
+            try self.writeI("}\nif (!_seen_disc) return ZIDL_CDR_INVALID;\nif (!_seen_value) _v->_d(_disc);\n");
+            try self.emitMissingExternalCaseCpp(u);
+            try self.writeI("}\n*_destination=std::move(_candidate);\nreturn ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         } else {
             try self.writeI("int _rc;\n");
@@ -2821,7 +2968,11 @@ const CdrGenerator = struct {
                 // case body needs its own scope.
                 try self.writeI("{\n");
                 self.indent_depth += 1;
-                if (cas.dimensions.len > 0) {
+                if (cas.annotations.is_external) {
+                    const tmp_name = try std.fmt.allocPrint(self.alloc, "_tmp_{s}", .{cas.name});
+                    defer self.alloc.free(tmp_name);
+                    try self.emitExternalCaseRead(cas, tmp_name);
+                } else if (cas.dimensions.len > 0) {
                     const cpp_type = try cppTypeStr(self.alloc, self.opts, cas.type_ref);
                     defer self.alloc.free(cpp_type);
                     const dims_str = try cArrayDimsStr(self.alloc, cas.dimensions);
@@ -3113,9 +3264,10 @@ const CdrGenerator = struct {
     /// switch (discriminant already selects `_disc`'s own case; no source
     /// value involved).
     fn emitUnionCaseSelfOp(self: *CdrGenerator, op: UnionLifecycleOp, cas: ir.UnionCase) anyerror!void {
-        if (!typeRefIsCppNonTrivial(cas.type_ref) and op != .construct_default) return;
         const access = try std.fmt.allocPrint(self.alloc, "_u._{s}", .{cas.name});
         defer self.alloc.free(access);
+        if (cas.annotations.is_external) return self.emitExternalCaseOp(op, cas, access, access);
+        if (!typeRefIsCppNonTrivial(cas.type_ref) and op != .construct_default) return;
         if (cas.dimensions.len > 0 and op == .construct_default) {
             const cpp_type = try cppTypeStr(self.alloc, self.opts, cas.type_ref);
             defer self.alloc.free(cpp_type);
@@ -3126,6 +3278,20 @@ const CdrGenerator = struct {
             try self.emitUnionArrayLifecycleOp(op, cas.type_ref, access, access, cas.dimensions, 0);
         } else {
             try self.emitUnionLifecycleLeaf(op, cas.type_ref, access, access);
+        }
+    }
+
+    /// `emitUnionLifecycleLeaf` for an `@external` case's `zidl::external`,
+    /// whose copy is deep. A default one is empty: a default union may not
+    /// allocate, as its default case may be of its own type.
+    fn emitExternalCaseOp(self: *CdrGenerator, op: UnionLifecycleOp, cas: ir.UnionCase, dst: []const u8, src: []const u8) anyerror!void {
+        const ext = try externalCppType(self.alloc, self.opts, cas.type_ref, cas.dimensions);
+        defer self.alloc.free(ext);
+        switch (op) {
+            .destroy => try self.printI("{{ using _LT = {s}; ({s}).~_LT(); }}\n", .{ ext, dst }),
+            .construct_default => try self.printI("new (&({s})) {s}();\n", .{ dst, ext }),
+            .copy => try self.printI("new (&({s})) {s}({s});\n", .{ dst, ext, src }),
+            .move_construct => try self.printI("new (&({s})) {s}(std::move({s}));\n", .{ dst, ext, src }),
         }
     }
 
@@ -3172,7 +3338,9 @@ const CdrGenerator = struct {
             defer self.alloc.free(dst);
             const src = try std.fmt.allocPrint(self.alloc, "other._u._{s}", .{cas.name});
             defer self.alloc.free(src);
-            if (cas.dimensions.len > 0) {
+            if (cas.annotations.is_external) {
+                try self.emitExternalCaseOp(.copy, cas, dst, src);
+            } else if (cas.dimensions.len > 0) {
                 if (typeRefIsCppNonTrivial(cas.type_ref)) {
                     try self.emitUnionArrayLifecycleOp(.copy, cas.type_ref, dst, src, cas.dimensions, 0);
                 } else {
@@ -3203,7 +3371,9 @@ const CdrGenerator = struct {
             defer self.alloc.free(dst);
             const src = try std.fmt.allocPrint(self.alloc, "other._u._{s}", .{cas.name});
             defer self.alloc.free(src);
-            if (cas.dimensions.len > 0) {
+            if (cas.annotations.is_external) {
+                try self.emitExternalCaseOp(.move_construct, cas, dst, src);
+            } else if (cas.dimensions.len > 0) {
                 if (typeRefIsCppNonTrivial(cas.type_ref)) {
                     try self.emitUnionArrayLifecycleOp(.move_construct, cas.type_ref, dst, src, cas.dimensions, 0);
                 } else {
@@ -3625,7 +3795,7 @@ const CdrGenerator = struct {
             return;
         }
 
-        const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+        const lval = try self.memberReadLval(m);
         defer self.alloc.free(lval);
         if (m.dimensions.len > 0) {
             try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
@@ -3634,25 +3804,16 @@ const CdrGenerator = struct {
         }
     }
 
+    /// Reads an optional member the data holds into a new value.
     fn emitReadPresentMember(self: *CdrGenerator, m: ir.StructMember) anyerror!void {
-        if (m.annotations.is_optional) {
-            try self.printI("_v->{s}.emplace();\n", .{m.name});
-            const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
-            defer self.alloc.free(deref);
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, deref);
-            }
-            return;
-        }
-
-        const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-        defer self.alloc.free(lval);
+        std.debug.assert(m.annotations.is_optional);
+        try self.printI("_v->{s}.emplace();\n", .{m.name});
+        const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
+        defer self.alloc.free(deref);
         if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
+            try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
         } else {
-            try self.emitReadForTypeRef(m.type_ref, m.name, lval);
+            try self.emitReadForTypeRef(m.type_ref, m.name, deref);
         }
     }
 
@@ -6436,7 +6597,7 @@ fn isSimpleStruct(s: *const ir.Struct) bool {
         // @optional wraps the C++ field in std::optional<T>, which is not
         // layout-compatible with the C struct's bare T — reinterpret_cast would
         // read/write the wrong bytes.
-        if (m.annotations.is_optional) return false;
+        if (m.annotations.is_optional or m.annotations.is_external) return false;
         if (!isSimpleTypeRef(m.type_ref)) return false;
     }
     return true;
@@ -6475,7 +6636,7 @@ fn isAdaptableTypeRefIn(tr: ir.TypeRef) bool {
 
 fn isAdaptableStructIn(s: *const ir.Struct) bool {
     for (s.members) |m| {
-        if (!isAdaptableTypeRefIn(m.type_ref)) return false;
+        if (m.annotations.is_external or !isAdaptableTypeRefIn(m.type_ref)) return false;
     }
     return true;
 }
@@ -7080,6 +7241,11 @@ const ImplGenerator = struct {
 };
 
 /// Returns true if a union case is the `default:` arm.
+fn unionHasDefaultCaseCpp(u: *const ir.Union) bool {
+    for (u.cases) |cas| if (isDefaultUnionCase(cas)) return true;
+    return false;
+}
+
 fn isDefaultUnionCase(cas: ir.UnionCase) bool {
     if (cas.labels.len == 0) return true;
     for (cas.labels) |lbl| {
@@ -7116,6 +7282,8 @@ fn structIsCppNonTrivial(s: *const ir.Struct) bool {
         }
     }
     for (s.members) |m| {
+        // Checked first: an external member may lead back to `s`.
+        if (m.annotations.is_external) return true;
         if (typeRefIsCppNonTrivial(m.type_ref)) return true;
     }
     return false;
@@ -7127,6 +7295,7 @@ fn structIsCppNonTrivial(s: *const ir.Struct) bool {
 /// the (otherwise ill-formed) implicit ones.
 fn unionNeedsCppLifetime(u: *const ir.Union) bool {
     for (u.cases) |cas| {
+        if (cas.annotations.is_external) return true;
         if (typeRefIsCppNonTrivial(cas.type_ref)) return true;
     }
     return false;
@@ -7234,6 +7403,79 @@ fn cppTypeStr(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef)
             break :blk std.fmt.allocPrint(alloc, "{s}<{s}, {s}>", .{ mapTypeName(opts), ks, vs });
         },
     };
+}
+
+/// `::zidl::external<T>` for an `@external` member of type `tr`, `T` being
+/// a `std::array` for an array member. Caller owns the result.
+fn externalCppType(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef, dims: []const u64) ![]u8 {
+    const elem = try cppTypeStr(alloc, opts, tr);
+    defer alloc.free(elem);
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try out.writer.writeAll("::zidl::external<");
+    for (dims) |_| try out.writer.writeAll("std::array<");
+    try out.writer.writeAll(elem);
+    var i = dims.len;
+    while (i > 0) {
+        i -= 1;
+        try out.writer.print(", {d}>", .{dims[i]});
+    }
+    try out.writer.writeAll(">");
+    return alloc.dupe(u8, out.written());
+}
+
+/// Adds to `out` the structs and unions an `@external` member of `td` names,
+/// directly or as a sequence or map element, and through typedefs when
+/// `through_typedefs`. They may be incomplete there, so C++ declares them
+/// ahead (IDL 4.2 7.4.1.4.4.4.4 forward declarations are not kept).
+fn collectExternalPointees(alloc: std.mem.Allocator, td: ir.TypeDecl, through_typedefs: bool, out: *std.ArrayList(ir.TypeDecl)) !void {
+    switch (td) {
+        .struct_ => |s| for (s.members) |m| {
+            if (m.annotations.is_external) try addExternalPointees(alloc, m.type_ref, through_typedefs, out);
+        },
+        .union_ => |u| for (u.cases) |c| {
+            if (c.annotations.is_external) try addExternalPointees(alloc, c.type_ref, through_typedefs, out);
+        },
+        else => {},
+    }
+}
+
+fn addExternalPointees(alloc: std.mem.Allocator, tr: ir.TypeRef, through_typedefs: bool, out: *std.ArrayList(ir.TypeDecl)) !void {
+    switch (tr) {
+        .named => |td| switch (td) {
+            .struct_, .union_ => {
+                for (out.items) |have| if (std.mem.eql(u8, ir.typeDeclQualifiedName(have), ir.typeDeclQualifiedName(td))) return;
+                try out.append(alloc, td);
+            },
+            .typedef => |t| if (through_typedefs) try addExternalPointees(alloc, t.type_ref, through_typedefs, out),
+            else => {},
+        },
+        .sequence => |seq| try addExternalPointees(alloc, seq.element.*, through_typedefs, out),
+        .map => |m| {
+            try addExternalPointees(alloc, m.key.*, through_typedefs, out);
+            try addExternalPointees(alloc, m.value.*, through_typedefs, out);
+        },
+        else => {},
+    }
+}
+
+/// `namespace M { struct T; }` for a struct or union at module scope.
+fn emitForwardDecl(gen: *Generator, td: ir.TypeDecl) !void {
+    const qname = ir.typeDeclQualifiedName(td);
+    const end = std.mem.lastIndexOf(u8, qname, "::");
+    var depth: usize = 0;
+    if (end) |e| {
+        var scopes = std.mem.splitSequence(u8, qname[0..e], "::");
+        while (scopes.next()) |scope| {
+            if (scope.len == 0) continue;
+            try gen.print("namespace {s} {{ ", .{scope});
+            depth += 1;
+        }
+    }
+    const name = if (end) |e| qname[e + 2 ..] else qname;
+    try gen.print("{s} {s};", .{ if (td == .union_) "class" else "struct", name });
+    for (0..depth) |_| try gen.write(" }");
+    try gen.write("\n");
 }
 
 /// Build a C-style array dimension suffix string: `[d0][d1]...`
@@ -7389,11 +7631,15 @@ fn scanIncludesTypeDecl(td: ir.TypeDecl, needs: *Generator.IncludeNeeds) void {
         .struct_ => |s| {
             for (s.members) |m| {
                 if (m.annotations.is_optional) needs.optional = true;
+                if (m.annotations.is_external) needs.external = true;
                 Generator.scanIncludesTypeRef(m.type_ref, needs);
             }
         },
         .union_ => |u| {
-            for (u.cases) |c| Generator.scanIncludesTypeRef(c.type_ref, needs);
+            for (u.cases) |c| {
+                if (c.annotations.is_external) needs.external = true;
+                Generator.scanIncludesTypeRef(c.type_ref, needs);
+            }
             if (unionNeedsCppLifetime(u)) needs.union_lifetime = true;
         },
         .exception => |e| {
@@ -7417,11 +7663,19 @@ fn collectHeaderDeps(
     switch (td) {
         .struct_ => |s| {
             if (s.base) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
-            for (s.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
+            for (s.members) |m| {
+                if (m.annotations.is_external) {
+                    try collectExternalTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
+                } else try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
+            }
         },
         .union_ => |u| {
             try collectTypeRefDeps(alloc, u.discriminant, my_stem, out_set);
-            for (u.cases) |c| try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
+            for (u.cases) |c| {
+                if (c.annotations.is_external) {
+                    try collectExternalTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
+                } else try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
+            }
         },
         .exception => |e| {
             for (e.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
@@ -7439,6 +7693,29 @@ fn collectHeaderDeps(
             if (bs.base) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
         },
         .bitmask, .enum_, .native => {},
+    }
+}
+
+/// `collectTypeRefDeps` for an `@external` member, leaving out the structs
+/// and unions it names: the header declares those ahead and includes theirs
+/// at its end, as they may include this one.
+fn collectExternalTypeRefDeps(
+    alloc: std.mem.Allocator,
+    tr: ir.TypeRef,
+    my_stem: []const u8,
+    out_set: *std.StringHashMapUnmanaged(void),
+) !void {
+    switch (tr) {
+        .named => |td| switch (td) {
+            .struct_, .union_ => {},
+            else => try addNamedDep(alloc, ir.typeDeclQualifiedName(td), my_stem, out_set),
+        },
+        .sequence => |s| try collectExternalTypeRefDeps(alloc, s.element.*, my_stem, out_set),
+        .map => |m| {
+            try collectExternalTypeRefDeps(alloc, m.key.*, my_stem, out_set);
+            try collectExternalTypeRefDeps(alloc, m.value.*, my_stem, out_set);
+        },
+        else => {},
     }
 }
 
@@ -7533,6 +7810,7 @@ fn generateTypeHeader(
     if (needs.optional) try gen.write("#include <optional>\n");
     if (needs.union_arrays) try gen.write("#include <cstring>\n");
     if (needs.union_lifetime) try gen.write("#include <new>\n");
+    if (needs.external) try gen.write("#include \"zidl_external.hpp\"\n");
     try gen.write("#include <array>\n");
     try gen.write("#include <stdexcept>\n");
     if (!opts.no_typesupport) {
@@ -7550,6 +7828,12 @@ fn generateTypeHeader(
     if (opts.cpp_namespace.len > 0) {
         try gen.print("namespace {s} {{\n\n", .{opts.cpp_namespace});
     }
+
+    var pointees = std.ArrayList(ir.TypeDecl).empty;
+    defer pointees.deinit(alloc);
+    try collectExternalPointees(alloc, td, false, &pointees);
+    for (pointees.items) |p| try emitForwardDecl(&gen, p);
+    if (pointees.items.len != 0) try gen.write("\n");
 
     // Dependencies stay at file scope; only the IDL declaration belongs in
     // its enclosing modules. CDR entry points retain global C linkage.
@@ -7579,6 +7863,13 @@ fn generateTypeHeader(
 
     if (opts.cpp_namespace.len > 0) {
         try gen.print("\n}} // namespace {s}\n", .{opts.cpp_namespace});
+    }
+    // Last, as they may include this header: copying an external member
+    // needs the type it points at.
+    for (pointees.items) |p| {
+        const stem = try interface.cNameFromQualified(alloc, ir.typeDeclQualifiedName(p));
+        defer alloc.free(stem);
+        if (!std.mem.eql(u8, stem, type_stem)) try gen.print("#include \"{s}.hpp\"\n", .{stem});
     }
     if (!opts.pragma_once) {
         try gen.print("#endif // {s}\n", .{guard});
@@ -7733,6 +8024,7 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
     no_typeobject_support: bool = false,
     cpp_pmr_containers: bool = false,
     generate_views: bool = false,
+    diagnostic: ?*std.Io.Writer = null,
 }) !std.ArrayList(u8) {
     const alloc = testing.allocator;
     var ast_arena = std.heap.ArenaAllocator.init(alloc);
@@ -7748,6 +8040,7 @@ fn testGenOpts(source: []const u8, stem: []const u8, extra: struct {
     errdefer out.deinit(alloc);
     const opts = interface.Options{
         .input_stem = stem,
+        .diagnostic = extra.diagnostic,
         .type_prefix = extra.type_prefix,
         .generate_interfaces = extra.generate_interfaces,
         .pragma_once = extra.pragma_once,
@@ -11223,4 +11516,74 @@ test "cpp_backend: wchar struct members, defaults, and union discriminants" {
     try testing.expect(has(cdr.items, "zidl_cdr_write_u16(_w, (uint16_t)(_v->letter))"));
     try testing.expect(has(cdr.items, "{ uint16_t _wv; _rc = zidl_cdr_read_u16(_r, &_wv); if (_rc) return _rc; _v->letter = (wchar_t)_wv; }"));
     try testing.expect(has(cdr.items, "if ((uint32_t)(_v->_d()) > UINT16_MAX) return ZIDL_CDR_INVALID;"));
+}
+
+test "cpp_backend: @external members are zidl::external, declared ahead and checked when written" {
+    const alloc = testing.allocator;
+    const src =
+        \\module X {
+        \\  struct Leaf { long v; };
+        \\  union Node;
+        \\  struct Wrap { @external Node child; @external long grid[2][3]; @optional @external Leaf maybe; };
+        \\  union Node switch (octet) { case 1: Leaf as_leaf; case 2: Wrap as_wrap; default: @external Leaf big; };
+        \\  @mutable union Pick switch (long) { case 1: @external Leaf big; case 2: long small; };
+        \\};
+    ;
+    var hdr = try testGen(src, "ext");
+    defer hdr.deinit(alloc);
+    const h = hdr.items;
+    try testing.expect(has(h, "#include \"zidl_external.hpp\"\n"));
+    // Declared ahead of the struct that points at it.
+    try testing.expect(std.mem.indexOf(u8, h, "namespace X { class Node; }").? < std.mem.indexOf(u8, h, "struct Wrap {").?);
+    try testing.expect(has(h, "    ::zidl::external<::X::Node> child{};\n"));
+    try testing.expect(has(h, "    ::zidl::external<std::array<std::array<int32_t, 3>, 2>> grid{};\n"));
+    // Optional too: empty is absent, and it takes no presence bit.
+    try testing.expect(has(h, "    ::zidl::external<::X::Leaf> maybe{};\n"));
+    try testing.expect(has(h, "    void big(::zidl::external<::X::Leaf> v) noexcept { _u._big = std::move(v); }\n"));
+    try testing.expect(has(h, "    const ::zidl::external<::X::Leaf> &big() const noexcept { return _u._big; }\n"));
+    try testing.expect(has(h, "        ::zidl::external<::X::Leaf> _big;\n"));
+
+    var cdr = try testGenCdr(src, "ext");
+    defer cdr.deinit(alloc);
+    const c = cdr.items;
+    try testing.expect(has(c, "if (!_v->child) return ZIDL_CDR_INVALID;\n"));
+    try testing.expect(has(c, "_v->child.emplace();\n"));
+    try testing.expect(has(c, "if (!_v->big()) return ZIDL_CDR_INVALID;\n"));
+    try testing.expect(has(c, "::zidl::external<::X::Leaf> _tmp; _tmp.emplace();\n"));
+    try testing.expect(has(c, "_v->big(std::move(_tmp));\n"));
+    // A default union may not allocate: its default case may lead back to it.
+    try testing.expect(has(c, "new (&(_u._big)) ::zidl::external<::X::Leaf>();\n"));
+    try testing.expect(has(c, "new (&(_u._big)) ::zidl::external<::X::Leaf>(other._u._big);\n"));
+    // A mutable union's data selecting the case without its member.
+    try testing.expect(has(c, "{ ::zidl::external<::X::Leaf> _e; _e.emplace(); _v->big(std::move(_e)); }\n"));
+
+    var diag_buf: [256]u8 = undefined;
+    var diag: std.Io.Writer = .fixed(&diag_buf);
+    try testing.expectError(error.UnsupportedExternalMember, testGenOpts("struct H { @external @default(3) long n; };", "ext", .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("C++: H.n: an @external member takes no @default.", diag.buffered());
+    diag = .fixed(&diag_buf);
+    try testing.expectError(error.UnsupportedExternalMember, testGenOpts("union U switch (long) { case 1: @external @default(3) long n; case 2: short s; };", "ext", .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("C++: U.n: an @external case takes no @default.", diag.buffered());
+}
+
+test "cpp_backend: a split header declares what its external members point at and includes theirs last" {
+    const alloc = testing.allocator;
+    const src = "module X { union Node; struct Wrap { @external Node child; }; union Node switch (octet) { case 1: long v; case 2: Wrap as_wrap; }; };";
+    var wrap = try testGenTypeHeader(src, "ext", 0);
+    defer wrap.deinit(alloc);
+    const w = wrap.items;
+    try testing.expect(!has(w[0..std.mem.indexOf(u8, w, "namespace X { class Node; }").?], "#include \"X_Node.hpp\""));
+    try testing.expect(std.mem.endsWith(u8, w, "#include \"X_Node.hpp\"\n#endif // X_WRAP_HPP\n"));
+    var node = try testGenTypeHeader(src, "ext", 1);
+    defer node.deinit(alloc);
+    try testing.expect(has(node.items, "#include \"X_Wrap.hpp\"\n"));
+}
+
+test "cpp_backend: a member named default_value keeps the name, and the struct goes without the helper" {
+    const alloc = testing.allocator;
+    var out = try testGen("struct P { long default_value; }; struct Q { long v; };", "dv");
+    defer out.deinit(alloc);
+    try testing.expect(has(out.items, "    int32_t default_value{};\n"));
+    try testing.expect(!has(out.items, "static P default_value()"));
+    try testing.expect(has(out.items, "static Q default_value() { return Q{}; }"));
 }

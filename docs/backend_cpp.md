@@ -52,6 +52,7 @@ the companion source file.
 | `@optional T[N]` | `std::optional<std::array<T, N>>` (nested arrays for multiple dimensions) |
 | `map<K,V>` | `std::map<K, V>` |
 | `@optional T` | `std::optional<T>` |
+| `@external T` (`@optional` or not) | `zidl::external<T>`, `T` a `std::array` for an array member |
 | `enum` | `enum class Foo : uint32_t { ... }` |
 | `bitmask` | `enum class Foo : uint8/16/32/64_t { ... }` |
 | `bitset` | `struct Foo` with integer storage member |
@@ -61,9 +62,22 @@ the companion source file.
 
 ---
 
+`zidl::external<T>` (`zidl_external.hpp`) is a `std::shared_ptr<T>` whose
+copies are deep (IDL4 to C++ 1.0 Table 7.18); moves keep the object. It is empty
+until set, and an optional one is absent when empty. Serializing an unset
+non-optional one fails with `ZIDL_CDR_INVALID`; decoding gives each member a new
+object, so an object shared through the `std::shared_ptr` base is never written
+through. A union case's getter returns its `zidl::external`, not a copy of the
+value. The types external members point at are declared ahead, so a type may
+contain itself; a split header includes their headers at its end. It takes no
+`@default`, and views and builders and `--generate-interfaces` reject it for now.
+Apart from assignment from `std::nullopt`, it needs only C++11.
+
 When decoding a mutable struct into a reused value, optionals included in the
 wire projection are reset before its parameters are read. Omitted optional fields
 therefore become disengaged. This includes inherited fields and optional arrays.
+Omitted non-optional fields, `@external` ones included, keep what the value held;
+an empty `@external` one gets a default-constructed object.
 Key-value decoding resets only projected fields, preserving non-key fields.
 Malformed initial framing fails before these resets; errors later in the body
 may leave partially decoded, destructible values.
