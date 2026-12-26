@@ -1739,7 +1739,7 @@ test "xtypes: bitset fields get positions and holder types" {
 test "xtypes: bit flags are at their @position, ordered by it" {
     const alloc = testing.allocator;
     var spec = try buildSpec(alloc,
-        \\@bit_bound(48) bitmask BM { @position(40) hi, @position(3) mid, next, @position(0) lo };
+        \\@bit_bound(40 + 8) bitmask BM { @position(40) hi, @position(3) mid, next, @position(0) lo };
     );
     defer spec.deinit();
     var reg = Registry.init(alloc);

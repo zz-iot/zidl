@@ -788,14 +788,21 @@ pub const Analyzer = struct {
         for (annotations) |*a| {
             const parts = a.name.parts;
             if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "bit_bound")) continue;
-            const expr = ast.annotationValue(a) orelse continue;
-            if (expr.* != .literal or expr.literal.value != .integer) continue;
-            const v = expr.literal.value.integer;
-            if (v < 1 or v > 64) {
-                try self.addDiag(.invalid_bitmask, a.span, "a bitmask's @bit_bound must be 1 to 64, not {d} (IDL 4.2 §7.4.13.4.3.3)", .{v});
+            const expr = ast.annotationValue(a) orelse {
+                try self.addDiag(.invalid_bitmask, a.span, "@bit_bound has no value", .{});
+                return;
+            };
+            try self.resolveConstExpr(expr);
+            const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                if (err != error.Undeclared) try self.addDiag(.invalid_bitmask, a.span, "cannot evaluate @bit_bound ({s})", .{@errorName(err)});
+                return;
+            };
+            if (value != .integer or value.integer < 1 or value.integer > 64) {
+                try self.addDiag(.invalid_bitmask, a.span, "a bitmask's @bit_bound must be an integer from 1 to 64 (IDL 4.2 §7.4.13.4.3.3)", .{});
                 return;
             }
-            bound = @intCast(v);
+            bound = @intCast(value.integer);
         }
         var used: u64 = 0;
         var next: u64 = 0;
@@ -2140,6 +2147,8 @@ test "analyzer: bit values sit at their @position, else just after the one befor
         \\@bit_bound(8) bitmask Sparse { @position(0) flag0, @position(1) flag1, @position(FOUR) flag4, @position(6) flag6 };
         \\bitmask Mixed { @position(0) m0, m1, @position(4) m4, @position(2) m2, m3 };
         \\@bit_bound(64) bitmask Wide { @position(63) top };
+        \\const unsigned short EIGHT = 8;
+        \\@bit_bound(EIGHT - 2) bitmask Narrow { @position(5) n5 };
     ,
         testing.allocator,
     );
@@ -2151,6 +2160,9 @@ test "analyzer: bit values sit at their @position, else just after the one befor
         "@bit_bound(8) bitmask Over { @position(8) flag8 };",
         "bitmask Default32 { @position(31) a, b };",
         "@bit_bound(65) bitmask TooWide { a };",
+        "@bit_bound(-1) bitmask NegativeBound { a };",
+        "@bit_bound(0) bitmask ZeroBound { a };",
+        "@bit_bound bitmask NoBound { a };",
         "bitmask Negative { @position(-1) a };",
         "bitmask NoValue { @position a };",
     };

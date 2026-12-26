@@ -660,7 +660,7 @@ const Builder = struct {
                     });
                 }
                 p.enumerators = try enumerators.toOwnedSlice(self.alloc);
-                p.annotations = try self.interpretEnumAnnotations(annotations);
+                p.annotations = try self.interpretEnumAnnotations(annotations, scope);
                 try out.append(self.alloc, entry);
             },
             .bitset_dcl => |*bsd| {
@@ -694,7 +694,7 @@ const Builder = struct {
                     next = pos + 1;
                 }
                 p.bits = try bits.toOwnedSlice(self.alloc);
-                p.annotations = try self.interpretEnumAnnotations(annotations);
+                p.annotations = try self.interpretEnumAnnotations(annotations, scope);
                 try out.append(self.alloc, entry);
             },
         }
@@ -1560,13 +1560,25 @@ const Builder = struct {
         };
     }
 
-    fn interpretEnumAnnotations(self: *Builder, annotations: []const ast.AnnotationAppl) !ir.EnumAnnotations {
+    /// A `@bit_bound`'s value: any constant expression, as for `@position`.
+    /// Null when it is missing or not a positive `unsigned short`; the
+    /// analyzer reports a bitmask's.
+    fn bitBound(self: *Builder, a: *const ast.AnnotationAppl, scope: *const Scope) !?u16 {
+        const expr = ast.annotationValue(a) orelse return null;
+        var tmp: std.ArrayListUnmanaged(error_mod.Diagnostic) = .empty;
+        const value = const_eval.evaluate(expr, scope, self.alloc, &tmp) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else null;
+        if (value != .integer or value.integer < 1) return null;
+        return std.math.cast(u16, value.integer);
+    }
+
+    fn interpretEnumAnnotations(self: *Builder, annotations: []const ast.AnnotationAppl, scope: *const Scope) !ir.EnumAnnotations {
         var result = ir.EnumAnnotations{};
         var raw: std.ArrayListUnmanaged(ir.RawAnnotation) = .empty;
         for (annotations) |*a| {
             const name = simpleName(a.name.parts);
             if (std.ascii.eqlIgnoreCase(name, "bit_bound")) {
-                result.bit_bound = extractU16Param(&a.params);
+                result.bit_bound = try self.bitBound(a, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "final")) {
                 result.extensibility = .final;
             } else if (std.ascii.eqlIgnoreCase(name, "appendable")) {
@@ -1842,29 +1854,6 @@ fn parseAutoId(params: *const ast.AnnotationApplParams) !ir.AutoId {
     if (std.ascii.eqlIgnoreCase(name, "HASH")) return .hash;
     if (std.ascii.eqlIgnoreCase(name, "SEQUENTIAL")) return .sequential;
     return error.InvalidAutoId;
-}
-
-fn extractU16Param(params: *const ast.AnnotationApplParams) ?u16 {
-    const expr: *const ast.ConstExpr = switch (params.*) {
-        .none => return null,
-        .positional => |*e| e,
-        .named => |named| blk: {
-            for (named) |*p| {
-                if (std.ascii.eqlIgnoreCase(p.name, "value")) break :blk &p.value;
-            }
-            return null;
-        },
-    };
-    switch (expr.*) {
-        .literal => |*lit| switch (lit.value) {
-            .integer => |v| {
-                if (v > 0 and v <= std.math.maxInt(u16)) return @intCast(v);
-            },
-            else => {},
-        },
-        else => {},
-    }
-    return null;
 }
 
 fn extractU64Param(params: *const ast.AnnotationApplParams) ?u64 {
