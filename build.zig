@@ -1314,11 +1314,12 @@ pub fn build(b: *std.Build) void {
             gen_cpp.addArgs(if (split) &.{ "-b", "cpp", "--split-files", "-o" } else &.{ "-b", "cpp", "-o" });
             const cpp_dir = gen_cpp.addOutputDirectoryArg(if (split) "cpp-external-split" else "cpp-external");
             gen_cpp.addFileArg(b.path("test/integration/external/fixture.idl"));
+            // It counts allocations through its own global new/delete, which
+            // TSan defines too: built unsanitized, as the failpoint tests are.
             const cpp_mod = b.createModule(.{
                 .root_source_file = null,
                 .target = target,
                 .optimize = .Debug,
-                .sanitize_thread = sanitize_thread,
                 .link_libc = true,
                 .link_libcpp = true,
             });
@@ -1330,7 +1331,7 @@ pub fn build(b: *std.Build) void {
             if (split) {
                 for (external_c_stems) |stem| cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, b.fmt("{s}_cdr.cpp", .{stem})), .flags = flags });
             } else cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "fixture_cdr.cpp"), .flags = flags });
-            linkCdr(cpp_mod, cdr_library);
+            linkCdr(cpp_mod, allocation_cdr_library);
             cpp_mod.addIncludePath(cpp_dir);
             cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             const cpp_test = b.addExecutable(.{ .name = if (split) "zidl-cpp-external-split" else "zidl-cpp-external", .root_module = cpp_mod });
