@@ -325,10 +325,8 @@ pub const Analyzer = struct {
             if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "external")) continue;
             const expr = ast.annotationValue(a) orelse return true;
             var ignored: std.ArrayListUnmanaged(Diagnostic) = .empty;
-            const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &ignored) catch |err| {
-                if (err == error.OutOfMemory) return err;
-                return true;
-            };
+            const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &ignored) catch |err|
+                return if (err == error.OutOfMemory) err else true;
             return value != .boolean or value.boolean;
         }
         return false;
@@ -1393,6 +1391,9 @@ pub const Analyzer = struct {
                 try self.mergeImportedScope(dest_module, entry.value_ptr.scope.?);
             } else if (existing == null or isForwardOf(existing.?.tag, sym.tag)) {
                 sym.is_imported = true;
+                // An alias resolves here, where what it names may since be
+                // complete, not in the imported file's scope.
+                if (sym.alias_of != null) sym.alias_scope = dest;
                 try dest.symbols.put(alloc, lower, sym);
             }
         }
@@ -1565,14 +1566,15 @@ const max_alias_hops = 64;
 fn lookupScopedQuiet(sn: *const ast.ScopedName, from: *const Scope, global: *const Scope) ?Symbol {
     var sc: *const Scope = if (sn.absolute) global else from;
     var buf: [256]u8 = undefined;
+    var sym: ?Symbol = null;
     for (sn.parts, 0..) |part, idx| {
+        // Each part but the first is looked up in the scope the last opened.
+        if (idx > 0) sc = sym.?.scope orelse return null;
         if (part.len > buf.len) return null;
         const lower = lowerSlice(part, &buf);
-        const sym = (if (idx == 0 and !sn.absolute) sc.lookupChain(lower) else sc.lookupLocal(lower)) orelse return null;
-        if (idx == sn.parts.len - 1) return sym;
-        sc = sym.scope orelse return null;
+        sym = (if (idx == 0 and !sn.absolute) sc.lookupChain(lower) else sc.lookupLocal(lower)) orelse return null;
     }
-    return null;
+    return sym;
 }
 
 /// True when `fwd_tag` is a forward declaration and `def_tag` is the
@@ -2261,6 +2263,7 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         \\typedef sequence<Alias> AliasSeq;
         \\struct S { @external(On) S again; @external Alias self; AliasSeq kids; };
         \\struct T { Alias s; };
+        \\struct U { @external(Undeclared) U next; };
     ,
         testing.allocator,
     );
@@ -2281,6 +2284,7 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         "struct S; typedef S Alias; typedef Alias Again; struct S { Again self; };",
         "struct S; typedef S Pair[2]; struct S { Pair self; };",
         "module M { struct S; typedef S Alias; }; module M { struct S { Alias self; }; };",
+        "module M { struct S; }; typedef ::M::S Alias; module M { struct S { Alias self; }; };",
     };
     for (bad) |src| {
         var a = try parseAndAnalyze(src, testing.allocator);
@@ -2482,4 +2486,32 @@ test "analyzer: long double expressions preserve extended precision and range" {
     try testing.expectEqual(@as(f128, 0x1p-60), a.global_scope.lookupLocal("delta").?.const_value.?.long_float);
     try testing.expectEqual(@as(f64, 0x1p-60), a.global_scope.lookupLocal("deltadouble").?.const_value.?.float);
     try testing.expect(std.math.signbit(a.global_scope.lookupLocal("negativezero").?.const_value.?.long_float));
+}
+
+test "analyzer: an imported alias names what this file completes" {
+    const alloc = testing.allocator;
+    var base_arena = std.heap.ArenaAllocator.init(alloc);
+    defer base_arena.deinit();
+    var base_p = parser_mod.Parser.init("module M { struct S; typedef S Alias; };", base_arena.allocator());
+    const base_spec = try base_p.parseSpecification();
+    var base_az = try Analyzer.init(alloc);
+    defer base_az.deinit();
+    try base_az.analyze(&base_spec);
+
+    const sources = [_]struct { []const u8, usize }{
+        .{ "module M { struct S { long v; }; struct T { Alias a; }; };", 0 },
+        .{ "module M { struct S { Alias self; }; };", 1 },
+    };
+    for (sources) |case| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var p = parser_mod.Parser.init(case[0], arena.allocator());
+        const spec = try p.parseSpecification();
+        var az = try Analyzer.init(alloc);
+        defer az.deinit();
+        try az.preloadScope(base_az.global_scope);
+        try az.analyze(&spec);
+        try testing.expectEqual(case[1], az.diagnostics.items.len);
+        for (az.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.incomplete_member_type, d.kind);
+    }
 }
