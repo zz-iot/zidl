@@ -1066,6 +1066,7 @@ const Generator = struct {
     // ── Exception ─────────────────────────────────────────────────────────────
 
     fn emitException(self: *Generator, ex: *const ir.Exception) !void {
+        try self.rejectExternalDefaults(ex.qualified_name, ex.members);
         const name = try prefixedName(self.alloc, self.opts.type_prefix, ex.name);
         defer self.alloc.free(name);
         try self.write("\n");
@@ -3316,7 +3317,8 @@ test "rust backend: @external members and cases are boxed, and take no @default"
     for ([_][]const u8{
         "struct Holder { @external @default(3) long n; };",
         "union Holder switch (long) { case 1: @external @default(3) long n; };",
-    }, [_][]const u8{ "Rust: Holder.n: an @external member takes no @default.", "Rust: Holder.n: an @external case takes no @default." }) |bad, want| {
+        "exception Holder { @external @default(3) long n; };",
+    }, [_][]const u8{ "Rust: Holder.n: an @external member takes no @default.", "Rust: Holder.n: an @external case takes no @default.", "Rust: Holder.n: an @external member takes no @default." }) |bad, want| {
         var buf: [256]u8 = undefined;
         var diag: std.Io.Writer = .fixed(&buf);
         try testing.expectError(error.UnsupportedExternalMember, parseAndGenerateRust(alloc, bad, .{ .input_stem = "h", .diagnostic = &diag }));
