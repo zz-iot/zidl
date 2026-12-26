@@ -1239,6 +1239,35 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── @external members (Zig) ──────────────────────────────────────────────
+    // test/integration/zig_external/fixture.idl's external members, against
+    // inline twins: the same bytes in both encodings and byte orders, types
+    // that contain themselves, ownership, clones, and decodes that fail.
+    {
+        const gen_external = gens.run();
+        gen_external.addArgs(&.{ "-b", "zig", "--zig-pl-cdr", "-o" });
+        const external_dir = gen_external.addOutputDirectoryArg("zig-external-gen");
+        gen_external.addFileArg(b.path("test/integration/zig_external/fixture.idl"));
+        const external_fixture_mod = b.createModule(.{
+            .root_source_file = external_dir.path(b, "fixture.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const external_tests = b.addTest(.{
+            .name = "zidl-zig-external",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/integration/zig_external/test.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "fixture", .module = external_fixture_mod } },
+            }),
+        });
+        const external_step = b.step("test-zig-external", "Compile and exercise Zig @external members");
+        external_step.dependOn(&b.addRunArtifact(external_tests).step);
+        test_step.dependOn(external_step);
+    }
+
     // ── Sequence-element compile-and-run checks (Zig, C, C++) ───────────────
     // Sequences of struct/union elements (and aliases of them) exercise
     // allocator forwarding, element ownership, declaration order and linkage

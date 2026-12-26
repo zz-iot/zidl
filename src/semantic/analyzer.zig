@@ -316,6 +316,54 @@ pub const Analyzer = struct {
         }
     }
 
+    /// Whether a member is annotated `@external`: bare, or with a value that
+    /// evaluates TRUE, as the IR builder reads it. One whose value cannot be
+    /// evaluated counts, leaving its error to the builder.
+    fn isExternal(self: *Analyzer, annotations: []const ast.AnnotationAppl) !bool {
+        for (annotations) |*a| {
+            const parts = a.name.parts;
+            if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "external")) continue;
+            const expr = ast.annotationValue(a) orelse return true;
+            var ignored: std.ArrayListUnmanaged(Diagnostic) = .empty;
+            const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &ignored) catch |err|
+                return if (err == error.OutOfMemory) err else true;
+            return value != .boolean or value.boolean;
+        }
+        return false;
+    }
+
+    /// Resolves a struct member's or union case's type. IDL 4.2
+    /// §7.4.1.4.4.4.4 lets an incomplete struct or union (one forward
+    /// declared, or still being defined) be only a sequence's element; XTypes
+    /// 1.3 §7.2.2.4.9 also lets an `@external` member be one. Anything else
+    /// would contain itself.
+    fn resolveMemberType(self: *Analyzer, ts: *const ast.TypeSpec, annotations: []const ast.AnnotationAppl, span: ast.Span) !void {
+        if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
+        const named = (try self.resolveScopedName(&ts.scoped_name)) orelse return;
+        if (try self.isExternal(annotations)) return;
+        // Through aliases: one of a sequence ends at the sequence, but one of
+        // an incomplete type (or an array of it) is still incomplete.
+        var sym = named;
+        var hops: usize = 0;
+        while (sym.tag == .typedef_dcl and hops < max_alias_hops) : (hops += 1) {
+            const target = sym.alias_of orelse break;
+            sym = lookupScopedQuiet(target, sym.alias_scope.?, self.global_scope) orelse break;
+        }
+        const incomplete = switch (sym.tag) {
+            .struct_fwd, .union_fwd => true,
+            .struct_def, .union_def => for (self.scope_stack.items) |open| {
+                if (sym.scope == open) break true;
+            } else false,
+            else => false,
+        };
+        if (incomplete) try self.addDiag(
+            .incomplete_member_type,
+            span,
+            "'{s}' is not yet defined here, so a member of it would contain itself: make the member @external, or a sequence of it (IDL 4.2 §7.4.1.4.4.4.4, XTypes 1.3 §7.2.2.4.9)",
+            .{sym.name},
+        );
+    }
+
     fn resolveTemplateTypeSpec(self: *Analyzer, tmpl: *const ast.TemplateTypeSpec) !void {
         switch (tmpl.*) {
             .sequence => |*s| {
@@ -553,8 +601,12 @@ pub const Analyzer = struct {
             const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
             if (!already_declared) {
-                parent.symbols.getPtr(lower).?.typedef_const_type =
-                    if (decl.* == .array) .invalid else const_type;
+                const sym = parent.symbols.getPtr(lower).?;
+                sym.typedef_const_type = if (decl.* == .array) .invalid else const_type;
+                if (d.type_spec == .scoped_name) {
+                    sym.alias_of = &d.type_spec.scoped_name;
+                    sym.alias_scope = parent;
+                }
             }
         }
     }
@@ -572,7 +624,7 @@ pub const Analyzer = struct {
                 try self.pushScope(struct_scope);
                 defer self.popScope();
                 for (def.members) |*member| {
-                    try self.resolveTypeSpec(&member.type_spec);
+                    try self.resolveMemberType(&member.type_spec, member.annotations, member.span);
                     for (member.declarators) |*decl| {
                         const name = declaratorName(decl);
                         _ = try self.defineSymbol(struct_scope, .state_member, name, member.span, null);
@@ -615,7 +667,7 @@ pub const Analyzer = struct {
                             }});
                         }
                     }
-                    try self.resolveTypeSpec(&case.type_spec);
+                    try self.resolveMemberType(&case.type_spec, case.annotations, case.span);
                     const name = declaratorName(&case.declarator);
                     _ = try self.defineSymbol(union_scope, .state_member, name, case.span, null);
                 }
@@ -1339,6 +1391,9 @@ pub const Analyzer = struct {
                 try self.mergeImportedScope(dest_module, entry.value_ptr.scope.?);
             } else if (existing == null or isForwardOf(existing.?.tag, sym.tag)) {
                 sym.is_imported = true;
+                // An alias resolves here, where what it names may since be
+                // complete, not in the imported file's scope.
+                if (sym.alias_of != null) sym.alias_scope = dest;
                 try dest.symbols.put(alloc, lower, sym);
             }
         }
@@ -1500,6 +1555,26 @@ fn lowerSlice(src: []const u8, buf: []u8) []u8 {
     const n = @min(src.len, buf.len);
     for (src[0..n], 0..) |c, i| buf[i] = std.ascii.toLower(c);
     return buf[0..n];
+}
+
+/// Bounds following a chain of typedefs, which can loop only in IDL the
+/// analyzer rejects elsewhere.
+const max_alias_hops = 64;
+
+/// `resolveScopedName` from `from`, without diagnostics or potential-scope
+/// introduction: for re-resolving a name already resolved once.
+fn lookupScopedQuiet(sn: *const ast.ScopedName, from: *const Scope, global: *const Scope) ?Symbol {
+    var sc: *const Scope = if (sn.absolute) global else from;
+    var buf: [256]u8 = undefined;
+    var sym: ?Symbol = null;
+    for (sn.parts, 0..) |part, idx| {
+        // Each part but the first is looked up in the scope the last opened.
+        if (idx > 0) sc = sym.?.scope orelse return null;
+        if (part.len > buf.len) return null;
+        const lower = lowerSlice(part, &buf);
+        sym = (if (idx == 0 and !sn.absolute) sc.lookupChain(lower) else sc.lookupLocal(lower)) orelse return null;
+    }
+    return sym;
 }
 
 /// True when `fwd_tag` is a forward declaration and `def_tag` is the
@@ -2174,6 +2249,51 @@ test "analyzer: bit values sit at their @position, else just after the one befor
     }
 }
 
+test "analyzer: a member of an incomplete type must be @external or a sequence's element" {
+    var ok = try parseAndAnalyze(
+        \\union Node;
+        \\typedef sequence<Node> NodeSeq;
+        \\struct Wrap { @external Node child; NodeSeq kids; sequence<Node> more; };
+        \\union Node switch (octet) { case 1: long leaf; case 2: Wrap wrapped; };
+        \\struct List { long v; @optional @external List next; @external(TRUE) List also; };
+        \\struct After { Node n; Wrap w; };
+        \\const boolean On = TRUE;
+        \\struct S;
+        \\typedef S Alias;
+        \\typedef sequence<Alias> AliasSeq;
+        \\struct S { @external(On) S again; @external Alias self; AliasSeq kids; };
+        \\struct T { Alias s; };
+        \\struct U { @external(Undeclared) U next; };
+    ,
+        testing.allocator,
+    );
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
+
+    const bad = [_][]const u8{
+        "union U; struct S { U uv; }; union U switch (octet) { case 1: S sv; };",
+        "struct S; struct T { S sv; }; struct S { long v; };",
+        "struct List { long v; @optional List next; };",
+        "struct List { long v; @external(FALSE) List next; };",
+        "union U switch (long) { case 1: U again; case 2: long l; };",
+        // A constant is evaluated as the IR builder evaluates it.
+        "const boolean Off = FALSE; struct List { long v; @external(Off) List next; };",
+        "const boolean Off = FALSE; const boolean Same = Off; struct List { long v; @external(Same) List next; };",
+        // Aliases are followed, through each other, to what they name.
+        "struct S; typedef S Alias; struct S { Alias self; };",
+        "struct S; typedef S Alias; typedef Alias Again; struct S { Again self; };",
+        "struct S; typedef S Pair[2]; struct S { Pair self; };",
+        "module M { struct S; typedef S Alias; }; module M { struct S { Alias self; }; };",
+        "module M { struct S; }; typedef ::M::S Alias; module M { struct S { Alias self; }; };",
+    };
+    for (bad) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.incomplete_member_type, a.diagnostics.items[0].kind);
+    }
+}
+
 test "analyzer: octet default requires all 256 distinct values to be unreachable" {
     const alloc = testing.allocator;
     var source: std.Io.Writer.Allocating = .init(alloc);
@@ -2366,4 +2486,32 @@ test "analyzer: long double expressions preserve extended precision and range" {
     try testing.expectEqual(@as(f128, 0x1p-60), a.global_scope.lookupLocal("delta").?.const_value.?.long_float);
     try testing.expectEqual(@as(f64, 0x1p-60), a.global_scope.lookupLocal("deltadouble").?.const_value.?.float);
     try testing.expect(std.math.signbit(a.global_scope.lookupLocal("negativezero").?.const_value.?.long_float));
+}
+
+test "analyzer: an imported alias names what this file completes" {
+    const alloc = testing.allocator;
+    var base_arena = std.heap.ArenaAllocator.init(alloc);
+    defer base_arena.deinit();
+    var base_p = parser_mod.Parser.init("module M { struct S; typedef S Alias; };", base_arena.allocator());
+    const base_spec = try base_p.parseSpecification();
+    var base_az = try Analyzer.init(alloc);
+    defer base_az.deinit();
+    try base_az.analyze(&base_spec);
+
+    const sources = [_]struct { []const u8, usize }{
+        .{ "module M { struct S { long v; }; struct T { Alias a; }; };", 0 },
+        .{ "module M { struct S { Alias self; }; };", 1 },
+    };
+    for (sources) |case| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var p = parser_mod.Parser.init(case[0], arena.allocator());
+        const spec = try p.parseSpecification();
+        var az = try Analyzer.init(alloc);
+        defer az.deinit();
+        try az.preloadScope(base_az.global_scope);
+        try az.analyze(&spec);
+        try testing.expectEqual(case[1], az.diagnostics.items.len);
+        for (az.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.incomplete_member_type, d.kind);
+    }
 }

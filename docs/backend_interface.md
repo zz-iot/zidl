@@ -133,6 +133,7 @@ Backends read the typed fields; they never see these as `RawAnnotation`:
 | `@nested` | `TypeAnnotations.is_nested` |
 | `@key` | `MemberAnnotations.is_key` |
 | `@optional` | `MemberAnnotations.is_optional` |
+| `@external` | `MemberAnnotations.is_external` |
 | `@must_understand` | `MemberAnnotations.must_understand` |
 | `@id` | `MemberAnnotations.id` |
 | `@bound` (on sequence members) | `TypeRef.sequence.bound` |

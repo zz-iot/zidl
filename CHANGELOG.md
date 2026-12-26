@@ -9,6 +9,17 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **`@external` members.** A type may contain itself through one (XTypes 1.3
+  §7.2.2.4.9), so the XTypes TypeObject IDL now generates; a member of a type
+  not yet complete that is neither external nor a sequence's element is an
+  error. Generated Zig holds one as an owned `?*T`, freed by `deinit` and
+  copied by `clone`; serializing an unset non-optional one fails with
+  `error.MissingExternalMember`. Zig types holding one have `anyerror` results.
+  C, C++ and Rust still hold external members by value, and reject a type that
+  contains itself through one. Plugins receive `is_external` on members, and
+  `@external` is no longer among their raw annotations.
+- **A Zig union whose case is a struct owning memory no longer frees an
+  undefined value** when the case's decode fails.
 - **Bitmask bit values take `@position`.** Each backend's bit constants and the
   TypeObject's bit flags (ordered by position) follow it; a bit without one sits
   just after the bit before it (IDL 4.2 §7.4.13.4.3.3). A position outside the

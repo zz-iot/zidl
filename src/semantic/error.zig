@@ -40,6 +40,8 @@ pub const DiagnosticKind = enum {
     unreachable_union_default,
     /// A bitmask's @bit_bound, or a bit value's position, is invalid, out of bounds or repeated (IDL 4.2 §7.4.13.4.3.3).
     invalid_bitmask,
+    /// A member's type is incomplete there and the member is not @external (IDL 4.2 §7.4.1.4.4.4.4).
+    incomplete_member_type,
 };
 
 /// A single diagnostic message attached to a source location.

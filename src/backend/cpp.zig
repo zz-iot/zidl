@@ -80,6 +80,7 @@ pub const CppBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *CppBackend = @ptrCast(@alignCast(ctx));
+        try opts.rejectExternalCycle(self.alloc, spec, "C++");
         if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
