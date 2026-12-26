@@ -105,6 +105,26 @@ static void test_same_wire(void) {
     EQUAL_WIRE(X_MutCaseExt, mce, X_MutCaseInline, mci, ZIDL_EXT_MUTABLE);
 }
 
+static void test_arrays(void) {
+    X_Leaf leaves[2] = {{1, (char *)"one"}, {2, (char *)"two"}};
+    int32_t a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    char s[9] = "hi";
+
+    X_ArrExt ae = {&a, &s, &leaves};
+    X_ArrInline ai = {1u, {{1, 2, 3}, {4, 5, 6}}, "hi", {{1, (char *)"one"}, {2, (char *)"two"}}};
+    EQUAL_WIRE(X_ArrExt, ae, X_ArrInline, ai, ZIDL_EXT_APPENDABLE);
+    X_ArrExt ae_absent = {&a, &s, NULL};
+    X_ArrInline ai_absent = {0u, {{1, 2, 3}, {4, 5, 6}}, "hi", {{0, NULL}, {0, NULL}}};
+    EQUAL_WIRE(X_ArrExt, ae_absent, X_ArrInline, ai_absent, ZIDL_EXT_APPENDABLE);
+
+    X_ArrCaseExt ce = {1, {.pair = &leaves}};
+    X_ArrCaseInline ci = {1, {.pair = {{1, (char *)"one"}, {2, (char *)"two"}}}};
+    EQUAL_WIRE(X_ArrCaseExt, ce, X_ArrCaseInline, ci, ZIDL_EXT_FINAL);
+    X_ArrCaseExt ce_small = {2, {.small = 5}};
+    X_ArrCaseInline ci_small = {2, {.small = 5}};
+    EQUAL_WIRE(X_ArrCaseExt, ce_small, X_ArrCaseInline, ci_small, ZIDL_EXT_FINAL);
+}
+
 static void test_key_hash(void) {
     X_Leaf a = {7, (char *)"seven"};
     X_KeyedExt ke = {&a, 9};
@@ -191,12 +211,26 @@ static void test_left_out(void) {
     assert(!live);
 }
 
+/* A case decoded and then refused (its member is longer than it reads) is
+ * freed once. */
+static void test_refused_case(void) {
+    uint8_t buf[256];
+    X_MutCaseLonger longer = {1, {.big = {1, (char *)"x", 5}}};
+    size_t n = encode(SER(X_MutCaseLonger), &longer, ZIDL_EXT_MUTABLE, buf, sizeof buf);
+    ZidlCdrReader r;
+    X_MutCaseExt out; memset(&out, 0, sizeof out);
+    assert(zidl_cdr_reader_init(&r, buf, n) == 0 && X_MutCaseExt_deserialize(&r, &out) != 0);
+    X_MutCaseExt_free(&out);
+    assert(!live);
+}
+
 int main(void) {
     const ZidlAllocator alloc = {NULL, allocate, resize, release};
     zidl_cdr_set_allocator(&alloc);
     for (version = ZIDL_XCDR1; version <= ZIDL_XCDR2; version++)
         for (order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; order++) {
             test_same_wire();
+            test_arrays();
             test_recursion();
         }
     version = ZIDL_XCDR2;
@@ -204,6 +238,7 @@ int main(void) {
     test_key_hash();
     test_unset_member();
     test_left_out();
+    test_refused_case();
     zidl_cdr_set_allocator(NULL);
     printf("external C: all checks passed\n");
     return 0;

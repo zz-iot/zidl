@@ -67,6 +67,7 @@ pub const CBackend = struct {
     ) anyerror!void {
         const self: *CBackend = @ptrCast(@alignCast(ctx));
         if (viewsEnabledC(opts)) try opts.rejectExternal(spec, "C", "views and builders (--generate-views) do not support @external members yet");
+        try rejectIncompleteExternalArrays(self.alloc, opts, spec);
         if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -5118,8 +5119,75 @@ fn collectHeaderDeps(
 
 /// The struct or union an external member or case points at by its tag,
 /// which its header needs no include for: two types may point at each other.
+/// Fails at an `@external` array whose element is a struct or union of this
+/// spec defined after the member: C's `T (*)[N]` needs `T` complete, so only
+/// a non-array member points at a type yet to be defined.
+fn rejectIncompleteExternalArrays(alloc: std.mem.Allocator, opts: interface.Options, spec: *const ir.Spec) !void {
+    var local = std.AutoHashMapUnmanaged(*const anyopaque, void).empty;
+    defer local.deinit(alloc);
+    try collectLocalAggregates(alloc, spec.items, &local);
+    var seen = std.AutoHashMapUnmanaged(*const anyopaque, void).empty;
+    defer seen.deinit(alloc);
+    try checkExternalArraysIn(alloc, opts, spec.items, &local, &seen);
+}
+
+fn aggregatePtr(td: ir.TypeDecl) ?*const anyopaque {
+    return switch (td) {
+        .struct_ => |s| s,
+        .union_ => |u| u,
+        else => null,
+    };
+}
+
+fn collectLocalAggregates(alloc: std.mem.Allocator, items: []const ir.ModuleItem, out: *std.AutoHashMapUnmanaged(*const anyopaque, void)) !void {
+    for (items) |item| switch (item) {
+        .module => |m| try collectLocalAggregates(alloc, m.items, out),
+        .type_decl => |td| if (aggregatePtr(td)) |p| try out.put(alloc, p, {}),
+        else => {},
+    };
+}
+
+fn checkExternalArraysIn(
+    alloc: std.mem.Allocator,
+    opts: interface.Options,
+    items: []const ir.ModuleItem,
+    local: *const std.AutoHashMapUnmanaged(*const anyopaque, void),
+    seen: *std.AutoHashMapUnmanaged(*const anyopaque, void),
+) !void {
+    for (items) |item| switch (item) {
+        .module => |m| try checkExternalArraysIn(alloc, opts, m.items, local, seen),
+        .type_decl => |td| {
+            switch (td) {
+                .struct_ => |s| for (s.members) |m| try checkExternalArray(opts, s.qualified_name, m, local, seen),
+                .union_ => |u| for (u.cases) |c| try checkExternalArray(opts, u.qualified_name, c, local, seen),
+                else => {},
+            }
+            if (aggregatePtr(td)) |p| try seen.put(alloc, p, {});
+        },
+        else => {},
+    };
+}
+
+fn checkExternalArray(
+    opts: interface.Options,
+    owner: []const u8,
+    m: anytype,
+    local: *const std.AutoHashMapUnmanaged(*const anyopaque, void),
+    seen: *const std.AutoHashMapUnmanaged(*const anyopaque, void),
+) !void {
+    if (!m.annotations.is_external or m.dimensions.len == 0) return;
+    var tr = m.type_ref;
+    while (tr == .named and tr.named == .typedef and tr.named.typedef.dimensions.len == 0) tr = tr.named.typedef.type_ref;
+    if (tr != .named) return;
+    const p = aggregatePtr(tr.named) orelse return;
+    if (local.contains(p) and !seen.contains(p))
+        return opts.unsupportedMember("C", owner, m.name, "an @external array of a struct or union defined after it is not supported yet", error.UnsupportedExternalMember);
+}
+
 fn externalTag(m: anytype) ?ir.TypeDecl {
-    if (!m.annotations.is_external) return null;
+    // A pointer to an array needs its element complete: an external array's
+    // header includes its element's as an inline member's does.
+    if (!m.annotations.is_external or m.dimensions.len != 0) return null;
     return switch (m.type_ref) {
         .named => |td| switch (td) {
             .struct_, .union_ => td,

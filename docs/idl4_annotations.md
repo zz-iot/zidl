@@ -308,8 +308,13 @@ Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
   `--generate-interfaces` bindings of Rust and Python, which share C's layout.
   Split headers leave out the include of a type pointed at; its `_cdr.c`
   includes it.
-- **C++, Rust:** held by value for now; a type that contains itself through
-  one is an error.
+- **C++:** a `zidl::external<T>`, a `std::shared_ptr<T>` whose copies are
+  deep (IDL4 to C++ 1.0 Table 7.18); empty until set, and absent when empty
+  for an optional one. Serializing an unset non-optional one fails with
+  `ZIDL_CDR_INVALID`. The types it points at are declared ahead, so a type may
+  contain itself; see `docs/backend_cpp.md`.
+- **Rust:** held by value for now; a type that contains itself through one is
+  an error.
 - **Java, Python:** members are references already.
 
 ### @nested

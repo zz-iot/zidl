@@ -1271,10 +1271,12 @@ pub fn build(b: *std.Build) void {
         // of types that point at each other must not include each other.
         const c_external_step = b.step("test-c-external", "Compile and exercise C @external members");
         const external_c_stems = [_][]const u8{
-            "X_Leaf",       "X_Node",        "X_Wrap",          "X_WrapInline",  "X_List",
-            "X_FinalExt",   "X_FinalInline", "X_AppExt",        "X_AppInline",   "X_MutExt",
-            "X_MutInline",  "X_MutPartial",  "X_KeyedExt",      "X_KeyedInline", "X_CaseExt",
-            "X_CaseInline", "X_MutCaseExt",  "X_MutCaseInline", "X_MutCaseNone", "X_MutDefaultExt",
+            "X_Leaf",          "X_Node",        "X_Wrap",          "X_WrapInline",    "X_List",
+            "X_FinalExt",      "X_FinalInline", "X_AppExt",        "X_AppInline",     "X_MutExt",
+            "X_MutInline",     "X_MutPartial",  "X_KeyedExt",      "X_KeyedInline",   "X_CaseExt",
+            "X_CaseInline",    "X_MutCaseExt",  "X_MutCaseInline", "X_MutCaseNone",   "X_MutDefaultExt",
+            "X_ArrExt",        "X_ArrInline",   "X_ArrCaseExt",    "X_ArrCaseInline", "X_LeafLonger",
+            "X_MutCaseLonger", "X_PlExt",       "X_PlPartial",
         };
         for ([_]bool{ false, true }) |split| {
             const gen_c = gens.run();
@@ -1303,6 +1305,40 @@ pub fn build(b: *std.Build) void {
             c_external_step.dependOn(&run_c_test.step);
         }
         test_step.dependOn(c_external_step);
+
+        // And in C++, whole and split: split headers declare the types their
+        // external members point at, and include theirs last.
+        const cpp_external_step = b.step("test-cpp-external", "Compile and exercise C++ @external members");
+        for ([_]bool{ false, true }) |split| {
+            const gen_cpp = gens.run();
+            gen_cpp.addArgs(if (split) &.{ "-b", "cpp", "--split-files", "-o" } else &.{ "-b", "cpp", "-o" });
+            const cpp_dir = gen_cpp.addOutputDirectoryArg(if (split) "cpp-external-split" else "cpp-external");
+            gen_cpp.addFileArg(b.path("test/integration/external/fixture.idl"));
+            const cpp_mod = b.createModule(.{
+                .root_source_file = null,
+                .target = target,
+                .optimize = .Debug,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+                .link_libcpp = true,
+            });
+            const flags: []const []const u8 = if (split)
+                &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DSPLIT" }
+            else
+                &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
+            cpp_mod.addCSourceFile(.{ .file = b.path("test/integration/external/test.cpp"), .flags = flags });
+            if (split) {
+                for (external_c_stems) |stem| cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, b.fmt("{s}_cdr.cpp", .{stem})), .flags = flags });
+            } else cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "fixture_cdr.cpp"), .flags = flags });
+            linkCdr(cpp_mod, cdr_library);
+            cpp_mod.addIncludePath(cpp_dir);
+            cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            const cpp_test = b.addExecutable(.{ .name = if (split) "zidl-cpp-external-split" else "zidl-cpp-external", .root_module = cpp_mod });
+            const run_cpp_test = b.addRunArtifact(cpp_test);
+            if (!verbose_tests) run_cpp_test.expectStdOutMatch("external C++: all checks passed");
+            cpp_external_step.dependOn(&run_cpp_test.step);
+        }
+        test_step.dependOn(cpp_external_step);
     }
 
     // ── Sequence-element compile-and-run checks (Zig, C, C++) ───────────────
@@ -1657,7 +1693,7 @@ pub fn build(b: *std.Build) void {
         const Case = struct { name: []const u8, idl: []const u8, main: []const u8, sources: []const []const u8, split: bool = false, keys: bool = false };
         for ([_]Case{
             .{ .name = "cpp11", .idl = "test/integration/cpp11/types.idl", .main = "test/integration/cpp11/test.cpp", .sources = &.{"types_cdr.cpp"} },
-            .{ .name = "cpp11-split", .idl = "test/integration/cpp11/types.idl", .main = "test/integration/cpp11/test.cpp", .sources = &.{ "CXX11_Base_cdr.cpp", "CXX11_Choice_cdr.cpp", "CXX11_Extended_cdr.cpp", "CXX11_Patch_cdr.cpp", "CXX11_Record_cdr.cpp" }, .split = true },
+            .{ .name = "cpp11-split", .idl = "test/integration/cpp11/types.idl", .main = "test/integration/cpp11/test.cpp", .sources = &.{ "CXX11_Base_cdr.cpp", "CXX11_Choice_cdr.cpp", "CXX11_Extended_cdr.cpp", "CXX11_Patch_cdr.cpp", "CXX11_Record_cdr.cpp", "CXX11_Tree_cdr.cpp", "CXX11_Fork_cdr.cpp" }, .split = true },
             .{ .name = "cpp11-canonical-keys", .idl = keys_dir ++ "keys.idl", .main = keys_dir ++ "test.cpp", .sources = &.{"keys_cdr.cpp"}, .keys = true },
         }) |case| {
             const gen = gens.run();

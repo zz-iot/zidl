@@ -72,7 +72,7 @@ test {
     std.testing.refAllDecls(@This());
 }
 
-test "backends that hold @external members by value refuse a type that contains itself" {
+test "Rust, which holds @external members by value, refuses a type that contains itself" {
     const alloc = std.testing.allocator;
     const ir = @import("../ir/root.zig");
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -84,7 +84,7 @@ test "backends that hold @external members by value refuse a type that contains 
     try az.analyze(&spec);
     var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
-    for ([_][]const u8{ "cpp", "rust" }, [_][]const u8{ "C++", "Rust" }) |id, language| {
+    for ([_][]const u8{"rust"}, [_][]const u8{"Rust"}) |id, language| {
         const be = (try findByLanguageId(alloc, id)).?;
         defer be.deinit();
         var buf: [256]u8 = undefined;
@@ -108,13 +108,67 @@ test "C ABI bindings over the C layout reject @external members" {
     try az.analyze(&spec);
     var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
-    for ([_][]const u8{ "rust", "python" }, [_][]const u8{ "Rust", "Python" }) |id, language| {
+    for ([_][]const u8{ "rust", "python", "cpp" }, [_][]const u8{ "Rust", "Python", "C++" }) |id, language| {
         const be = (try findByLanguageId(alloc, id)).?;
         defer be.deinit();
         var buf: [256]u8 = undefined;
         var diag: std.Io.Writer = .fixed(&buf);
         try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "pick", .generate_interfaces = true, .diagnostic = &diag }));
         const want = try std.fmt.allocPrint(alloc, "{s}: Pick.big: the C ABI bindings (--generate-interfaces) do not support @external members yet.", .{language});
+        defer alloc.free(want);
+        try std.testing.expectEqualStrings(want, diag.buffered());
+    }
+}
+
+test "C rejects an @external array of a struct or union defined after it" {
+    const alloc = std.testing.allocator;
+    const ir = @import("../ir/root.zig");
+    const sources = [_][]const u8{
+        "struct L; struct H { @external L arr[2]; }; struct L { long v; };",
+        "union U; struct W { @external U arr[2]; }; union U switch (long) { case 1: W w; };",
+        "struct L; typedef L Alias; union H switch (long) { case 1: @external Alias arr[2]; }; struct L { long v; };",
+    };
+    const owners = [_][]const u8{ "H.arr", "W.arr", "H.arr" };
+    for (sources, owners) |source, owner| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var p = @import("../parser.zig").Parser.init(source, arena.allocator());
+        const spec = try p.parseSpecification();
+        var az = try @import("../semantic/root.zig").Analyzer.init(alloc);
+        defer az.deinit();
+        try az.analyze(&spec);
+        var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+        defer ir_spec.deinit();
+        const be = (try findByLanguageId(alloc, "c")).?;
+        defer be.deinit();
+        var buf: [256]u8 = undefined;
+        var diag: std.Io.Writer = .fixed(&buf);
+        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "late", .diagnostic = &diag }));
+        const want = try std.fmt.allocPrint(alloc, "C: {s}: an @external array of a struct or union defined after it is not supported yet.", .{owner});
+        defer alloc.free(want);
+        try std.testing.expectEqualStrings(want, diag.buffered());
+    }
+}
+
+test "C and C++ views and builders reject @external members" {
+    const alloc = std.testing.allocator;
+    const ir = @import("../ir/root.zig");
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var p = @import("../parser.zig").Parser.init("struct Leaf { long v; }; struct Holder { @external Leaf l; };", arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try @import("../semantic/root.zig").Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    for ([_][]const u8{ "c", "cpp" }, [_][]const u8{ "C", "C++" }) |id, language| {
+        const be = (try findByLanguageId(alloc, id)).?;
+        defer be.deinit();
+        var buf: [256]u8 = undefined;
+        var diag: std.Io.Writer = .fixed(&buf);
+        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "views", .generate_views = true, .diagnostic = &diag }));
+        const want = try std.fmt.allocPrint(alloc, "{s}: Holder.l: views and builders (--generate-views) do not support @external members yet.", .{language});
         defer alloc.free(want);
         try std.testing.expectEqualStrings(want, diag.buffered());
     }
