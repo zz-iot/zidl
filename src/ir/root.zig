@@ -10,6 +10,7 @@ const std = @import("std");
 
 pub const types = @import("types.zig");
 pub const builder = @import("builder.zig");
+pub const recursion = @import("recursion.zig");
 
 // Re-export the types that consumers use directly.
 pub const Spec = types.Spec;

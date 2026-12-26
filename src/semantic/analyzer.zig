@@ -316,6 +316,30 @@ pub const Analyzer = struct {
         }
     }
 
+    /// Resolves a struct member's or union case's type. IDL 4.2
+    /// §7.4.1.4.4.4.4 lets an incomplete struct or union (one forward
+    /// declared, or still being defined) be only a sequence's element; XTypes
+    /// 1.3 §7.2.2.4.9 also lets an `@external` member be one. Anything else
+    /// would contain itself.
+    fn resolveMemberType(self: *Analyzer, ts: *const ast.TypeSpec, annotations: []const ast.AnnotationAppl, span: ast.Span) !void {
+        if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
+        const sym = (try self.resolveScopedName(&ts.scoped_name)) orelse return;
+        if (isExternal(annotations)) return;
+        const incomplete = switch (sym.tag) {
+            .struct_fwd, .union_fwd => true,
+            .struct_def, .union_def => for (self.scope_stack.items) |open| {
+                if (sym.scope == open) break true;
+            } else false,
+            else => false,
+        };
+        if (incomplete) try self.addDiag(
+            .incomplete_member_type,
+            span,
+            "'{s}' is not yet defined here, so a member of it would contain itself: make the member @external, or a sequence of it (IDL 4.2 §7.4.1.4.4.4.4, XTypes 1.3 §7.2.2.4.9)",
+            .{sym.name},
+        );
+    }
+
     fn resolveTemplateTypeSpec(self: *Analyzer, tmpl: *const ast.TemplateTypeSpec) !void {
         switch (tmpl.*) {
             .sequence => |*s| {
@@ -572,7 +596,7 @@ pub const Analyzer = struct {
                 try self.pushScope(struct_scope);
                 defer self.popScope();
                 for (def.members) |*member| {
-                    try self.resolveTypeSpec(&member.type_spec);
+                    try self.resolveMemberType(&member.type_spec, member.annotations, member.span);
                     for (member.declarators) |*decl| {
                         const name = declaratorName(decl);
                         _ = try self.defineSymbol(struct_scope, .state_member, name, member.span, null);
@@ -615,7 +639,7 @@ pub const Analyzer = struct {
                             }});
                         }
                     }
-                    try self.resolveTypeSpec(&case.type_spec);
+                    try self.resolveMemberType(&case.type_spec, case.annotations, case.span);
                     const name = declaratorName(&case.declarator);
                     _ = try self.defineSymbol(union_scope, .state_member, name, case.span, null);
                 }
@@ -1502,6 +1526,18 @@ fn lowerSlice(src: []const u8, buf: []u8) []u8 {
     return buf[0..n];
 }
 
+/// Whether a member is annotated `@external`, as `@external` or
+/// `@external(TRUE)`.
+fn isExternal(annotations: []const ast.AnnotationAppl) bool {
+    for (annotations) |*a| {
+        const parts = a.name.parts;
+        if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "external")) continue;
+        const expr = ast.annotationValue(a) orelse return true;
+        return !(expr.* == .literal and expr.literal.value == .boolean and !expr.literal.value.boolean);
+    }
+    return false;
+}
+
 /// True when `fwd_tag` is a forward declaration and `def_tag` is the
 /// corresponding full definition (or the same forward tag, allowing repeated
 /// forward declarations of the same entity).
@@ -2171,6 +2207,35 @@ test "analyzer: bit values sit at their @position, else just after the one befor
         defer a.deinit();
         try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
         try testing.expectEqual(DiagnosticKind.invalid_bitmask, a.diagnostics.items[0].kind);
+    }
+}
+
+test "analyzer: a member of an incomplete type must be @external or a sequence's element" {
+    var ok = try parseAndAnalyze(
+        \\union Node;
+        \\typedef sequence<Node> NodeSeq;
+        \\struct Wrap { @external Node child; NodeSeq kids; sequence<Node> more; };
+        \\union Node switch (octet) { case 1: long leaf; case 2: Wrap wrapped; };
+        \\struct List { long v; @optional @external List next; @external(TRUE) List also; };
+        \\struct After { Node n; Wrap w; };
+    ,
+        testing.allocator,
+    );
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
+
+    const bad = [_][]const u8{
+        "union U; struct S { U uv; }; union U switch (octet) { case 1: S sv; };",
+        "struct S; struct T { S sv; }; struct S { long v; };",
+        "struct List { long v; @optional List next; };",
+        "struct List { long v; @external(FALSE) List next; };",
+        "union U switch (long) { case 1: U again; case 2: long l; };",
+    };
+    for (bad) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.incomplete_member_type, a.diagnostics.items[0].kind);
     }
 }
 

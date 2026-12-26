@@ -1,0 +1,38 @@
+// @external members (XTypes 1.3 §7.3.1.2.1.4): held apart from their
+// container, so a type may contain itself, with the same wire form as an
+// inline member. Each external type has an inline twin to compare bytes with.
+module X {
+  @final struct Leaf { long v; string label; };
+
+  // Recursion through a union, as the XTypes TypeIdentifier does.
+  union Node;
+  @final struct Wrap { @external Node child; };
+  @final struct WrapInline { long pad; };
+  union Node switch (octet) { case 1: Leaf as_leaf; case 2: Wrap as_wrap; };
+
+  // A linked list: an optional external member of the struct's own type.
+  struct List;
+  @appendable struct List { long v; @optional @external List next; };
+
+  // Each extensibility, against its inline twin.
+  @final struct FinalExt { @external Leaf a; long b; };
+  @final struct FinalInline { Leaf a; long b; };
+  @appendable struct AppExt { @external Leaf a; @optional @external Leaf b; };
+  @appendable struct AppInline { Leaf a; @optional Leaf b; };
+  @mutable struct MutExt { @id(1) @external Leaf a; @id(2) @optional @external Leaf b; @id(3) @external sequence<Leaf> c; };
+  @mutable struct MutInline { @id(1) Leaf a; @id(2) @optional Leaf b; @id(3) sequence<Leaf> c; };
+  // MutExt's members without its first: decoded as MutExt, `a` is missing.
+  @mutable struct MutPartial { @id(3) sequence<Leaf> c; };
+
+  // An external key.
+  @final struct KeyedExt { @key @external Leaf k; long data; };
+  @final struct KeyedInline { @key Leaf k; long data; };
+
+  // An external union case.
+  union CaseExt switch (long) { case 1: @external Leaf big; case 2: long small; };
+  union CaseInline switch (long) { case 1: Leaf big; case 2: long small; };
+  @mutable union MutCaseExt switch (long) { case 1: @external Leaf big; case 2: long small; };
+  @mutable union MutCaseInline switch (long) { case 1: Leaf big; case 2: long small; };
+  // Discriminator 1 and no case member: decoded as MutCaseExt, `big` is missing.
+  @mutable union MutCaseNone switch (long) { case 3: long other; };
+};

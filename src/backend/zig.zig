@@ -618,11 +618,13 @@ const Generator = struct {
 
     fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
         try self.checkNames(s, &.{"default"}, "initializer");
+        try self.checkExternalSupport(s.qualified_name, s.members, self.callback_structs.contains(s));
         if (s.base != null) try self.checkNames(s, &.{"_base"}, "base field");
         if (self.opts.zig_generate_authoring) {
             try self.opts.checkMemberNames("Zig", s, &.{ "toml_fields", "tomlSpec", "decodeToml", "decodeTomlFrom" }, "TOML declaration", error.TomlGeneratedNameCollision);
         }
         const pfx = self.opts.type_prefix;
+        const type_start = self.out.items.len;
         try self.ind();
         const kw: []const u8 = if (structIsCExternCompatible(s)) "extern struct" else "struct";
         try self.print("pub const {s}{s} = {s} {{\n", .{ pfx, s.name, kw });
@@ -636,6 +638,8 @@ const Generator = struct {
         for (s.members, 0..) |m, index| {
             if (memberHasBorrowedStringDefault(m)) {
                 try self.emitBorrowedDefaultField(s, m, index);
+            } else if (m.annotations.is_external) {
+                try self.emitExternalField(s.qualified_name, m);
             } else try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, memberDefault(m));
         }
         if (self.plRetainsUnknown(s)) {
@@ -698,6 +702,7 @@ const Generator = struct {
             try self.emitStructStrictToml(s);
         }
         try self.ind();
+        for (s.members) |m| if (m.annotations.is_external) break try self.explicitErrorSets(type_start);
         try self.print("}}; // {s}{s}\n\n", .{ pfx, s.name });
         const export_free = self.opts.zig_generate_c_api and (self.structNeedsCleanup(s) or structHasBinary128Sequence(s));
         const mirror = (self.opts.zig_generate_c_api or self.callback_structs.contains(s)) and structCApiLayoutDiffers(s);
@@ -713,12 +718,14 @@ const Generator = struct {
     // ── Union ─────────────────────────────────────────────────────────────────
 
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+        try self.checkExternalSupport(u.qualified_name, u.cases, false);
         const disc_zig = try self.typeRefToZig(u.discriminant);
         defer self.alloc.free(disc_zig);
         const disc_default = try self.defaultForTypeRef(u.discriminant);
         defer self.alloc.free(disc_default);
 
         const pfx = self.opts.type_prefix;
+        const type_start = self.out.items.len;
         try self.ind();
         try self.print("pub const {s}{s} = struct {{\n", .{ pfx, u.name });
 
@@ -730,6 +737,14 @@ const Generator = struct {
         try self.ind();
         try self.write("    _u: union {\n");
         for (u.cases) |cas| {
+            if (cas.annotations.is_external) {
+                if (cas.annotations.default_value != null) return self.opts.unsupportedMember("Zig", u.qualified_name, cas.name, "an @external case takes no @default", error.UnsupportedExternalMember);
+                const pointee = try self.externalPointee(cas.type_ref, cas.dimensions);
+                defer self.alloc.free(pointee);
+                try self.ind();
+                try self.print("        {s}: ?*{s},\n", .{ cas.name, pointee });
+                continue;
+            }
             const case_zig = try self.typeRefToZig(cas.type_ref);
             defer self.alloc.free(case_zig);
             try self.ind();
@@ -751,7 +766,7 @@ const Generator = struct {
             } else {
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "        ");
             }
-            const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+            const initial = if (cas.annotations.is_external) try self.alloc.dupe(u8, "null") else try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
             defer self.alloc.free(initial);
             try self.print(" => .{{ .{s} = {s} }},\n", .{ cas.name, initial });
         }
@@ -772,6 +787,7 @@ const Generator = struct {
         }
 
         try self.ind();
+        for (u.cases) |cas| if (cas.annotations.is_external) break try self.explicitErrorSets(type_start);
         try self.print("}}; // {s}{s}\n\n", .{ pfx, u.name });
     }
 
@@ -792,6 +808,33 @@ const Generator = struct {
     /// discovered here only because a real deserialize was finally run
     /// against one (no prior test did).
     fn emitUnionCaseDeserializeAssign(self: *Generator, out_expr: []const u8, cas: ir.UnionCase, extra: []const u8) anyerror!void {
+        if (cas.annotations.is_external) {
+            // Read into an allocation the case takes once the read succeeds.
+            const case_type = try std.fmt.allocPrint(self.alloc, "@FieldType(@TypeOf({s}._u), \"{s}\")", .{ out_expr, cas.name });
+            defer self.alloc.free(case_type);
+            const pointee = try self.externalPointeeOf(case_type);
+            defer self.alloc.free(pointee);
+            const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+            defer self.alloc.free(initial);
+            try self.ind();
+            try self.print("{s}const _tmp = try allocator.create({s});\n", .{ extra, pointee });
+            try self.ind();
+            try self.print("{s}errdefer allocator.destroy(_tmp);\n", .{extra});
+            try self.ind();
+            try self.print("{s}_tmp.* = {s};\n", .{ extra, initial });
+            if (self.typeOwnsHeap(cas.type_ref)) {
+                try self.ind();
+                try self.print("{s}errdefer zidl_bindings.deinitOwned(_tmp, allocator);\n", .{extra});
+            }
+            if (cas.dimensions.len > 0) {
+                try self.emitReadArray(cas.type_ref, "_tmp.*", cas.dimensions, extra, 0);
+            } else {
+                try self.emitReadForTypeRef(cas.type_ref, "_tmp.*", extra);
+            }
+            try self.ind();
+            try self.print("{s}{s}._u = .{{ .{s} = _tmp }};\n", .{ extra, out_expr, cas.name });
+            return;
+        }
         const case_zig = try self.typeRefToZig(cas.type_ref);
         defer self.alloc.free(case_zig);
         const tmp_type = if (cas.dimensions.len > 0)
@@ -799,8 +842,12 @@ const Generator = struct {
         else
             try self.alloc.dupe(u8, case_zig);
         defer self.alloc.free(tmp_type);
+        // A case that owns memory starts at its default: a struct case frees
+        // what it holds when its own decode fails.
+        const initial = if (self.typeOwnsHeap(cas.type_ref)) try self.defaultForArrayRef(cas.type_ref, cas.dimensions) else try self.alloc.dupe(u8, "undefined");
+        defer self.alloc.free(initial);
         try self.ind();
-        try self.print("{s}var _tmp: {s} = undefined;\n", .{ extra, tmp_type });
+        try self.print("{s}var _tmp: {s} = {s};\n", .{ extra, tmp_type, initial });
         if (cas.dimensions.len > 0) {
             try self.emitReadArray(cas.type_ref, "_tmp", cas.dimensions, extra, 0);
         } else {
@@ -838,7 +885,7 @@ const Generator = struct {
 
         const needs_alloc = blk: {
             for (u.cases) |cas| {
-                if (typeRefNeedsAllocator(cas.type_ref)) break :blk true;
+                if (memberNeedsAllocator(cas)) break :blk true;
             }
             break :blk false;
         };
@@ -884,7 +931,7 @@ const Generator = struct {
                 const case_member_id: u32 = cas.annotations.memberId(@intCast(cas_idx + 1));
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "            ");
                 try self.write(" => {\n");
-                const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+                const access = try self.caseValueAccess(cas);
                 defer self.alloc.free(access);
                 try self.emitMutableUnionCaseWrite(cas, case_member_id, access);
                 try self.ind();
@@ -892,7 +939,7 @@ const Generator = struct {
             }
             if (default_case) |dc| {
                 const dc_member_id: u32 = dc.annotations.memberId(@intCast(default_case_index.? + 1));
-                const dc_access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{dc.name});
+                const dc_access = try self.caseValueAccess(dc);
                 defer self.alloc.free(dc_access);
                 try self.ind();
                 try self.write("            else => {\n");
@@ -922,11 +969,11 @@ const Generator = struct {
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "            ");
                 try self.write(" => {\n");
                 if (cas.dimensions.len > 0) {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+                    const access = try self.caseValueAccess(cas);
                     defer self.alloc.free(access);
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, "            ", 0);
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+                    const access = try self.caseValueAccess(cas);
                     defer self.alloc.free(access);
                     try self.emitWriteForTypeRef(cas.type_ref, access, "            ");
                 }
@@ -937,11 +984,11 @@ const Generator = struct {
                 try self.ind();
                 try self.write("            else => {\n");
                 if (dc.dimensions.len > 0) {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{dc.name});
+                    const access = try self.caseValueAccess(dc);
                     defer self.alloc.free(access);
                     try self.emitWriteArray(dc.type_ref, access, dc.dimensions, "                ", 0);
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{dc.name});
+                    const access = try self.caseValueAccess(dc);
                     defer self.alloc.free(access);
                     try self.emitWriteForTypeRef(dc.type_ref, access, "                ");
                 }
@@ -1068,12 +1115,12 @@ const Generator = struct {
                 if (isDefaultUnionCase(cas)) continue;
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "                ");
                 try self.write(" => {\n                    if (reader.strict_validation) return error.MissingUnionMember;\n");
-                const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+                const initial = try self.caseDefaultValue(cas);
                 defer self.alloc.free(initial);
                 try self.print("                    out._u = .{{ .{s} = {s} }}; out._d = _d;\n                }},\n", .{ cas.name, initial });
             }
             if (default_case) |cas| {
-                const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+                const initial = try self.caseDefaultValue(cas);
                 defer self.alloc.free(initial);
                 try self.print("                else => {{ if (reader.strict_validation) return error.MissingUnionMember; out._u = .{{ .{s} = {s} }}; out._d = _d; }},\n", .{ cas.name, initial });
             } else if (!unionLabelsExhaustive(u)) {
@@ -1309,7 +1356,7 @@ const Generator = struct {
             if (self.caseNeedsCleanup(cas)) {
                 const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{cas.name});
                 defer self.alloc.free(field_name);
-                try self.emitFieldSeqDeinit(field_name, cas.type_ref, cas.dimensions, "                ");
+                try self.emitCaseDeinit(field_name, cas, "                ");
             }
             try self.ind();
             try self.write("            },\n");
@@ -1321,7 +1368,7 @@ const Generator = struct {
                 if (self.caseNeedsCleanup(dc)) {
                     const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{dc.name});
                     defer self.alloc.free(field_name);
-                    try self.emitFieldSeqDeinit(field_name, dc.type_ref, dc.dimensions, "                ");
+                    try self.emitCaseDeinit(field_name, dc, "                ");
                 }
             }
             try self.ind();
@@ -1331,6 +1378,37 @@ const Generator = struct {
         try self.write("        }\n");
         try self.ind();
         try self.write("    }\n");
+    }
+
+    /// The value a case missing from the wire takes: its default, which an
+    /// external case holds in an allocation of its own (it is never null).
+    fn caseDefaultValue(self: *Generator, cas: ir.UnionCase) ![]u8 {
+        const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+        if (!cas.annotations.is_external) return initial;
+        defer self.alloc.free(initial);
+        const case_type = try std.fmt.allocPrint(self.alloc, "@FieldType(@TypeOf(out._u), \"{s}\")", .{cas.name});
+        defer self.alloc.free(case_type);
+        const pointee = try self.externalPointeeOf(case_type);
+        defer self.alloc.free(pointee);
+        return std.fmt.allocPrint(self.alloc, "blk: {{ const _p = try allocator.create({s}); _p.* = {s}; break :blk _p; }}", .{ pointee, initial });
+    }
+
+    /// Releases the active case `field_name` (`_u.<case>`) of `self`.
+    fn emitCaseDeinit(self: *Generator, field_name: []const u8, cas: ir.UnionCase, indent: []const u8) !void {
+        if (!cas.annotations.is_external) return self.emitFieldSeqDeinit(field_name, cas.type_ref, cas.dimensions, indent);
+        try self.ind();
+        try self.print("{s}zidl_bindings.deinitExternal(&self.{s}, alloc);\n", .{ indent, field_name });
+    }
+
+    /// Replaces `result`'s shallow copy of the active case `field_name` with
+    /// a deep one.
+    fn emitCaseClone(self: *Generator, field_name: []const u8, cas: ir.UnionCase, indent: []const u8) !void {
+        if (!cas.annotations.is_external) {
+            try self.emitFieldSeqCloneStmt(field_name, cas.type_ref, cas.dimensions, indent);
+            return self.emitFieldSeqCloneErrdefer(field_name, cas.type_ref, cas.dimensions, indent);
+        }
+        try self.ind();
+        try self.print("{s}result.{s} = try zidl_bindings.cloneExternal(self.{s}, alloc);\n", .{ indent, field_name, field_name });
     }
 
     /// Emit `pub fn clone(self: @This(), alloc: std.mem.Allocator) !@This()`
@@ -1359,8 +1437,7 @@ const Generator = struct {
             if (self.caseNeedsCleanup(cas)) {
                 const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{cas.name});
                 defer self.alloc.free(field_name);
-                try self.emitFieldSeqCloneStmt(field_name, cas.type_ref, cas.dimensions, "                ");
-                try self.emitFieldSeqCloneErrdefer(field_name, cas.type_ref, cas.dimensions, "                ");
+                try self.emitCaseClone(field_name, cas, "                ");
             }
             try self.ind();
             try self.write("            },\n");
@@ -1372,8 +1449,7 @@ const Generator = struct {
                 if (self.caseNeedsCleanup(dc)) {
                     const field_name = try std.fmt.allocPrint(self.alloc, "_u.{s}", .{dc.name});
                     defer self.alloc.free(field_name);
-                    try self.emitFieldSeqCloneStmt(field_name, dc.type_ref, dc.dimensions, "                ");
-                    try self.emitFieldSeqCloneErrdefer(field_name, dc.type_ref, dc.dimensions, "                ");
+                    try self.emitCaseClone(field_name, dc, "                ");
                 }
             }
             try self.ind();
@@ -4344,6 +4420,82 @@ const Generator = struct {
     /// Emit one struct field line: `    name: Type = default,\n`.
     /// `ind()` provides the struct's own indentation; the `"    "` prefix adds
     /// one level for the field inside the struct body.
+    /// An `@external` member (XTypes 1.3 §7.3.1.2.1.4): a pointer to its
+    /// value, allocated apart from the struct and owned by it, `@optional` or
+    /// not. Null is absent for an optional one; a non-optional one must be set
+    /// before it is serialized (`error.MissingExternalMember`), and is always
+    /// set by a decode.
+    fn emitExternalField(self: *Generator, owner: []const u8, m: anytype) !void {
+        if (m.annotations.default_value != null) return self.opts.unsupportedMember("Zig", owner, m.name, "an @external member takes no @default", error.UnsupportedExternalMember);
+        const pointee = try self.externalPointee(m.type_ref, m.dimensions);
+        defer self.alloc.free(pointee);
+        try self.ind();
+        try self.print("    {s}: ?*{s} = null,\n", .{ m.name, pointee });
+    }
+
+    /// Gives each function emitted since `start` an `anyerror` result in
+    /// place of an inferred error set. An external member may lead back to
+    /// its own type (XTypes 1.3 §7.2.2.4.9), and Zig cannot infer the error
+    /// sets of functions that call each other; one explicit set on the way
+    /// round is enough, and the type holding the external member is on it.
+    fn explicitErrorSets(self: *Generator, start: usize) !void {
+        const emitted = try self.alloc.dupe(u8, self.out.items[start..]);
+        defer self.alloc.free(emitted);
+        self.out.shrinkRetainingCapacity(start);
+        // A signature's result is the rest of its line, `!T {`.
+        var lines = std.mem.splitScalar(u8, emitted, '\n');
+        var first = true;
+        while (lines.next()) |line| {
+            if (!first) try self.write("\n");
+            first = false;
+            const i = std.mem.lastIndexOf(u8, line, ") !") orelse {
+                try self.write(line);
+                continue;
+            };
+            if (std.mem.indexOf(u8, line, "fn ") == null or !std.mem.endsWith(u8, line, " {")) {
+                try self.write(line);
+                continue;
+            }
+            try self.write(line[0 .. i + 2]);
+            try self.write("anyerror");
+            try self.write(line[i + 2 ..]);
+        }
+    }
+
+    /// The type external member `field` (an expression naming the `?*T`
+    /// member) points at, taken from the member so an anonymous type
+    /// (a sequence's) is the member's own.
+    fn externalPointeeOf(self: *Generator, field: []const u8) ![]u8 {
+        return std.fmt.allocPrint(self.alloc, "@typeInfo(@typeInfo({s}).optional.child).pointer.child", .{field});
+    }
+
+    /// What the Zig backend does not generate yet for an `@external` member:
+    /// views and builders, TOML decoding, and the C ABI mirror.
+    /// `members` are a struct's members or a union's cases; `in_c_abi` says
+    /// whether the type crosses the C ABI without `--zig-generate-c-api`.
+    fn checkExternalSupport(self: *Generator, qualified_name: []const u8, members: anytype, in_c_abi: bool) !void {
+        const unsupported: ?[]const u8 = if (self.viewsEnabledZig())
+            "views and builders (--generate-views) do not support @external members yet"
+        else if (self.opts.zig_generate_toml_config or self.opts.zig_generate_authoring)
+            "TOML decoding does not support @external members yet"
+        else if (self.opts.zig_generate_c_api or in_c_abi)
+            "the C ABI does not support @external members yet"
+        else
+            null;
+        const reason = unsupported orelse return;
+        for (members) |m| {
+            if (m.annotations.is_external) return self.opts.unsupportedMember("Zig", qualified_name, m.name, reason, error.UnsupportedExternalMember);
+        }
+    }
+
+    /// The Zig type an `@external` member of `type_ref` (and `dims`) points at.
+    fn externalPointee(self: *Generator, type_ref: ir.TypeRef, dims: []const u64) ![]u8 {
+        const zig_type = try self.typeRefToZig(type_ref);
+        if (dims.len == 0) return zig_type;
+        defer self.alloc.free(zig_type);
+        return self.makeArrayType(zig_type, dims);
+    }
+
     fn emitField(
         self: *Generator,
         name: []const u8,
@@ -4804,9 +4956,29 @@ const Generator = struct {
         }
     }
 
+    /// How the selected case of union `value` is reached for writing: an
+    /// external one through its pointer, which must be set.
+    fn caseValueAccess(self: *Generator, cas: ir.UnionCase) ![]u8 {
+        if (cas.annotations.is_external) return std.fmt.allocPrint(self.alloc, "(value._u.{s} orelse return error.MissingExternalMember).*", .{cas.name});
+        return std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+    }
+
+    /// How a non-optional member of `value` is reached for writing: an
+    /// external one through its pointer, which must be set (XTypes 1.3
+    /// §7.3.1.2.1.4).
+    fn memberValueAccess(self: *Generator, m: ir.StructMember) ![]u8 {
+        if (m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "(value.{s} orelse return error.MissingExternalMember).*", .{m.name});
+        return std.fmt.allocPrint(self.alloc, "value.{s}", .{m.name});
+    }
+
     /// How an optional member's payload is captured and then reached: by
     /// pointer where a builder binds reservations in it, by value otherwise.
     fn optionalCapture(self: *Generator, m: ir.StructMember, opt_var: []const u8) !struct { capture: []u8, access: []u8 } {
+        // An external member is already its pointer.
+        if (m.annotations.is_external) return .{
+            .capture = try self.alloc.dupe(u8, opt_var),
+            .access = try std.fmt.allocPrint(self.alloc, "{s}.*", .{opt_var}),
+        };
         const by_pointer = self.builder_owner and !m.annotations.is_key and switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
             .primitives, .struct_view => true,
             else => false,
@@ -4876,6 +5048,11 @@ const Generator = struct {
 
     /// Decode the exact optional payload type, including inherited fields.
     fn emitOptionalMemberDecode(self: *Generator, m: ir.StructMember, indent: []const u8) !void {
+        if (m.annotations.is_external) {
+            const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
+            defer self.alloc.free(out_expr);
+            return self.emitReadExternalMember(m, out_expr, indent, false);
+        }
         const opt_var = try std.fmt.allocPrint(self.alloc, "_opt_{s}", .{m.name[if (std.mem.lastIndexOfScalar(u8, m.name, '.')) |i| i + 1 else 0..]});
         defer self.alloc.free(opt_var);
         const child_ty = try std.fmt.allocPrint(
@@ -5033,7 +5210,10 @@ const Generator = struct {
                 defer path.deinit(self.alloc);
                 try path.appendSlice(self.alloc, "value");
                 for (0..field.base_depth) |_| try path.appendSlice(self.alloc, "._base");
-                const access = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ path.items, field.member.name });
+                const access = if (field.member.annotations.is_external)
+                    try std.fmt.allocPrint(self.alloc, "({s}.{s} orelse return error.MissingExternalMember).*", .{ path.items, field.member.name })
+                else
+                    try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ path.items, field.member.name });
                 defer self.alloc.free(access);
                 if (field.member.dimensions.len != 0) {
                     try self.emitWriteArray(field.member.type_ref, access, field.member.dimensions, "        ", 0);
@@ -5070,11 +5250,11 @@ const Generator = struct {
                 try self.emitZigUnionCaseArmPattern(u.discriminant, cas, "            ");
                 try self.write(" => {\n");
                 if (cas.dimensions.len > 0) {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+                    const access = try self.caseValueAccess(cas);
                     defer self.alloc.free(access);
                     try self.emitWriteArray(cas.type_ref, access, cas.dimensions, "            ", 0);
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{cas.name});
+                    const access = try self.caseValueAccess(cas);
                     defer self.alloc.free(access);
                     try self.emitWriteForTypeRef(cas.type_ref, access, "            ");
                 }
@@ -5085,11 +5265,11 @@ const Generator = struct {
                 try self.ind();
                 try self.write("            else => {\n");
                 if (dc.dimensions.len > 0) {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{dc.name});
+                    const access = try self.caseValueAccess(dc);
                     defer self.alloc.free(access);
                     try self.emitWriteArray(dc.type_ref, access, dc.dimensions, "                ", 0);
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "value._u.{s}", .{dc.name});
+                    const access = try self.caseValueAccess(dc);
                     defer self.alloc.free(access);
                     try self.emitWriteForTypeRef(dc.type_ref, access, "                ");
                 }
@@ -5206,7 +5386,7 @@ const Generator = struct {
                 try self.write("        }\n");
                 continue;
             }
-            const access = try std.fmt.allocPrint(self.alloc, "value.{s}", .{m.name});
+            const access = try self.memberValueAccess(m);
             defer self.alloc.free(access);
             try self.ind();
             try self.print("        const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ idx, member_id, mu_str, lc });
@@ -5263,7 +5443,7 @@ const Generator = struct {
                 try self.write("        try writer.finishOptionalMember(_scope); }\n");
                 continue;
             }
-            const access = try std.fmt.allocPrint(self.alloc, "value.{s}", .{m.name});
+            const access = try self.memberValueAccess(m);
             defer self.alloc.free(access);
             try self.emitStructMemberWrite(m, access, "        ");
         }
@@ -5283,7 +5463,7 @@ const Generator = struct {
         self.wire_key = projection;
         defer self.wire_key = previous;
         const needs_alloc = blk: {
-            for (wire_fields) |field| if (typeRefNeedsAllocator(field.member.type_ref)) break :blk true;
+            for (wire_fields) |field| if (memberNeedsAllocator(field.member.*)) break :blk true;
             break :blk false;
         };
         // ── serialize ────────────────────────────────────────────────────────
@@ -5336,7 +5516,9 @@ const Generator = struct {
                 } else {
                     const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                     defer self.alloc.free(out_expr);
-                    if (m.dimensions.len > 0) {
+                    if (m.annotations.is_external) {
+                        try self.emitReadExternalMember(m, out_expr, "                    ", false);
+                    } else if (m.dimensions.len > 0) {
                         try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "                    ", 0);
                     } else {
                         try self.emitReadForTypeRef(m.type_ref, out_expr, "                    ");
@@ -5387,15 +5569,38 @@ const Generator = struct {
                 }
                 const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                 defer self.alloc.free(out_expr);
-                if (m.dimensions.len > 0) {
+                if (m.annotations.is_external) {
+                    try self.emitReadExternalMember(m, out_expr, "        ", false);
+                } else if (m.dimensions.len > 0) {
                     try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "        ", 0);
                 } else {
                     try self.emitReadForTypeRef(m.type_ref, out_expr, "        ");
                 }
             }
         }
+        try self.emitExternalDefaults(wire_fields);
         try self.ind();
         try self.write("    }\n\n");
+    }
+
+    /// A non-optional external member is never null (XTypes 1.3
+    /// §7.3.1.2.1.4): one the data left out (an appendable struct's later
+    /// members, a mutable one's) takes its default, in an allocation of its own.
+    fn emitExternalDefaults(self: *Generator, wire_fields: []const canonical.Field) !void {
+        for (wire_fields) |field| {
+            const m = field.member.*;
+            if (!m.annotations.is_external or m.annotations.is_optional) continue;
+            const path = try canonical.zigMemberPath(self.alloc, field);
+            defer self.alloc.free(path);
+            const member_type = try std.fmt.allocPrint(self.alloc, "@TypeOf(out.{s})", .{path});
+            defer self.alloc.free(member_type);
+            const pointee = try self.externalPointeeOf(member_type);
+            defer self.alloc.free(pointee);
+            const initial = try self.defaultForArrayRef(m.type_ref, m.dimensions);
+            defer self.alloc.free(initial);
+            try self.ind();
+            try self.print("        if (out.{s} == null) {{ const _p = try allocator.create({s}); _p.* = {s}; out.{s} = _p; }}\n", .{ path, pointee, initial, path });
+        }
     }
 
     fn emitStructSerializeFns(self: *Generator, s: *const ir.Struct) anyerror!void {
@@ -5412,7 +5617,7 @@ const Generator = struct {
 
         const struct_has_deinit = self.structNeedsCleanup(s);
         const needs_alloc = blk: {
-            for (s.members) |m| if (typeRefNeedsAllocator(m.type_ref)) break :blk true;
+            for (s.members) |m| if (memberNeedsAllocator(m)) break :blk true;
             break :blk false;
         };
 
@@ -5558,21 +5763,24 @@ const Generator = struct {
                     // @optional: only emit param when value is present (no presence byte)
                     const opt_var = try std.fmt.allocPrint(self.alloc, "_opt_{s}", .{m.name[if (std.mem.lastIndexOfScalar(u8, m.name, '.')) |i| i + 1 else 0..]});
                     defer self.alloc.free(opt_var);
+                    // An external one is captured as its pointer.
+                    const opt_access = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ opt_var, if (m.annotations.is_external) ".*" else "" });
+                    defer self.alloc.free(opt_access);
                     try self.ind();
                     try self.print("        if (value.{s}) |{s}| {{\n", .{ m.name, opt_var });
                     try self.ind();
                     try self.print("            const _ph{d} = try writer.reservePlParam({d});\n", .{ idx, pid });
                     if (m.dimensions.len > 0) {
-                        try self.emitWriteArray(m.type_ref, opt_var, m.dimensions, "            ", 0);
+                        try self.emitWriteArray(m.type_ref, opt_access, m.dimensions, "            ", 0);
                     } else {
-                        try self.emitWriteForTypeRef(m.type_ref, opt_var, "            ");
+                        try self.emitWriteForTypeRef(m.type_ref, opt_access, "            ");
                     }
                     try self.ind();
                     try self.print("            try writer.patchPlParam(_ph{d});\n", .{idx});
                     try self.ind();
                     try self.write("        }\n");
                 } else {
-                    const access = try std.fmt.allocPrint(self.alloc, "value.{s}", .{m.name});
+                    const access = try self.memberValueAccess(m);
                     defer self.alloc.free(access);
                     try self.ind();
                     try self.print("        const _ph{d} = try writer.reservePlParam({d});\n", .{ idx, pid });
@@ -5705,7 +5913,9 @@ const Generator = struct {
                 } else {
                     const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                     defer self.alloc.free(out_expr);
-                    if (m.dimensions.len > 0) {
+                    if (m.annotations.is_external) {
+                        try self.emitReadExternalMember(m, out_expr, "                    ", false);
+                    } else if (m.dimensions.len > 0) {
                         try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "                    ", 0);
                     } else {
                         try self.emitReadForTypeRef(m.type_ref, out_expr, "                    ");
@@ -5933,7 +6143,7 @@ const Generator = struct {
         const fallback = !interface.usesFieldMask(s);
         const needs_cleanup = self.structNeedsCleanup(s);
         const needs_alloc = blk: {
-            for (s.members) |m| if (typeRefNeedsAllocator(m.type_ref)) break :blk true;
+            for (s.members) |m| if (memberNeedsAllocator(m)) break :blk true;
             break :blk false;
         };
 
@@ -6037,6 +6247,9 @@ const Generator = struct {
                 // A field not decoded yet may still hold its static default.
                 if (memberHasBorrowedStringDefault(m)) {
                     try self.emitBorrowedDefaultFree(s, m, idx, "            ");
+                } else if (m.annotations.is_external) {
+                    try self.ind();
+                    try self.print("            zidl_bindings.deinitExternal(&self.{s}, alloc);\n", .{m.name});
                 } else if (m.annotations.is_optional) {
                     try self.ind();
                     try self.print("            zidl_bindings.deinitOwned(&self.{s}, alloc);\n", .{m.name});
@@ -6070,6 +6283,8 @@ const Generator = struct {
     /// Defaulted strings still own decoded/cloned data. Their deinitializer
     /// distinguishes that data from the named borrowed default literal.
     fn memberNeedsCleanup(self: *Generator, m: ir.StructMember) bool {
+        // An external member's pointee is allocated: always freed.
+        if (m.annotations.is_external) return true;
         if (self.usesGenericOwnership(m.type_ref, m.dimensions)) return true;
         if (typeRefNeedsSeqDeinit(m.type_ref)) return true;
         if (self.boundedSeqNeedsElementCleanup(m.type_ref)) return true;
@@ -6101,6 +6316,7 @@ const Generator = struct {
 
     /// Union-case analog of `memberNeedsCleanup`.
     fn caseNeedsCleanup(self: *Generator, cas: ir.UnionCase) bool {
+        if (cas.annotations.is_external) return true;
         if (self.usesGenericOwnership(cas.type_ref, cas.dimensions)) return true;
         if (typeRefNeedsSeqDeinit(cas.type_ref)) return true;
         if (self.boundedSeqNeedsElementCleanup(cas.type_ref)) return true;
@@ -6181,6 +6397,11 @@ const Generator = struct {
             if (!self.memberNeedsCleanup(m)) continue;
             if (memberHasBorrowedStringDefault(m)) {
                 try self.emitBorrowedDefaultFree(s, m, index, "        ");
+                continue;
+            }
+            if (m.annotations.is_external) {
+                try self.ind();
+                try self.print("        zidl_bindings.deinitExternal(&self.{s}, alloc);\n", .{m.name});
                 continue;
             }
             if (m.annotations.is_optional) {
@@ -6343,6 +6564,14 @@ const Generator = struct {
         };
         for (s.members) |m| {
             if (!self.memberNeedsCleanup(m)) continue;
+            if (m.annotations.is_external) {
+                // A copy of the pointer: replace it with a copy of its value.
+                try self.ind();
+                try self.print("        result.{s} = try zidl_bindings.cloneExternal(self.{s}, alloc);\n", .{ m.name, m.name });
+                try self.ind();
+                try self.print("        errdefer zidl_bindings.deinitExternal(&result.{s}, alloc);\n", .{m.name});
+                continue;
+            }
             if (m.annotations.is_optional) {
                 // `var result = self;` shallow-copied `result.<name>`; drop it
                 // and deep-copy the payload through `.?` only when present.
@@ -8188,6 +8417,7 @@ const Generator = struct {
         extra: []const u8,
         optional_presence_flag: bool,
     ) anyerror!void {
+        if (m.annotations.is_external) return self.emitReadExternalMember(m, out_expr, extra, optional_presence_flag);
         if (!m.annotations.is_optional) {
             if (m.dimensions.len > 0) {
                 try self.emitReadArray(m.type_ref, out_expr, m.dimensions, extra, 0);
@@ -8256,6 +8486,63 @@ const Generator = struct {
         }
         try self.ind();
         try self.print("{s}{s} = {s};\n", .{ extra, out_expr, opt_var });
+    }
+
+    /// Reads an `@external` member: its value goes into a new allocation,
+    /// which `out_expr` takes once the read has succeeded. An optional one
+    /// reads its presence first, unless outer framing (`present_flag` false)
+    /// already said it is there.
+    fn emitReadExternalMember(self: *Generator, m: ir.StructMember, out_expr: []const u8, extra: []const u8, present_flag: bool) anyerror!void {
+        const optional = m.annotations.is_optional and present_flag;
+        var indent = extra;
+        if (optional) {
+            try self.ind();
+            try self.print("{s}{{ var _scope = try reader.beginOptionalMember({d});\n", .{ extra, m.annotations.memberId(0) });
+            try self.ind();
+            try self.print("{s}defer _scope.close();\n", .{extra});
+            try self.ind();
+            try self.print("{s}if (_scope.present) {{\n", .{extra});
+            indent = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+        }
+        defer if (optional) self.alloc.free(indent);
+        const member_type = try std.fmt.allocPrint(self.alloc, "@TypeOf({s})", .{out_expr});
+        defer self.alloc.free(member_type);
+        const pointee = try self.externalPointeeOf(member_type);
+        defer self.alloc.free(pointee);
+        const default_val: []u8 = if (m.dimensions.len > 0)
+            try self.defaultForArrayRef(m.type_ref, m.dimensions)
+        else
+            try self.defaultForTypeRef(m.type_ref);
+        defer self.alloc.free(default_val);
+        const ext_var = try std.fmt.allocPrint(self.alloc, "_ext_{s}", .{m.name[if (std.mem.lastIndexOfScalar(u8, m.name, '.')) |i| i + 1 else 0..]});
+        defer self.alloc.free(ext_var);
+        const place = try std.fmt.allocPrint(self.alloc, "{s}.*", .{ext_var});
+        defer self.alloc.free(place);
+        try self.ind();
+        try self.print("{s}{{ const {s} = try allocator.create({s});\n", .{ indent, ext_var, pointee });
+        try self.ind();
+        try self.print("{s}errdefer allocator.destroy({s});\n", .{ indent, ext_var });
+        try self.ind();
+        try self.print("{s}{s} = {s};\n", .{ indent, place, default_val });
+        if (self.typeOwnsHeap(m.type_ref)) {
+            try self.ind();
+            try self.print("{s}errdefer zidl_bindings.deinitOwned({s}, allocator);\n", .{ indent, ext_var });
+        }
+        if (m.dimensions.len > 0) {
+            try self.emitReadArray(m.type_ref, place, m.dimensions, indent, 0);
+        } else {
+            try self.emitReadForTypeRef(m.type_ref, place, indent);
+        }
+        try self.ind();
+        try self.print("{s}{s} = {s}; }}\n", .{ indent, out_expr, ext_var });
+        if (optional) {
+            try self.ind();
+            try self.print("{s}}} else {{\n", .{extra});
+            try self.ind();
+            try self.print("{s}    {s} = null;\n", .{ extra, out_expr });
+            try self.ind();
+            try self.print("{s}}} }}\n", .{extra});
+        }
     }
 
     fn emitSkipMember(self: *Generator, m: ir.StructMember, extra: []const u8) anyerror!void {
@@ -8866,6 +9153,12 @@ fn memberIdAt(m: ir.StructMember, idx: usize) u32 {
     return m.annotations.memberId(@intCast(idx));
 }
 
+/// Whether decoding struct member or union case `m` takes the allocator: an
+/// external one always allocates its value.
+fn memberNeedsAllocator(m: anytype) bool {
+    return m.annotations.is_external or typeRefNeedsAllocator(m.type_ref);
+}
+
 fn typeRefNeedsAllocator(tr: ir.TypeRef) bool {
     return switch (tr) {
         .string => |bound| bound == null,
@@ -8938,6 +9231,7 @@ fn structIsCExternCompatible(s: *const ir.Struct) bool {
     if (s.base != null) return false; // inheritance adds a _base field with uncertain layout
     for (s.members) |m| {
         if (m.annotations.is_optional) return false; // @optional adds a companion bool field
+        if (m.annotations.is_external) return false; // a Zig pointer, the C mapping's own
         if (!typeRefIsCExternCompatible(m.type_ref)) return false;
     }
     return true;
@@ -9036,7 +9330,7 @@ fn structNeedsSeqDeinit(s: *const ir.Struct) bool {
         else => {},
     };
     for (s.members) |m| {
-        if (typeRefNeedsSeqDeinit(m.type_ref)) return true;
+        if (m.annotations.is_external or typeRefNeedsSeqDeinit(m.type_ref)) return true;
     }
     return false;
 }
@@ -9051,7 +9345,7 @@ fn structNeedsSeqDeinit(s: *const ir.Struct) bool {
 /// union's own cleanup.
 fn unionNeedsSeqDeinit(u: *const ir.Union) bool {
     for (u.cases) |cas| {
-        if (typeRefNeedsSeqDeinit(cas.type_ref)) return true;
+        if (cas.annotations.is_external or typeRefNeedsSeqDeinit(cas.type_ref)) return true;
     }
     return false;
 }
@@ -9098,6 +9392,8 @@ fn typeRefHasUnboundedString(tr: ir.TypeRef) bool {
 
 fn structHasUnboundedString(s: *const ir.Struct) bool {
     for (s.members) |m| {
+        // A pointer: what it points at is not held here.
+        if (m.annotations.is_external) continue;
         if (typeRefHasUnboundedString(m.type_ref)) return true;
     }
     return false;
@@ -9128,6 +9424,7 @@ fn namedBinary128Sequence(tr: ir.TypeRef) ?SequenceRef {
 
 fn structHasBinary128Sequence(s: *const ir.Struct) bool {
     for (s.members) |m| {
+        if (m.annotations.is_external) continue;
         if (binary128Sequence(m.type_ref) != null) return true;
         const resolved = resolveAlias(m.type_ref);
         if (resolved == .named and resolved.named == .struct_ and structHasBinary128Sequence(resolved.named.struct_)) return true;
@@ -9137,6 +9434,7 @@ fn structHasBinary128Sequence(s: *const ir.Struct) bool {
 
 fn structHasBinary128(s: *const ir.Struct) bool {
     for (s.members) |m| {
+        if (m.annotations.is_external) continue;
         if (isBinary128Scalar(m.type_ref) or
             @import("codec_validation.zig").isBinary128Array(m.type_ref, m.dimensions.len != 0)) return true;
         const resolved = resolveAlias(m.type_ref);
@@ -9148,6 +9446,7 @@ fn structHasBinary128(s: *const ir.Struct) bool {
 fn structHasOptionalDeep(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_optional) return true;
+        if (m.annotations.is_external) continue;
         // An array member's type is its element's.
         switch (resolveAlias(m.type_ref)) {
             .named => |td| switch (td) {
@@ -9163,6 +9462,7 @@ fn structHasOptionalDeep(s: *const ir.Struct) bool {
 /// Union analog of `structHasUnboundedString` -- see `unionNeedsSeqDeinit`.
 fn unionHasUnboundedString(u: *const ir.Union) bool {
     for (u.cases) |cas| {
+        if (cas.annotations.is_external) continue;
         if (typeRefHasUnboundedString(cas.type_ref)) return true;
     }
     return false;
@@ -9232,7 +9532,7 @@ fn structKeyNeedsAllocator(s: *const ir.Struct) bool {
         if (typeDeclHasKey(base)) return true; // conservatively assume base key members may need allocator
     }
     for (s.members) |m| {
-        if (m.annotations.is_key and typeRefNeedsAllocator(m.type_ref)) return true;
+        if (m.annotations.is_key and memberNeedsAllocator(m)) return true;
     }
     return false;
 }
@@ -13299,4 +13599,63 @@ test "zig_backend: a string @default naming a constant is static too" {
     try testing.expect(has(s, "s: []const u8 = _zidl_default_0,"));
     try testing.expect(has(s, "const _zidl_default_0: []const u8 = FALLBACK;"));
     try testing.expect(has(s, "if (self.s.len != 0 and self.s.ptr != _zidl_default_0.ptr) alloc.free(self.s);"));
+}
+
+test "zig_backend: an @external member is an owned pointer, null until set" {
+    var out = try testGen(
+        \\struct Leaf { long v; };
+        \\struct Holder { @external Leaf one; @external @optional Leaf maybe; @external long arr[2]; };
+        \\union Pick switch (long) { case 1: @external Leaf big; default: long small; };
+    , "ext_t");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "one: ?*Leaf = null,"));
+    try testing.expect(has(s, "maybe: ?*Leaf = null,"));
+    try testing.expect(has(s, "arr: ?*[2]i32 = null,"));
+    try testing.expect(has(s, "big: ?*Leaf,"));
+    try testing.expect(has(s, "(value.one orelse return error.MissingExternalMember).*"));
+    try testing.expect(has(s, "(value._u.big orelse return error.MissingExternalMember).*"));
+    try testing.expect(has(s, "zidl_bindings.deinitExternal(&self.one, alloc);"));
+    try testing.expect(has(s, "zidl_bindings.deinitExternal(&self._u.big, alloc);"));
+    try testing.expect(has(s, "result.one = try zidl_bindings.cloneExternal(self.one, alloc);"));
+    try testing.expect(has(s, "result._u.big = try zidl_bindings.cloneExternal(self._u.big, alloc);"));
+    // Types holding one name their error sets: an external member may lead
+    // back to its own type, and Zig cannot infer a cycle's error sets.
+    try testing.expect(has(s, "pub fn serialize(writer: anytype, value: @This()) anyerror!void {"));
+    try testing.expect(has(s, "pub fn clone(self: @This(), alloc: std.mem.Allocator) anyerror!@This() {"));
+}
+
+test "zig_backend: an @external member takes no @default, and only the CDR typesupport supports it" {
+    var diag_buf: [512]u8 = undefined;
+    var diag: std.Io.Writer = .fixed(&diag_buf);
+    try testing.expectError(error.UnsupportedExternalMember, testGenOpts(
+        \\struct Leaf { long v; };
+        \\struct Holder { @external @default(3) long n; };
+    , "ext_t", .{ .diagnostic = &diag }));
+    try testing.expect(has(diag.buffered(), "Holder.n: an @external member takes no @default"));
+
+    const source =
+        \\struct Leaf { long v; };
+        \\union Pick switch (long) { case 1: @external Leaf big; default: long small; };
+        \\struct Holder { long n; };
+    ;
+    const Want = struct { views: bool = false, toml: bool = false, authoring: bool = false, c_api: bool = false, reason: []const u8 };
+    for ([_]Want{
+        .{ .views = true, .reason = "views and builders" },
+        .{ .toml = true, .reason = "TOML decoding" },
+        .{ .authoring = true, .reason = "TOML decoding" },
+        .{ .c_api = true, .reason = "the C ABI" },
+    }) |want| {
+        diag = .fixed(&diag_buf);
+        try testing.expectError(error.UnsupportedExternalMember, testGenOpts(source, "ext_t", .{
+            .diagnostic = &diag,
+            .generate_views = want.views,
+            .zig_generate_toml_config = want.toml,
+            .zig_generate_authoring = want.authoring,
+            .zig_generate_c_api = want.c_api,
+        }));
+        const got = diag.buffered();
+        try testing.expect(has(got, "Pick.big: "));
+        try testing.expect(has(got, want.reason));
+    }
 }

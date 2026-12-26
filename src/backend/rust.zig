@@ -45,6 +45,7 @@ pub const RustBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *RustBackend = @ptrCast(@alignCast(ctx));
+        try opts.rejectExternalCycle(self.alloc, spec, "Rust");
         if (!opts.no_typesupport) {
             try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         }

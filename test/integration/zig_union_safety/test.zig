@@ -638,3 +638,17 @@ test "default literal clone owns only its duplicated strings" {
     try literalClone(testing.allocator);
     try testing.checkAllAllocationFailures(testing.allocator, literalClone, .{});
 }
+
+test "StructCase: a struct case cut short frees only what it read" {
+    var buf: [256]u8 = undefined;
+    var writer = zidl_cdr.RuntimeWriter.initFixed(&buf, .xcdr2, .little);
+    try writer.writeEncapHeader();
+    try fixture.StructCase.serialize(&writer, .{ ._d = 1, ._u = .{ .pair = .{ .a = 1, .text = "hello" } } });
+    const bytes = writer.bytes();
+    for (8..bytes.len) |len| {
+        var reader = try zidl_cdr.CdrReader.init(bytes[0..len]);
+        var out: fixture.StructCase = .{};
+        try testing.expectError(error.EndOfStream, fixture.StructCase.deserializeInto(&out, &reader, testing.allocator));
+        out.deinit(testing.allocator);
+    }
+}

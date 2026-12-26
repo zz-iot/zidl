@@ -1099,7 +1099,7 @@ fn typeFlags(ext: ir.Extensibility) u16 {
 
 fn memberFlags(ann: ir.MemberAnnotations) u16 {
     var flags = tryConstruct(ann.raw);
-    if (hasRaw(ann.raw, "external")) flags |= x.IS_EXTERNAL;
+    if (ann.is_external) flags |= x.IS_EXTERNAL;
     if (ann.is_optional) flags |= x.IS_OPTIONAL;
     // Explicit @must_understand only: 1.3 keeps IS_KEY separate (Annex B).
     if (ann.must_understand) flags |= x.IS_MUST_UNDERSTAND;
@@ -1203,7 +1203,7 @@ fn writeUnion(reg: *Registry, enc: *Encoder, eq: Equivalence, u: *const ir.Union
             if (l == .default) is_default = true else try labels.append(a, @intCast(labelValue(l, u.discriminant)));
         }
         var case_flags = tryConstruct(c.annotations.raw);
-        if (hasRaw(c.annotations.raw, "external")) case_flags |= x.IS_EXTERNAL;
+        if (c.annotations.is_external) case_flags |= x.IS_EXTERNAL;
         if (is_default) case_flags |= x.IS_DEFAULT;
         try enc.writeU16(a, case_flags);
         try writeTypeId(reg, enc, eq, &c.type_ref, c.dimensions);
@@ -1791,6 +1791,19 @@ test "xtypes: @try_construct sets the member flags" {
     try testing.expectEqual(x.TRY_CONSTRUCT2, memberFlags(members[0].annotations));
     try testing.expectEqual(x.TRY_CONSTRUCT1 | x.TRY_CONSTRUCT2, memberFlags(members[1].annotations));
     try testing.expectEqual(x.TRY_CONSTRUCT1, memberFlags(members[2].annotations));
+}
+
+test "xtypes: @external sets IS_EXTERNAL, and @external(FALSE) does not" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\struct T { @external long a; @external(FALSE) long b; @external(TRUE) long c; };
+    );
+    defer spec.deinit();
+    const members = spec.items[0].type_decl.struct_.members;
+    // TRY_CONSTRUCT1 is the default DISCARD.
+    try testing.expectEqual(x.TRY_CONSTRUCT1 | x.IS_EXTERNAL, memberFlags(members[0].annotations));
+    try testing.expectEqual(x.TRY_CONSTRUCT1, memberFlags(members[1].annotations));
+    try testing.expectEqual(x.TRY_CONSTRUCT1 | x.IS_EXTERNAL, memberFlags(members[2].annotations));
 }
 
 test "xtypes: a get that runs out of memory leaves the registry usable" {

@@ -1439,6 +1439,8 @@ const Builder = struct {
                 result.is_key = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "optional")) {
                 result.is_optional = try self.boolAnnotation(&a.params, scope);
+            } else if (std.ascii.eqlIgnoreCase(name, "external")) {
+                result.is_external = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "must_understand")) {
                 result.must_understand = try self.boolAnnotation(&a.params, scope);
             } else if (std.ascii.eqlIgnoreCase(name, "id")) {

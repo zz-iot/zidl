@@ -368,6 +368,20 @@ pub const Options = struct {
     /// others, so there's nothing to collide with there.
     c_no_free: bool = false,
 
+    /// Reports why `language` cannot generate member `member` of
+    /// `qualified_name`, then fails with `err`.
+    pub fn unsupportedMember(self: Options, language: []const u8, qualified_name: []const u8, member: []const u8, reason: []const u8, err: anyerror) anyerror!void {
+        if (self.diagnostic) |writer| try writer.print("{s}: {s}.{s}: {s}.", .{ language, qualified_name, member, reason });
+        return err;
+    }
+
+    /// Fails generation for a type that contains itself through an
+    /// `@external` member, in a backend that holds such members by value.
+    pub fn rejectExternalCycle(self: Options, alloc: std.mem.Allocator, spec: *const ir.Spec, language: []const u8) anyerror!void {
+        const hit = try ir.recursion.findExternalCycle(alloc, spec) orelse return;
+        return self.unsupportedMember(language, hit.qualified_name, hit.member, "a type that contains itself through @external is not supported yet", error.UnsupportedExternalMember);
+    }
+
     pub fn checkMemberNames(
         self: Options,
         language: []const u8,

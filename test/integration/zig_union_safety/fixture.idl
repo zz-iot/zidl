@@ -90,3 +90,7 @@ struct LiteralCollision { @default("literal") string text; long _zidl_default_0;
 
 typedef string LiteralText;
 struct LiteralAlias { @default("alias") LiteralText text; };
+
+// A struct case that owns memory: its decode failing frees what it read.
+struct TextPair { long a; string text; };
+union StructCase switch (long) { case 1: TextPair pair; default: long number; };

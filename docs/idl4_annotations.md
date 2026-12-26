@@ -277,6 +277,10 @@ zidl: pre-interpreted into `EnumAnnotations.bit_bound`. Used in TypeObject `bit_
 
 ### @external
 Places a member in external (non-contiguous) storage — useful for large or shared members.
+An external member may be of a type not yet complete, which lets a type contain
+itself (XTypes 1.3 §7.2.2.4.9); any other member of a forward-declared or
+still-open struct or union is an error, unless it is a sequence's element
+(IDL 4.2 §7.4.1.4.4.4.4). The encoding is the same as the member's without it.
 
 ```idl
 @annotation external {
@@ -284,7 +288,18 @@ Places a member in external (non-contiguous) storage — useful for large or sha
 };
 ```
 
-zidl: kept as raw.
+zidl: pre-interpreted into `MemberAnnotations.is_external` (plugins: `is_external`).
+Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
+
+- **Zig:** the member is `?*T = null`, owned by the value: `deinit` frees it and
+  `clone` copies it. A non-optional one must be set to be serialized
+  (`error.MissingExternalMember`, XTypes 1.3 §7.3.1.2.1.4); decoding allocates
+  it, and one the data leaves out takes its default. Types holding one have
+  `anyerror` results. It takes no `@default`, and is not yet supported with
+  views and builders, TOML decoding or the C ABI.
+- **C, C++, Rust:** held by value for now; a type that contains itself through
+  one is an error.
+- **Java, Python:** members are references already.
 
 ### @nested
 Indicates that objects of this type are always nested inside another object and
@@ -409,7 +424,7 @@ zidl: kept as raw (backends may inspect it; not yet auto-applied to member IDs).
 | `@max` | Units/Ranges | `any value` | pre-interpreted for string bound; raw otherwise |
 | `@unit` | Units/Ranges | `string value` | raw |
 | `@bit_bound` | Data Impl | `unsigned short value` | pre-interpreted → `EnumAnnotations.bit_bound` |
-| `@external` | Data Impl | `boolean value default TRUE` | raw |
+| `@external` | Data Impl | `boolean value default TRUE` | pre-interpreted → `MemberAnnotations.is_external` |
 | `@nested` | Data Impl | `boolean value default TRUE` | pre-interpreted → `TypeAnnotations.is_nested` |
 | `@verbatim` | Code Gen | `language`, `placement`, `text` | raw |
 | `@service` | Interfaces | `string platform default "*"` | raw |

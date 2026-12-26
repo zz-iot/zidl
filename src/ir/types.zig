@@ -87,6 +87,9 @@ pub const MemberAnnotations = struct {
     is_key: bool = false,
     /// `@optional` — member may be absent in the wire encoding (XTYPES).
     is_optional: bool = false,
+    /// `@external` — the member is held apart from its container (XTypes 1.3
+    /// §7.3.1.2.1.4), so a type may contain itself.
+    is_external: bool = false,
     /// `@id(N)` — explicit XTYPES member ID.  Null when not specified.
     id: ?u32 = null,
     /// Explicit @hashid value; empty string means the member's own name.

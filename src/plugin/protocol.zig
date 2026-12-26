@@ -719,6 +719,7 @@ fn writeMemberAnnotations(jw: *std.json.Stringify, ann: ir.MemberAnnotations, fa
     try jw.beginObject();
     try fieldBool(jw, "is_key", ann.is_key);
     try fieldBool(jw, "is_optional", ann.is_optional);
+    try fieldBool(jw, "is_external", ann.is_external);
     try jw.objectField("member_id");
     try jw.write(ann.memberId(fallback_id));
     try fieldBool(jw, "must_understand", ann.must_understand);

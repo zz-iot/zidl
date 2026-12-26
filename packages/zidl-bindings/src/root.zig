@@ -24,6 +24,8 @@ pub const toAllocator = allocator.toAllocator;
 pub const SeqElem = owned.SeqElem;
 pub const deinitOwned = owned.deinitOwned;
 pub const cloneOwned = owned.cloneOwned;
+pub const deinitExternal = owned.deinitExternal;
+pub const cloneExternal = owned.cloneExternal;
 pub const checkProviderStatic = provider.checkStatic;
 pub const checkProviderConstructor = provider.checkConstructor;
 

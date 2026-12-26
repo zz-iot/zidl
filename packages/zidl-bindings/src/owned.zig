@@ -87,6 +87,25 @@ pub fn deinitOwned(ptr: anytype, alloc: std.mem.Allocator) void {
     }
 }
 
+/// Release an `@external` member (`ptr.*`, a `?*T`): its value, then the
+/// allocation holding it, leaving it null.
+pub fn deinitExternal(ptr: anytype, alloc: std.mem.Allocator) void {
+    const p = ptr.* orelse return;
+    deinitOwned(p, alloc);
+    alloc.destroy(p);
+    ptr.* = null;
+}
+
+/// Deep-copy an `@external` member (a `?*T`) into an allocation of its own.
+/// On failure nothing is leaked.
+pub fn cloneExternal(value: anytype, alloc: std.mem.Allocator) !@TypeOf(value) {
+    const p = value orelse return null;
+    const copy = try alloc.create(@TypeOf(p.*));
+    errdefer alloc.destroy(copy);
+    copy.* = try cloneOwned(p.*, alloc);
+    return copy;
+}
+
 /// Deep-copy `value`. On failure nothing is leaked and `value` is untouched.
 pub fn cloneOwned(value: anytype, alloc: std.mem.Allocator) !@TypeOf(value) {
     const T = @TypeOf(value);
@@ -241,4 +260,31 @@ test "owned: bounded clone rolls back on every allocation failure" {
     src.appendAssumeCapacity("bc");
     src.appendAssumeCapacity("def");
     try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{src});
+}
+
+test "owned: an external member is copied into its own allocation and released with it" {
+    const alloc = testing.allocator;
+    var src: ?*[]const u8 = try alloc.create([]const u8);
+    src.?.* = try alloc.dupe(u8, "hi");
+    var copy = try cloneExternal(src, alloc);
+    try testing.expect(copy.? != src.?);
+    try testing.expectEqualStrings("hi", copy.?.*);
+    deinitExternal(&src, alloc);
+    try testing.expect(src == null);
+    try testing.expectEqualStrings("hi", copy.?.*);
+    deinitExternal(&copy, alloc);
+    deinitExternal(&copy, alloc);
+    const none: ?*[]const u8 = null;
+    try testing.expect(try cloneExternal(none, alloc) == null);
+}
+
+test "owned: an external clone rolls back on every allocation failure" {
+    const Check = struct {
+        fn run(alloc: std.mem.Allocator, src: ?*[]const u8) !void {
+            var copy = try cloneExternal(src, alloc);
+            deinitExternal(&copy, alloc);
+        }
+    };
+    var text: []const u8 = "external";
+    try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{&text});
 }
