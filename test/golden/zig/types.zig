@@ -28,6 +28,12 @@ pub fn Color_toString(v: Color) ?[]const u8 {
     };
 }
 
+pub const Spread = u64;
+pub const Spread_LOW: Spread = 1 << 0;
+pub const Spread_MID: Spread = 1 << 5;
+pub const Spread_NEXT: Spread = 1 << 6;
+pub const Spread_HIGH: Spread = 1 << 40;
+
 pub const Point = extern struct {
     x: i32 = 0,
     y: i32 = 0,

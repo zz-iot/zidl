@@ -9,6 +9,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Bitmask bit values take `@position`.** Each backend's bit constants and the
+  TypeObject's bit flags (ordered by position) follow it; a bit without one sits
+  just after the bit before it (IDL 4.2 §7.4.13.4.3.3). A position outside the
+  bitmask's bits or held twice, or a `@bit_bound` outside 1 to 64, is an error.
+  Plugins receive `bit_positions` beside `bits`. C, C++ and Java bit constants
+  past bit 31 no longer overflow.
+- **Python and Rust generation no longer stops on a struct holding a `wstring`
+  bounded at 16 or more:** sizing its key overflowed.
 - **Python and Rust mutable types encode in XCDR1.** Generated mutable structs
   and unions write and read PL_CDR parameter lists in both byte orders,
   including key-only payloads and skipping, so every backend now supports them.

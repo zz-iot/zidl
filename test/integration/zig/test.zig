@@ -7,6 +7,14 @@ const zidl_cdr = @import("zidl_cdr");
 const types = @import("types");
 const stub = @import("stub_impl");
 
+test "bitmask: each value is at its @position, else just after the one before" {
+    try testing.expectEqual(u64, types.Spread);
+    try testing.expectEqual(@as(u64, 1), types.Spread_LOW);
+    try testing.expectEqual(@as(u64, 1 << 5), types.Spread_MID);
+    try testing.expectEqual(@as(u64, 1 << 6), types.Spread_NEXT);
+    try testing.expectEqual(@as(u64, 1 << 40), types.Spread_HIGH);
+}
+
 // ── CDR round-trip: Sample (@final, with @key) ────────────────────────────────
 
 test "roundtrip: Sample @final fields" {

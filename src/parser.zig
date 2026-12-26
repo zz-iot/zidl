@@ -1862,20 +1862,16 @@ pub const Parser = struct {
 
         _ = try self.expect(.lbrace);
 
-        // Reuse the exact element type declared in ast.BitmaskDcl.values.
-        const ValEntry = std.meta.Child(@FieldType(ast.BitmaskDcl, "values"));
-        var values = std.ArrayListUnmanaged(ValEntry).empty;
+        var values = std.ArrayListUnmanaged(ast.BitValue).empty;
 
-        const first_tok = try self.expectIdent();
-        try values.append(self.alloc, .{ .name = first_tok.source, .span = first_tok.span });
-
-        while (self.peek().kind == .comma) {
-            _ = self.advance();
-            if (self.peek().kind == .rbrace) {
-                break; // allow trailing comma
-            }
+        while (true) {
+            // A bit value may be annotated: `@position(4) flag4`.
+            const annots = try self.parseAnnotations();
             const vtok = try self.expectIdent();
-            try values.append(self.alloc, .{ .name = vtok.source, .span = vtok.span });
+            try values.append(self.alloc, .{ .annotations = annots, .name = vtok.source, .span = vtok.span });
+            if (self.peek().kind != .comma) break;
+            _ = self.advance();
+            if (self.peek().kind == .rbrace) break; // allow trailing comma
         }
 
         const end = try self.expect(.rbrace);
@@ -4513,6 +4509,19 @@ test "bitmask_dcl: basic" {
     try testing.expectEqualStrings("READ", dcl.values[0].name);
     try testing.expectEqualStrings("WRITE", dcl.values[1].name);
     try testing.expectEqualStrings("EXECUTE", dcl.values[2].name);
+}
+
+test "bitmask_dcl: bit values carry their annotations" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var p = testParser("bitmask M { @position(0) A, B, @position(4) C }", arena.allocator());
+    const dcl = try p.parseBitmaskDcl();
+    try testing.expectEqual(@as(usize, 3), dcl.values.len);
+    try testing.expectEqual(@as(usize, 1), dcl.values[0].annotations.len);
+    try testing.expectEqualStrings("position", dcl.values[0].annotations[0].name.parts[0]);
+    try testing.expectEqual(@as(usize, 0), dcl.values[1].annotations.len);
+    try testing.expectEqualStrings("C", dcl.values[2].name);
+    try testing.expectEqual(@as(usize, 1), dcl.values[2].annotations.len);
 }
 
 test "bitmask_dcl: trailing comma" {

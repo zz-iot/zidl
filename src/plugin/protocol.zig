@@ -446,6 +446,11 @@ fn writeTypeDecl(dc: DeclContext, jw: *std.json.Stringify, td: ir.TypeDecl) anye
             try jw.beginArray();
             for (bm.bits) |b| try jw.write(b.name);
             try jw.endArray();
+            // Parallel to `bits`: each bit's position (IDL 4.2 §7.4.13.4.3.3).
+            try jw.objectField("bit_positions");
+            try jw.beginArray();
+            for (bm.bits) |b| try jw.write(b.position);
+            try jw.endArray();
         },
         .bitset => |bs| {
             try fieldStr(jw, "kind", "bitset");

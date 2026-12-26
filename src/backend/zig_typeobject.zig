@@ -730,8 +730,8 @@ test "encodeMinimalUnion: case name_hash present in output" {
 test "encodeMinimalBitmask: EK_MINIMAL + TK_BITMASK present" {
     const alloc = testing.allocator;
     const bits = [_]ir.BitmaskBit{
-        .{ .name = "A", .span = undefined },
-        .{ .name = "B", .span = undefined },
+        .{ .name = "A", .span = undefined, .position = 0 },
+        .{ .name = "B", .span = undefined, .position = 1 },
     };
     const b = ir.Bitmask{
         .name = "Flags",
@@ -759,8 +759,8 @@ test "encodeMinimalBitmask: EK_MINIMAL + TK_BITMASK present" {
 test "encodeMinimalBitmask: bit name_hashes present in output" {
     const alloc = testing.allocator;
     const bits = [_]ir.BitmaskBit{
-        .{ .name = "ENABLE", .span = undefined },
-        .{ .name = "VERBOSE", .span = undefined },
+        .{ .name = "ENABLE", .span = undefined, .position = 0 },
+        .{ .name = "VERBOSE", .span = undefined, .position = 1 },
     };
     const b = ir.Bitmask{
         .name = "Flags",

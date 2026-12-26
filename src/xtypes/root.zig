@@ -1270,11 +1270,19 @@ fn writeBitmask(reg: *Registry, enc: *Encoder, eq: Equivalence, b: *const ir.Bit
     const body = try enc.reserveDheader(a); // Bitmask type is @appendable
     try enc.writeU16(a, typeFlags(b.annotations.extensibility));
     try writeEnumHeader(reg, enc, eq, b.annotations.bit_bound orelse 32, b.qualified_name, b.annotations.raw);
+    // Annex B: a BitflagSeq is ordered by Bitflag.position.
+    const sorted = try a.dupe(ir.BitmaskBit, b.bits);
+    defer a.free(sorted);
+    std.mem.sort(ir.BitmaskBit, sorted, {}, struct {
+        fn lessThan(_: void, l: ir.BitmaskBit, r: ir.BitmaskBit) bool {
+            return l.position < r.position;
+        }
+    }.lessThan);
     const seq = try enc.reserveDheader(a);
-    try enc.writeU32(a, @intCast(b.bits.len));
-    for (b.bits, 0..) |bit, i| {
+    try enc.writeU32(a, @intCast(sorted.len));
+    for (sorted) |bit| {
         const dh = try enc.reserveDheader(a); // Bitflag is @appendable
-        try enc.writeU16(a, @intCast(i)); // position
+        try enc.writeU16(a, bit.position);
         try enc.writeU16(a, 0); // BitflagFlag: unused
         if (eq == .complete) try writeMemberDetail(reg, enc, bit.name, .{}) else try enc.writeBytes(a, &nameHash(bit.name));
         enc.patchDheader(dh);
@@ -1724,6 +1732,35 @@ test "xtypes: bitset fields get positions and holder types" {
         try testing.expectEqual(w.pos, std.mem.readInt(u16, object[p + 4 ..][0..2], .little));
         try testing.expectEqual(w.bits, object[p + 8]);
         try testing.expectEqual(w.holder, object[p + 9]);
+        p = std.mem.alignForward(usize, p + 4 + len, 4);
+    }
+}
+
+test "xtypes: bit flags are at their @position, ordered by it" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\@bit_bound(40 + 8) bitmask BM { @position(40) hi, @position(3) mid, next, @position(0) lo };
+    );
+    defer spec.deinit();
+    var reg = Registry.init(alloc);
+    defer reg.deinit();
+    const object = (try reg.get(.minimal, spec.items[0].type_decl)).object;
+    // TypeObject DHEADER, EK, TK, pad, body DHEADER, flags, pad, header
+    // DHEADER and bit_bound, pad, flag sequence DHEADER and count; then one
+    // flag per bit value: DHEADER, position, flags, name hash.
+    try testing.expectEqual(@as(u16, 48), std.mem.readInt(u16, object[20..22], .little));
+    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, object[28..32], .little));
+    const want = [_]struct { pos: u16, name: []const u8 }{
+        .{ .pos = 0, .name = "lo" },
+        .{ .pos = 3, .name = "mid" },
+        .{ .pos = 4, .name = "next" },
+        .{ .pos = 40, .name = "hi" },
+    };
+    var p: usize = 32;
+    for (want) |w| {
+        const len = std.mem.readInt(u32, object[p..][0..4], .little);
+        try testing.expectEqual(w.pos, std.mem.readInt(u16, object[p + 4 ..][0..2], .little));
+        try testing.expectEqualSlices(u8, &nameHash(w.name), object[p + 8 ..][0..4]);
         p = std.mem.alignForward(usize, p + 4 + len, 4);
     }
 }

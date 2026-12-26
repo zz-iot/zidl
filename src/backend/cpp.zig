@@ -882,10 +882,11 @@ const Generator = struct {
     fn emitBitmask(self: *Generator, bm: *const ir.Bitmask) !void {
         const storage = bitmaskStorageType(bm.annotations);
         try self.print("using {s} = {s};\n", .{ bm.name, storage });
-        for (bm.bits, 0..) |bit, i| {
+        for (bm.bits) |bit| {
+            // Shifted in the storage type: a position may be past 31.
             try self.print(
-                "constexpr {s} {s}_{s}{{{s}(1u << {d})}};\n",
-                .{ bm.name, bm.name, bit.name, bm.name, i },
+                "constexpr {s} {s}_{s}{{{s}({s}(1) << {d})}};\n",
+                .{ bm.name, bm.name, bit.name, bm.name, bm.name, bit.position },
             );
         }
         try self.write("\n");
@@ -8358,14 +8359,14 @@ test "cpp_backend: exception" {
 
 test "cpp_backend: bitmask" {
     var out = try testGen(
-        \\bitmask Flags { FLAG_A, FLAG_B, FLAG_C };
+        \\bitmask Flags { FLAG_A, FLAG_B, @position(31) FLAG_C };
     , "flags");
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "using Flags = uint32_t;"));
-    try testing.expect(has(s, "Flags_FLAG_A{Flags(1u << 0)};"));
-    try testing.expect(has(s, "Flags_FLAG_B{Flags(1u << 1)};"));
-    try testing.expect(has(s, "Flags_FLAG_C{Flags(1u << 2)};"));
+    try testing.expect(has(s, "Flags_FLAG_A{Flags(Flags(1) << 0)};"));
+    try testing.expect(has(s, "Flags_FLAG_B{Flags(Flags(1) << 1)};"));
+    try testing.expect(has(s, "Flags_FLAG_C{Flags(Flags(1) << 31)};"));
 }
 
 test "cpp_backend: bitset" {

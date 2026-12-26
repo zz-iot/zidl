@@ -717,10 +717,10 @@ const Generator = struct {
             try self.writeI("NONE = 0\n");
             return;
         }
-        for (bm.bits, 0..) |bit, pos| {
+        for (bm.bits) |bit| {
             const bname = try escapeIdent(self.alloc, bit.name);
             defer self.alloc.free(bname);
-            try self.printI("{s} = 1 << {d}\n", .{ bname, pos });
+            try self.printI("{s} = 1 << {d}\n", .{ bname, bit.position });
         }
     }
 

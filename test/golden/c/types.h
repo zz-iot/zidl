@@ -17,6 +17,12 @@ typedef enum {
     Color_BLUE = 2
 } Color;
 
+typedef uint64_t Spread;
+#define Spread_LOW ((Spread)((Spread)1 << 0))
+#define Spread_MID ((Spread)((Spread)1 << 5))
+#define Spread_NEXT ((Spread)((Spread)1 << 6))
+#define Spread_HIGH ((Spread)((Spread)1 << 40))
+
 typedef struct Greeter_s *Greeter;
 typedef struct AdvancedGreeter_s *AdvancedGreeter;
 

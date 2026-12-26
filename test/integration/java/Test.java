@@ -263,8 +263,15 @@ public class Test {
         System.out.println("  testSampleComputeKeyHash: OK");
     }
 
+    static void testBitmaskPositions() {
+        check(Types.Spread.LOW == 1L && Types.Spread.MID == (1L << 5) && Types.Spread.NEXT == (1L << 6)
+                && Types.Spread.HIGH == (1L << 40), "bitmask positions");
+        System.out.println("  testBitmaskPositions: OK");
+    }
+
     public static void main(String[] args) {
         System.out.println("Java integration tests:");
+        testBitmaskPositions();
         testSampleRoundtrip();
         testSampleRoundtripXcdr1();
         testFrameRoundtrip();

@@ -4,6 +4,7 @@
 #define TYPES_ALL_H
 
 #include "Color.h"
+#include "Spread.h"
 #include "Point.h"
 #include "Sample.h"
 #include "Frame.h"

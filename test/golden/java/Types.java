@@ -58,6 +58,14 @@ public class Types {
         }
     } // Color
 
+    public static final class Spread {
+        private Spread() {}
+        public static final long LOW = (long)(1L << 0);
+        public static final long MID = (long)(1L << 5);
+        public static final long NEXT = (long)(1L << 6);
+        public static final long HIGH = (long)(1L << 40);
+    } // Spread
+
     public static class Point implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
         private int x;
