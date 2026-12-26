@@ -70,6 +70,9 @@ fn defaultHoldsSeen(alloc: std.mem.Allocator, from: types.TypeRef, target: *cons
                 if (!m.annotations.is_optional and try defaultHoldsSeen(alloc, m.type_ref, target, seen)) return true;
             }
         },
+        .exception => |e| for (e.members) |m| {
+            if (!m.annotations.is_optional and try defaultHoldsSeen(alloc, m.type_ref, target, seen)) return true;
+        },
         .union_ => |u| if (u.cases.len > 0) return defaultHoldsSeen(alloc, u.cases[0].type_ref, target, seen),
         .typedef => |t| return defaultHoldsSeen(alloc, t.type_ref, target, seen),
         else => {},
@@ -103,6 +106,8 @@ test "findExternalDefaultCycle: the external member through which a default valu
         // An exception's members count as a struct's do.
         .{ "exception E { long v; @external E again; };", "E.again" },
         .{ "exception E { long v; @external @optional E again; };", null },
+        .{ "struct A; struct B { @external A a; }; exception X { B b; }; struct A { X x; };", "B.a" },
+        .{ "struct A; struct B { @external A a; }; exception X { @optional B b; }; struct A { X x; };", null },
         // A type reached twice is followed once.
         .{ "struct Leaf { long v; }; struct P { Leaf a; Leaf b; }; struct Q { @external P p; };", null },
     };
