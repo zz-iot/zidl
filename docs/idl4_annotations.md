@@ -313,8 +313,12 @@ Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
   for an optional one. Serializing an unset non-optional one fails with
   `ZIDL_CDR_INVALID`. The types it points at are declared ahead, so a type may
   contain itself; see `docs/backend_cpp.md`.
-- **Rust:** held by value for now; a type that contains itself through one is
-  an error.
+- **Rust:** a `Box<T>`, `Option<Box<T>>` when optional; an external union
+  case's variant holds a `Box`, and its constructor and accessor take and
+  give the value. A `Box` is never empty, so a type whose default value would
+  hold itself is an error: a struct's default holds its members that aren't
+  `@optional`, and a union's its first case. It takes no `@default`, and is not
+  yet supported with `--generate-interfaces`.
 - **Java, Python:** members are references already.
 
 ### @nested

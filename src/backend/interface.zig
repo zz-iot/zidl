@@ -375,11 +375,12 @@ pub const Options = struct {
         return err;
     }
 
-    /// Fails generation for a type that contains itself through an
-    /// `@external` member, in a backend that holds such members by value.
-    pub fn rejectExternalCycle(self: Options, alloc: std.mem.Allocator, spec: *const ir.Spec, language: []const u8) anyerror!void {
-        const hit = try ir.recursion.findExternalCycle(alloc, spec) orelse return;
-        return self.unsupportedMember(language, hit.qualified_name, hit.member, "a type that contains itself through @external is not supported yet", error.UnsupportedExternalMember);
+    /// Fails generation for a type whose default value would hold itself
+    /// through an `@external` member, in a backend whose external members are
+    /// never empty.
+    pub fn rejectExternalDefaultCycle(self: Options, alloc: std.mem.Allocator, spec: *const ir.Spec, language: []const u8) anyerror!void {
+        const hit = try ir.recursion.findExternalDefaultCycle(alloc, spec) orelse return;
+        return self.unsupportedMember(language, hit.qualified_name, hit.member, "an @external member is never empty here, so this type's default value would hold itself; make the member @optional, or not the union's first case", error.UnsupportedExternalMember);
     }
 
     /// Fails generation at the first `@external` struct member or union case

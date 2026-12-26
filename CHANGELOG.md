@@ -9,6 +9,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Rust holds `@external` members in a `Box`,** `Option<Box<T>>` when
+  optional, so the XTypes TypeObject IDL now generates and compiles in Rust,
+  split files included. A type whose default value would hold itself through
+  one (a non-optional member, or a union's first case) is an error.
 - **C++ holds `@external` members as `zidl::external<T>`,** a
   `std::shared_ptr<T>` whose copies are deep (new `zidl_external.hpp`), so the
   XTypes TypeObject IDL now generates and compiles in C++, split files
