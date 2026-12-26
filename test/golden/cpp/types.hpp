@@ -18,6 +18,12 @@ enum class Color : uint32_t {
     BLUE = 2
 }; // enum class Color
 
+using Spread = uint64_t;
+constexpr Spread Spread_LOW{Spread(Spread(1) << 0)};
+constexpr Spread Spread_MID{Spread(Spread(1) << 5)};
+constexpr Spread Spread_NEXT{Spread(Spread(1) << 6)};
+constexpr Spread Spread_HIGH{Spread(Spread(1) << 40)};
+
 struct Point {
     int32_t x{};
     int32_t y{};

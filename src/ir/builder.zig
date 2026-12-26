@@ -679,11 +679,19 @@ const Builder = struct {
                 const entry = try self.lookupByQname(qname);
                 const p = entry.bitmask;
                 var bits: std.ArrayListUnmanaged(ir.BitmaskBit) = .empty;
-                for (bmd.values) |v| {
+                // The analyzer has checked each position fits and is unique.
+                var next: u64 = 0;
+                for (bmd.values) |*v| {
+                    const pos = if (v.position()) |a|
+                        try self.evalConstAsU64(ast.annotationValue(a) orelse return error.InvalidBitPosition, scope)
+                    else
+                        next;
                     try bits.append(self.alloc, .{
                         .name = try self.alloc.dupe(u8, v.name),
                         .span = v.span,
+                        .position = std.math.cast(u16, pos) orelse return error.InvalidBitPosition,
                     });
+                    next = pos + 1;
                 }
                 p.bits = try bits.toOwnedSlice(self.alloc);
                 p.annotations = try self.interpretEnumAnnotations(annotations);

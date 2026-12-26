@@ -82,6 +82,12 @@ fn main() {
     // 1. Exact C-vs-Rust sizeof/offsetof ABI layout verification
     check_c_abi_layout();
 
+    // Bitmask values sit at their @position, else just after the one before.
+    assert_eq!(
+        [Flags::FLAG_A.bits(), Flags::FLAG_B.bits(), Flags::FLAG_C.bits(), Flags::FLAG_D.bits()],
+        [1, 1 << 1, 1 << 9, 1 << 10]
+    );
+
     // 2. @standalone create / active_count / get_config / set_config
     assert_eq!(Session::active_count(), 0);
     let cfg = Config {

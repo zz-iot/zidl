@@ -300,6 +300,9 @@ pub const Bitmask = struct {
 pub const BitmaskBit = struct {
     name: []const u8,
     span: ast.Span,
+    /// The bit's position, 0 being the least significant (IDL 4.2
+    /// §7.4.13.4.3.3): its `@position`, else one past the previous bit's.
+    position: u16,
 };
 
 pub const Bitset = struct {

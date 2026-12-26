@@ -1319,11 +1319,13 @@ const Generator = struct {
         self.depth += 1;
         try self.ind();
         try self.print("private {s}{s}() {{}}\n", .{ pfx, bm.name });
-        for (bm.bits, 0..) |bit, i| {
+        // A long's bits past 31 need a long shift.
+        const one = if (std.mem.eql(u8, storage, "long")) "1L" else "1";
+        for (bm.bits) |bit| {
             try self.ind();
             try self.print(
-                "public static final {s} {s} = ({s})(1 << {d});\n",
-                .{ storage, bit.name, storage, i },
+                "public static final {s} {s} = ({s})({s} << {d});\n",
+                .{ storage, bit.name, storage, one, bit.position },
             );
         }
         self.depth -= 1;

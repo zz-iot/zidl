@@ -380,8 +380,20 @@ static void test_counting_mode_matches_fixed_length_pl_cdr(void) {
     printf("  test_counting_mode_matches_fixed_length_pl_cdr: OK\n");
 }
 
+/* ── bitmask: values at their @position ─────────────────────────────────── */
+
+static void test_bitmask_positions(void) {
+    if (sizeof(Spread) != 8 || Spread_LOW != 1u || Spread_MID != (1u << 5) || Spread_NEXT != (1u << 6) ||
+        Spread_HIGH != ((uint64_t)1 << 40)) {
+        fprintf(stderr, "FAIL: bitmask positions\n");
+        exit(1);
+    }
+    printf("  test_bitmask_positions: OK\n");
+}
+
 int main(void) {
     printf("C integration tests:\n");
+    test_bitmask_positions();
     test_sample_roundtrip();
     test_frame_roundtrip();
     test_sample_key();

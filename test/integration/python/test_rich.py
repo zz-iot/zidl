@@ -17,6 +17,10 @@ def main() -> int:
     print("Python abi3 rich (@standalone + struct/seq marshaling) test:")
 
     check(Rich.Session.active_count() == 0, "initial active_count == 0")
+    check(
+        (Rich.Flags.FLAG_A, Rich.Flags.FLAG_B, Rich.Flags.FLAG_C, Rich.Flags.FLAG_D) == (1, 1 << 1, 1 << 9, 1 << 10),
+        "bitmask values at their @position, else just after the one before",
+    )
 
     cfg = Rich.Config(name="alpha", threads=4, run_mode=Rich.Mode.MODE_ACTIVE, token=b"\xde\xad\xbe\xef")
     with Rich.Session.create(cfg) as sess:

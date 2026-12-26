@@ -461,10 +461,37 @@ pub const BitsetDcl = struct {
     span: Span,
 };
 
+/// A bit value of a bitmask (rule 205), with its annotations (`@position`).
+pub const BitValue = struct {
+    annotations: []AnnotationAppl,
+    name: []const u8,
+    span: Span,
+
+    /// Its `@position` annotation (IDL 4.2 §8.3.1.4), if it has one.
+    pub fn position(self: *const BitValue) ?*const AnnotationAppl {
+        for (self.annotations) |*a| {
+            const parts = a.name.parts;
+            if (parts.len > 0 and std.ascii.eqlIgnoreCase(parts[parts.len - 1], "position")) return a;
+        }
+        return null;
+    }
+};
+
+/// The `value` an annotation is given, positionally or by name.
+pub fn annotationValue(a: *const AnnotationAppl) ?*const ConstExpr {
+    return switch (a.params) {
+        .none => null,
+        .positional => |*e| e,
+        .named => |named| for (named) |*p| {
+            if (std.ascii.eqlIgnoreCase(p.name, "value")) break &p.value;
+        } else null,
+    };
+}
+
 /// bitmask declaration (rule 204).
 pub const BitmaskDcl = struct {
     name: []const u8,
-    values: []struct { name: []const u8, span: Span },
+    values: []BitValue,
     span: Span,
 };
 

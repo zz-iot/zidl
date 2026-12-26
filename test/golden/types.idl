@@ -1,13 +1,22 @@
 // test/golden/types.idl
 // Representative test IDL used for golden output and integration tests.
 // Covers: @final/@appendable structs, all IDL primitive types, string,
-// bounded string, sequence, array, enum, @key, nested struct, one interface
+// bounded string, sequence, array, enum, bitmask, @key, nested struct, one interface
 // for --generate-interfaces testing.
 
 enum Color {
     RED,
     GREEN,
     BLUE
+};
+
+// A bit value sits at its @position, else just after the one before.
+@bit_bound(64)
+bitmask Spread {
+    @position(0) LOW,
+    @position(5) MID,
+    NEXT,
+    @position(40) HIGH
 };
 
 @final

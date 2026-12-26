@@ -38,6 +38,8 @@ pub const DiagnosticKind = enum {
     invalid_union_label,
     /// A default label has no remaining discriminant value to select.
     unreachable_union_default,
+    /// A bitmask's @bit_bound, or a bit value's position, is invalid, out of bounds or repeated (IDL 4.2 §7.4.13.4.3.3).
+    invalid_bitmask,
 };
 
 /// A single diagnostic message attached to a source location.

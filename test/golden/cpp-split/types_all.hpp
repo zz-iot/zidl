@@ -4,6 +4,7 @@
 #define TYPES_ALL_HPP
 
 #include "Color.hpp"
+#include "Spread.hpp"
 #include "Point.hpp"
 #include "Sample.hpp"
 #include "Frame.hpp"

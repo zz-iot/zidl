@@ -928,10 +928,11 @@ const Generator = struct {
 
         const storage = bitmaskStorageType(bm.annotations);
         try self.print("typedef {s} {s};\n", .{ storage, c_name });
-        for (bm.bits, 0..) |bit, i| {
+        for (bm.bits) |bit| {
+            // Shifted in the storage type: a position may be past 31.
             try self.print(
-                "#define {s}_{s} (({s})(1u << {d}))\n",
-                .{ c_name, bit.name, c_name, i },
+                "#define {s}_{s} (({s})(({s})1 << {d}))\n",
+                .{ c_name, bit.name, c_name, c_name, bit.position },
             );
         }
         try self.write("\n");

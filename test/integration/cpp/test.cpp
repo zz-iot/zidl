@@ -264,6 +264,12 @@ static void test_wire_bytes_beacon_key() {
     std::cout << "  test_wire_bytes_beacon_key: OK\n";
 }
 
+// ── bitmask: values at their @position ───────────────────────────────────────
+
+static_assert(sizeof(Spread) == 8, "a 64-bit bitmask is held in 64 bits");
+static_assert(Spread_LOW == 1u && Spread_MID == (1u << 5) && Spread_NEXT == (1u << 6), "bits at their positions");
+static_assert(Spread_HIGH == (uint64_t(1) << 40), "a bit past 31 keeps its position");
+
 int main() {
     std::cout << "C++ integration tests:\n";
     test_sample_roundtrip();

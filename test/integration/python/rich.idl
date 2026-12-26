@@ -12,7 +12,9 @@ module Rich {
 
     @bit_bound(16) bitmask Flags {
         FLAG_A,
-        FLAG_B
+        FLAG_B,
+        @position(9) FLAG_C,
+        FLAG_D
     };
 
     typedef sequence<octet> OctetSeq;

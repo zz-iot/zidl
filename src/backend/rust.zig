@@ -854,10 +854,10 @@ const Generator = struct {
         try self.printI("impl {s} {{\n", .{name});
         self.depth += 1;
         try self.writeI("pub const EMPTY: Self = Self(0);\n");
-        for (bm.bits, 0..) |bit, pos| {
+        for (bm.bits) |bit| {
             const bname = try escapeIdent(self.alloc, bit.name);
             defer self.alloc.free(bname);
-            try self.printI("pub const {s}: Self = Self(1 << {d});\n", .{ bname, pos });
+            try self.printI("pub const {s}: Self = Self(1 << {d});\n", .{ bname, bit.position });
         }
         try self.printI("pub const fn from_bits(bits: {s}) -> Self {{ Self(bits) }}\n", .{backing});
         try self.printI("pub const fn bits(self) -> {s} {{ self.0 }}\n", .{backing});

@@ -207,8 +207,9 @@ const Maximum = struct {
         defer self.depth -= 1;
         return switch (tr) {
             .base => |b| primitive(start, wire.baseWireSize(b).?),
-            .string => |bound| if (bound) |n| add(primitive(start, 4), @min(n, 17) + 1) else 17,
-            .wstring => |bound| if (bound) |n| add(primitive(start, 4), @min(n, 17) * 2) else 17,
+            // `@min` with a literal narrows to the literal's width: widen first.
+            .string => |bound| if (bound) |n| add(primitive(start, 4), @as(u64, @min(n, 17)) + 1) else 17,
+            .wstring => |bound| if (bound) |n| add(primitive(start, 4), @as(u64, @min(n, 17)) * 2) else 17,
             .fixed_pt => |f| add(start, (@as(u64, f.digits) + 2) / 2),
             .sequence => |seq| self.repeat(seq.element.*, &.{}, seq.bound orelse std.math.maxInt(u64), primitive(if (!wire.isPrimitiveElement(seq.element.*)) primitive(start, 4) else start, 4)),
             .named => |td| switch (td) {
@@ -335,6 +336,10 @@ test "maximum key policy is based on bounds, including zero-sized elements and h
     members[0].type_ref = .{ .wstring = 6 };
     try testing.expect(!try forceMd5(testing.allocator, &s));
     members[0].type_ref = .{ .wstring = 7 };
+    try testing.expect(try forceMd5(testing.allocator, &s));
+    members[0].type_ref = .{ .wstring = 128 };
+    try testing.expect(try forceMd5(testing.allocator, &s));
+    members[0].type_ref = .{ .string = 256 };
     try testing.expect(try forceMd5(testing.allocator, &s));
     const octet: ir.TypeRef = .{ .base = .octet };
     members[0].type_ref = .{ .sequence = .{ .element = &octet, .bound = 12 } };

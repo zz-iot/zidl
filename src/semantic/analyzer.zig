@@ -374,7 +374,7 @@ pub const Analyzer = struct {
         switch (def.kind) {
             .module => |*m| try self.analyzeModuleDcl(m),
             .const_dcl => |*c| try self.analyzeConstDcl(c),
-            .type_dcl => |*t| try self.analyzeTypeDcl(t),
+            .type_dcl => |*t| try self.analyzeTypeDcl(t, def.annotations),
             .except_dcl => |*e| try self.analyzeExceptDcl(e),
             .interface_dcl => |*i| try self.analyzeInterfaceDcl(i),
             .value_dcl => |*v| try self.analyzeValueDcl(v),
@@ -529,7 +529,7 @@ pub const Analyzer = struct {
 
     // ---- type declarations --------------------------------------------------
 
-    fn analyzeTypeDcl(self: *Analyzer, t: *const ast.TypeDcl) !void {
+    fn analyzeTypeDcl(self: *Analyzer, t: *const ast.TypeDcl, annotations: []const ast.AnnotationAppl) !void {
         switch (t.*) {
             .typedef => |*td| try self.analyzeTypedefDcl(td),
             .native => |*n| try self.analyzeNativeDcl(n),
@@ -537,7 +537,7 @@ pub const Analyzer = struct {
             .union_dcl => |*u| try self.analyzeUnionDcl(u),
             .enum_dcl => |*e| try self.analyzeEnumDcl(e),
             .bitset_dcl => |*b| try self.analyzeBitsetDcl(b),
-            .bitmask_dcl => |*b| try self.analyzeBitmaskDcl(b),
+            .bitmask_dcl => |*b| try self.analyzeBitmaskDcl(b, annotations),
         }
     }
 
@@ -770,11 +770,65 @@ pub const Analyzer = struct {
         }
     }
 
-    fn analyzeBitmaskDcl(self: *Analyzer, b: *const ast.BitmaskDcl) !void {
+    fn analyzeBitmaskDcl(self: *Analyzer, b: *const ast.BitmaskDcl, annotations: []const ast.AnnotationAppl) !void {
         const parent = self.currentScope();
         _ = try self.defineSymbol(parent, .bitmask_dcl, b.name, b.span, null);
         for (b.values) |v| {
             _ = try self.defineSymbol(parent, .enumerator, v.name, v.span, null);
+        }
+        try self.checkBitPositions(b, annotations);
+    }
+
+    /// IDL 4.2 §7.4.13.4.3.3: a bitmask holds at most 64 bits (32 unless
+    /// `@bit_bound` says otherwise), and each bit value sits at its own
+    /// position within them: its `@position`, else just after the value
+    /// before it.
+    fn checkBitPositions(self: *Analyzer, b: *const ast.BitmaskDcl, annotations: []const ast.AnnotationAppl) !void {
+        var bound: u64 = 32;
+        for (annotations) |*a| {
+            const parts = a.name.parts;
+            if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "bit_bound")) continue;
+            const expr = ast.annotationValue(a) orelse continue;
+            if (expr.* != .literal or expr.literal.value != .integer) continue;
+            const v = expr.literal.value.integer;
+            if (v < 1 or v > 64) {
+                try self.addDiag(.invalid_bitmask, a.span, "a bitmask's @bit_bound must be 1 to 64, not {d} (IDL 4.2 §7.4.13.4.3.3)", .{v});
+                return;
+            }
+            bound = @intCast(v);
+        }
+        var used: u64 = 0;
+        var next: u64 = 0;
+        for (b.values) |*v| {
+            var pos = next;
+            if (v.position()) |a| {
+                const expr = ast.annotationValue(a) orelse {
+                    try self.addDiag(.invalid_bitmask, a.span, "@position of '{s}' has no value", .{v.name});
+                    return;
+                };
+                try self.resolveConstExpr(expr);
+                const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+                    if (err == error.OutOfMemory) return err;
+                    if (err != error.Undeclared) try self.addDiag(.invalid_bitmask, a.span, "cannot evaluate @position of '{s}' ({s})", .{ v.name, @errorName(err) });
+                    return;
+                };
+                if (value != .integer or value.integer < 0) {
+                    try self.addDiag(.invalid_bitmask, a.span, "@position of '{s}' must be a non-negative integer", .{v.name});
+                    return;
+                }
+                pos = std.math.cast(u64, value.integer) orelse std.math.maxInt(u64);
+            }
+            if (pos >= bound) {
+                try self.addDiag(.invalid_bitmask, v.span, "'{s}' is at position {d}, outside the bitmask's {d} bits (IDL 4.2 §7.4.13.4.3.3)", .{ v.name, pos, bound });
+                return;
+            }
+            const bit = @as(u64, 1) << @intCast(pos);
+            if (used & bit != 0) {
+                try self.addDiag(.invalid_bitmask, v.span, "'{s}' is at position {d}, which another bit value already holds (IDL 4.2 §7.4.13.4.3.3)", .{ v.name, pos });
+                return;
+            }
+            used |= bit;
+            next = pos + 1;
         }
     }
 
@@ -857,7 +911,7 @@ pub const Analyzer = struct {
             .op_oneway => |*op| try self.analyzeOpOneWay(op, scope),
             .readonly_attr => |*ra| try self.analyzeReadonlyAttr(ra, scope),
             .attr => |*a| try self.analyzeAttr(a, scope),
-            .type_dcl => |*t| try self.analyzeTypeDcl(t),
+            .type_dcl => |*t| try self.analyzeTypeDcl(t, &.{}),
             .const_dcl => |*c| try self.analyzeConstDcl(c),
             .except_dcl => |*e| try self.analyzeExceptDcl(e),
             .type_id_dcl => |*ti| try self.resolveTypedName(&ti.name),
@@ -2076,6 +2130,35 @@ test "analyzer: default requires an otherwise unhandled discriminant value" {
     try testing.expectEqual(@as(usize, 2), a.diagnostics.items.len);
     for (a.diagnostics.items) |diag| {
         try testing.expectEqual(DiagnosticKind.unreachable_union_default, diag.kind);
+    }
+}
+
+test "analyzer: bit values sit at their @position, else just after the one before" {
+    // IDL 4.2 §7.4.13.4.3.3's examples, valid and not.
+    var ok = try parseAndAnalyze(
+        \\const unsigned short FOUR = 4;
+        \\@bit_bound(8) bitmask Sparse { @position(0) flag0, @position(1) flag1, @position(FOUR) flag4, @position(6) flag6 };
+        \\bitmask Mixed { @position(0) m0, m1, @position(4) m4, @position(2) m2, m3 };
+        \\@bit_bound(64) bitmask Wide { @position(63) top };
+    ,
+        testing.allocator,
+    );
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
+
+    const bad = [_][]const u8{
+        "bitmask Dup { @position(0) flag0, flag1, @position(4) flag4, @position(2) flag2, flag3, flagx };",
+        "@bit_bound(8) bitmask Over { @position(8) flag8 };",
+        "bitmask Default32 { @position(31) a, b };",
+        "@bit_bound(65) bitmask TooWide { a };",
+        "bitmask Negative { @position(-1) a };",
+        "bitmask NoValue { @position a };",
+    };
+    for (bad) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.invalid_bitmask, a.diagnostics.items[0].kind);
     }
 }
 

@@ -84,8 +84,11 @@ Sets an ordering position for an element within a set.
 };
 ```
 
-Applicable to: data members, operations.
-zidl: kept as raw.
+Applicable to: data members, operations, bitmask bit values.
+zidl: on a bit value, pre-interpreted into `BitmaskBit.position` (IDL 4.2 §7.4.13.4.3.3): a
+bit without one sits just after the bit before it, the first at 0. A position outside the
+bitmask's bits (32, or its `@bit_bound`), or held by another bit, is an error. Elsewhere,
+kept as raw.
 
 ### @value
 Sets a constant value for an annotated element.
@@ -391,7 +394,7 @@ zidl: kept as raw (backends may inspect it; not yet auto-applied to member IDs).
 | `@id` | General | `unsigned long value` | pre-interpreted → `MemberAnnotations.id` |
 | `@autoid` | General | `AutoidKind value default HASH` | raw |
 | `@optional` | General | `boolean value default TRUE` | pre-interpreted → `MemberAnnotations.is_optional` |
-| `@position` | General | `unsigned short value` | raw |
+| `@position` | General | `unsigned short value` | on bit values, pre-interpreted → `BitmaskBit.position`; elsewhere raw |
 | `@value` | General | `any value` | raw |
 | `@extensibility` | General | `ExtensibilityKind value` | pre-interpreted → `TypeAnnotations.extensibility` |
 | `@final` | General | (no params) | pre-interpreted → extensibility=final |

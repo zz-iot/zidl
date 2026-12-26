@@ -1503,11 +1503,11 @@ const Generator = struct {
 
         try self.ind();
         try self.print("pub const {s}{s} = {s};\n", .{ pfx, bm.name, storage });
-        for (bm.bits, 0..) |bit, i| {
+        for (bm.bits) |bit| {
             try self.ind();
             try self.print(
                 "pub const {s}{s}_{s}: {s} = 1 << {d};\n",
-                .{ pfx, bm.name, bit.name, zig_qname, i },
+                .{ pfx, bm.name, bit.name, zig_qname, bit.position },
             );
         }
         try self.write("\n");
