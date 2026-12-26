@@ -124,6 +124,11 @@ pub const Symbol = struct {
     /// Type resolved in the typedef's declaring scope.
     /// Null for unresolved types and template parameters.
     typedef_const_type: ?ConstType = null,
+    /// For a typedef of a named type: that name, and the scope it is
+    /// resolved from. Followed at each use, as what it names may be
+    /// completed later.
+    alias_of: ?*const ast.ScopedName = null,
+    alias_scope: ?*const Scope = null,
     /// Enum declaration for the enum, its enumerators, and its constants.
     enum_decl: ?*const ast.EnumDcl = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an

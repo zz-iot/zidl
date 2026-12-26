@@ -83,6 +83,11 @@ test "findExternalCycle: the external member a type leads back to itself through
         .{ "union Node; struct Wrap { @external Node child; }; union Node switch (octet) { case 1: long v; case 2: Wrap w; };", "Wrap.child" },
         .{ "struct T; typedef sequence<T> Ts; union U switch (long) { case 1: @external T t; }; struct T { Ts more; U u; };", "U.t" },
         .{ "struct Base { long v; }; struct Derived : Base { @external Base b; };", null },
+        // Through a base, and a map's value.
+        .{ "struct A; struct C { sequence<A> all; }; struct B : C { long x; }; struct A { @external B b; };", "A.b" },
+        .{ "struct S { long v; @external map<long, S> more; };", "S.more" },
+        // A type reached twice is followed once.
+        .{ "struct Leaf { long v; }; struct P { Leaf a; Leaf b; }; struct Q { @external P p; };", null },
     };
     for (cases) |case| {
         var arena = std.heap.ArenaAllocator.init(alloc);

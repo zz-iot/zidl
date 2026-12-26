@@ -24,6 +24,17 @@ module X {
   // MutExt's members without its first: decoded as MutExt, `a` is missing.
   @mutable struct MutPartial { @id(3) sequence<Leaf> c; };
 
+  // External arrays and bounded strings, and an array default case.
+  @appendable struct ArrExt { @external long a[2][3]; @external string<8> s; @optional @external Leaf l[2]; };
+  @appendable struct ArrInline { long a[2][3]; string<8> s; @optional Leaf l[2]; };
+  union ArrCaseExt switch (long) { case 2: long small; default: @external Leaf pair[2]; };
+  union ArrCaseInline switch (long) { case 2: long small; default: Leaf pair[2]; };
+
+  // For RTPS parameter lists (--zig-pl-cdr), which take PIDs 0 and 1 for
+  // themselves. PlPartial is PlExt without its first member.
+  @mutable struct PlExt { @id(16) @external Leaf a; @id(17) @optional @external Leaf b; };
+  @mutable struct PlPartial { @id(17) @optional Leaf b; };
+
   // An external key.
   @final struct KeyedExt { @key @external Leaf k; long data; };
   @final struct KeyedInline { @key Leaf k; long data; };
@@ -35,4 +46,8 @@ module X {
   @mutable union MutCaseInline switch (long) { case 1: Leaf big; case 2: long small; };
   // Discriminator 1 and no case member: decoded as MutCaseExt, `big` is missing.
   @mutable union MutCaseNone switch (long) { case 3: long other; };
+  // Case 1's member is longer than MutCaseExt's: decoded as MutCaseExt, the
+  // member is not fully read.
+  @final struct LeafLonger { long v; string label; long extra; };
+  @mutable union MutCaseLonger switch (long) { case 1: LeafLonger big; case 2: long small; };
 };

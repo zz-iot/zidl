@@ -19,6 +19,7 @@ The IR builder uses a **hybrid approach**:
 | `@optional` | struct members | `MemberAnnotations.is_optional` |
 | `@must_understand` | struct members | `MemberAnnotations.must_understand` |
 | `@id` | struct members | `MemberAnnotations.id` |
+| `@external` | struct members, union cases | `MemberAnnotations.is_external` |
 | `@bound` (non-standard shorthand) | sequence members | TypeRef.sequence.bound |
 | `@max` (used as bound on strings) | string/wstring members | TypeRef.string/wstring bound |
 | `@bit_bound` | enum declarations | `EnumAnnotations.bit_bound` |
@@ -26,7 +27,7 @@ The IR builder uses a **hybrid approach**:
 **Raw** (`RawAnnotation` slice, backends inspect by name) — everything else:
 
 `@verbatim`, `@value`, `@default`, `@range`, `@min`, `@max` (non-string), `@unit`,
-`@default_literal`, `@external`, `@position`, `@autoid`, `@hashid`,
+`@default_literal`, `@position`, `@autoid`, `@hashid`,
 `@service`, `@oneway`, `@ami`, and all vendor/unknown annotations.
 
 `RawAnnotation` struct: `name: []const u8`, `params: []const AnnotationParam`.

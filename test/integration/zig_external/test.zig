@@ -68,6 +68,21 @@ test "an external member is encoded as the inline member is, in every extensibil
     try expectSameWire(fx.MutCaseExt, fx.MutCaseInline, .{ ._d = 1, ._u = .{ .big = &a } }, .{ ._d = 1, ._u = .{ .big = a } }, .mutable);
 }
 
+test "external arrays and bounded strings are encoded as inline ones are" {
+    var leaves = [_]fx.Leaf{ .{ .v = 1, .label = "one" }, .{ .v = 2, .label = "two" } };
+    var a = [2][3]i32{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
+    var s = try zidl_cdr.BoundedArray(u8, 8).fromSlice("hi");
+    try expectSameWire(fx.ArrExt, fx.ArrInline, .{ .a = &a, .s = &s, .l = &leaves }, .{ .a = a, .s = s, .l = leaves }, .appendable);
+    try expectSameWire(fx.ArrExt, fx.ArrInline, .{ .a = &a, .s = &s }, .{ .a = a, .s = s }, .appendable);
+    try expectSameWire(fx.ArrCaseExt, fx.ArrCaseInline, .{ ._d = 1, ._u = .{ .pair = &leaves } }, .{ ._d = 1, ._u = .{ .pair = leaves } }, .final);
+    try expectSameWire(fx.ArrCaseExt, fx.ArrCaseInline, .{ ._d = 2, ._u = .{ .small = 5 } }, .{ ._d = 2, ._u = .{ .small = 5 } }, .final);
+    var buf: [4096]u8 = undefined;
+    for (encodings) |e| {
+        try expectCleanFailures(fx.ArrExt, try encode(fx.ArrExt, .{ .a = &a, .s = &s, .l = &leaves }, .appendable, e.v, e.o, &buf));
+        try expectCleanFailures(fx.ArrCaseExt, try encode(fx.ArrCaseExt, .{ ._d = 1, ._u = .{ .pair = &leaves } }, .final, e.v, e.o, &buf));
+    }
+}
+
 test "an external key gives the key hash an inline key does" {
     var a: fx.Leaf = .{ .v = 7, .label = "seven" };
     const ext: fx.KeyedExt = .{ .k = &a, .data = 9 };
@@ -152,6 +167,41 @@ test "a non-optional external member the data leaves out takes its default" {
     defer picked.deinit(testing.allocator);
     try testing.expectEqual(@as(i32, 1), picked._d);
     try testing.expectEqual(@as(i32, 0), picked._u.big.?.v);
+
+    // A parameter list leaves members out the same way, and decodes the
+    // ones it carries.
+    var pl_buf: [256]u8 = undefined;
+    var w = zidl_cdr.Writer(.{ .version = .xcdr1, .order = .little, .output = .fixed }).initFixed(&pl_buf, .xcdr1, .little);
+    try w.writePlEncapHeader();
+    try fx.PlPartial.serializePlCdr(&w, .{});
+    var pl_reader = try zidl_cdr.CdrReader.init(w.bytes());
+    var from_pl: fx.PlExt = .{};
+    try fx.PlExt.deserializeFromPlCdr(&from_pl, &pl_reader, testing.allocator, .strict);
+    defer from_pl.deinit(testing.allocator);
+    try testing.expectEqual(@as(i32, 0), from_pl.a.?.v);
+    try testing.expect(from_pl.b == null);
+
+    var leaf: fx.Leaf = .{ .v = 7, .label = "seven" };
+    var full_buf: [256]u8 = undefined;
+    var w2 = zidl_cdr.Writer(.{ .version = .xcdr1, .order = .little, .output = .fixed }).initFixed(&full_buf, .xcdr1, .little);
+    try w2.writePlEncapHeader();
+    try fx.PlExt.serializePlCdr(&w2, .{ .a = &leaf, .b = &leaf });
+    var full_reader = try zidl_cdr.CdrReader.init(w2.bytes());
+    var full: fx.PlExt = .{};
+    try fx.PlExt.deserializeFromPlCdr(&full, &full_reader, testing.allocator, .strict);
+    defer full.deinit(testing.allocator);
+    try testing.expectEqualStrings("seven", full.a.?.label);
+    try testing.expectEqual(@as(i32, 7), full.b.?.v);
+}
+
+test "a union case decoded and then refused is freed once" {
+    var buf: [256]u8 = undefined;
+    const value: fx.MutCaseLonger = .{ ._d = 1, ._u = .{ .big = .{ .v = 1, .label = "x", .extra = 5 } } };
+    const bytes = try encode(fx.MutCaseLonger, value, .mutable, .xcdr2, .little, &buf);
+    var reader = try zidl_cdr.CdrReader.init(bytes);
+    var out: fx.MutCaseExt = .{};
+    defer out.deinit(testing.allocator);
+    try testing.expectError(error.InvalidMemberLength, fx.MutCaseExt.deserializeInto(&out, &reader, testing.allocator));
 }
 
 fn decodeAndRelease(comptime T: type) fn (std.mem.Allocator, []const u8) anyerror!void {

@@ -316,6 +316,24 @@ pub const Analyzer = struct {
         }
     }
 
+    /// Whether a member is annotated `@external`: bare, or with a value that
+    /// evaluates TRUE, as the IR builder reads it. One whose value cannot be
+    /// evaluated counts, leaving its error to the builder.
+    fn isExternal(self: *Analyzer, annotations: []const ast.AnnotationAppl) !bool {
+        for (annotations) |*a| {
+            const parts = a.name.parts;
+            if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "external")) continue;
+            const expr = ast.annotationValue(a) orelse return true;
+            var ignored: std.ArrayListUnmanaged(Diagnostic) = .empty;
+            const value = const_eval.evaluate(expr, self.currentScope(), self.arena.allocator(), &ignored) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                return true;
+            };
+            return value != .boolean or value.boolean;
+        }
+        return false;
+    }
+
     /// Resolves a struct member's or union case's type. IDL 4.2
     /// §7.4.1.4.4.4.4 lets an incomplete struct or union (one forward
     /// declared, or still being defined) be only a sequence's element; XTypes
@@ -323,8 +341,16 @@ pub const Analyzer = struct {
     /// would contain itself.
     fn resolveMemberType(self: *Analyzer, ts: *const ast.TypeSpec, annotations: []const ast.AnnotationAppl, span: ast.Span) !void {
         if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
-        const sym = (try self.resolveScopedName(&ts.scoped_name)) orelse return;
-        if (isExternal(annotations)) return;
+        const named = (try self.resolveScopedName(&ts.scoped_name)) orelse return;
+        if (try self.isExternal(annotations)) return;
+        // Through aliases: one of a sequence ends at the sequence, but one of
+        // an incomplete type (or an array of it) is still incomplete.
+        var sym = named;
+        var hops: usize = 0;
+        while (sym.tag == .typedef_dcl and hops < max_alias_hops) : (hops += 1) {
+            const target = sym.alias_of orelse break;
+            sym = lookupScopedQuiet(target, sym.alias_scope.?, self.global_scope) orelse break;
+        }
         const incomplete = switch (sym.tag) {
             .struct_fwd, .union_fwd => true,
             .struct_def, .union_def => for (self.scope_stack.items) |open| {
@@ -577,8 +603,12 @@ pub const Analyzer = struct {
             const already_declared = parent.symbols.contains(lower);
             _ = try self.defineSymbol(parent, .typedef_dcl, name, td.span, null);
             if (!already_declared) {
-                parent.symbols.getPtr(lower).?.typedef_const_type =
-                    if (decl.* == .array) .invalid else const_type;
+                const sym = parent.symbols.getPtr(lower).?;
+                sym.typedef_const_type = if (decl.* == .array) .invalid else const_type;
+                if (d.type_spec == .scoped_name) {
+                    sym.alias_of = &d.type_spec.scoped_name;
+                    sym.alias_scope = parent;
+                }
             }
         }
     }
@@ -1526,16 +1556,23 @@ fn lowerSlice(src: []const u8, buf: []u8) []u8 {
     return buf[0..n];
 }
 
-/// Whether a member is annotated `@external`, as `@external` or
-/// `@external(TRUE)`.
-fn isExternal(annotations: []const ast.AnnotationAppl) bool {
-    for (annotations) |*a| {
-        const parts = a.name.parts;
-        if (parts.len == 0 or !std.ascii.eqlIgnoreCase(parts[parts.len - 1], "external")) continue;
-        const expr = ast.annotationValue(a) orelse return true;
-        return !(expr.* == .literal and expr.literal.value == .boolean and !expr.literal.value.boolean);
+/// Bounds following a chain of typedefs, which can loop only in IDL the
+/// analyzer rejects elsewhere.
+const max_alias_hops = 64;
+
+/// `resolveScopedName` from `from`, without diagnostics or potential-scope
+/// introduction: for re-resolving a name already resolved once.
+fn lookupScopedQuiet(sn: *const ast.ScopedName, from: *const Scope, global: *const Scope) ?Symbol {
+    var sc: *const Scope = if (sn.absolute) global else from;
+    var buf: [256]u8 = undefined;
+    for (sn.parts, 0..) |part, idx| {
+        if (part.len > buf.len) return null;
+        const lower = lowerSlice(part, &buf);
+        const sym = (if (idx == 0 and !sn.absolute) sc.lookupChain(lower) else sc.lookupLocal(lower)) orelse return null;
+        if (idx == sn.parts.len - 1) return sym;
+        sc = sym.scope orelse return null;
     }
-    return false;
+    return null;
 }
 
 /// True when `fwd_tag` is a forward declaration and `def_tag` is the
@@ -2218,6 +2255,12 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         \\union Node switch (octet) { case 1: long leaf; case 2: Wrap wrapped; };
         \\struct List { long v; @optional @external List next; @external(TRUE) List also; };
         \\struct After { Node n; Wrap w; };
+        \\const boolean On = TRUE;
+        \\struct S;
+        \\typedef S Alias;
+        \\typedef sequence<Alias> AliasSeq;
+        \\struct S { @external(On) S again; @external Alias self; AliasSeq kids; };
+        \\struct T { Alias s; };
     ,
         testing.allocator,
     );
@@ -2230,6 +2273,14 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         "struct List { long v; @optional List next; };",
         "struct List { long v; @external(FALSE) List next; };",
         "union U switch (long) { case 1: U again; case 2: long l; };",
+        // A constant is evaluated as the IR builder evaluates it.
+        "const boolean Off = FALSE; struct List { long v; @external(Off) List next; };",
+        "const boolean Off = FALSE; const boolean Same = Off; struct List { long v; @external(Same) List next; };",
+        // Aliases are followed, through each other, to what they name.
+        "struct S; typedef S Alias; struct S { Alias self; };",
+        "struct S; typedef S Alias; typedef Alias Again; struct S { Again self; };",
+        "struct S; typedef S Pair[2]; struct S { Pair self; };",
+        "module M { struct S; typedef S Alias; }; module M { struct S { Alias self; }; };",
     };
     for (bad) |src| {
         var a = try parseAndAnalyze(src, testing.allocator);

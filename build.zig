@@ -1245,7 +1245,7 @@ pub fn build(b: *std.Build) void {
     // that contain themselves, ownership, clones, and decodes that fail.
     {
         const gen_external = gens.run();
-        gen_external.addArgs(&.{ "-b", "zig", "-o" });
+        gen_external.addArgs(&.{ "-b", "zig", "--zig-pl-cdr", "-o" });
         const external_dir = gen_external.addOutputDirectoryArg("zig-external-gen");
         gen_external.addFileArg(b.path("test/integration/zig_external/fixture.idl"));
         const external_fixture_mod = b.createModule(.{

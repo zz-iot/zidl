@@ -639,7 +639,7 @@ const Generator = struct {
             if (memberHasBorrowedStringDefault(m)) {
                 try self.emitBorrowedDefaultField(s, m, index);
             } else if (m.annotations.is_external) {
-                try self.emitExternalField(s.qualified_name, m);
+                try self.emitExternalField(m);
             } else try self.emitField(m.name, m.type_ref, m.dimensions, m.annotations.is_optional, memberDefault(m));
         }
         if (self.plRetainsUnknown(s)) {
@@ -738,7 +738,6 @@ const Generator = struct {
         try self.write("    _u: union {\n");
         for (u.cases) |cas| {
             if (cas.annotations.is_external) {
-                if (cas.annotations.default_value != null) return self.opts.unsupportedMember("Zig", u.qualified_name, cas.name, "an @external case takes no @default", error.UnsupportedExternalMember);
                 const pointee = try self.externalPointee(cas.type_ref, cas.dimensions);
                 defer self.alloc.free(pointee);
                 try self.ind();
@@ -816,6 +815,10 @@ const Generator = struct {
             defer self.alloc.free(pointee);
             const initial = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
             defer self.alloc.free(initial);
+            // A block of its own: the cleanups below end once `out` owns
+            // `_tmp`, so a later failure frees it only through `out`.
+            try self.ind();
+            try self.print("{s}{{\n", .{extra});
             try self.ind();
             try self.print("{s}const _tmp = try allocator.create({s});\n", .{ extra, pointee });
             try self.ind();
@@ -833,6 +836,8 @@ const Generator = struct {
             }
             try self.ind();
             try self.print("{s}{s}._u = .{{ .{s} = _tmp }};\n", .{ extra, out_expr, cas.name });
+            try self.ind();
+            try self.print("{s}}}\n", .{extra});
             return;
         }
         const case_zig = try self.typeRefToZig(cas.type_ref);
@@ -4425,8 +4430,7 @@ const Generator = struct {
     /// not. Null is absent for an optional one; a non-optional one must be set
     /// before it is serialized (`error.MissingExternalMember`), and is always
     /// set by a decode.
-    fn emitExternalField(self: *Generator, owner: []const u8, m: anytype) !void {
-        if (m.annotations.default_value != null) return self.opts.unsupportedMember("Zig", owner, m.name, "an @external member takes no @default", error.UnsupportedExternalMember);
+    fn emitExternalField(self: *Generator, m: anytype) !void {
         const pointee = try self.externalPointee(m.type_ref, m.dimensions);
         defer self.alloc.free(pointee);
         try self.ind();
@@ -4474,6 +4478,17 @@ const Generator = struct {
     /// `members` are a struct's members or a union's cases; `in_c_abi` says
     /// whether the type crosses the C ABI without `--zig-generate-c-api`.
     fn checkExternalSupport(self: *Generator, qualified_name: []const u8, members: anytype, in_c_abi: bool) !void {
+        // Ahead of emitting any member: one with a string default would take
+        // the borrowed-default form before an external one's own check.
+        for (members) |m| {
+            if (!m.annotations.is_external) continue;
+            if (m.annotations.default_value != null) {
+                const reason = if (@TypeOf(m) == ir.UnionCase) "an @external case takes no @default" else "an @external member takes no @default";
+                return self.opts.unsupportedMember("Zig", qualified_name, m.name, reason, error.UnsupportedExternalMember);
+            }
+            if (self.opts.pl_cdr and m.annotations.is_pl_repeated)
+                return self.opts.unsupportedMember("Zig", qualified_name, m.name, "PL_CDR (--zig-pl-cdr) does not support @external @pl_repeated members yet", error.UnsupportedExternalMember);
+        }
         const unsupported: ?[]const u8 = if (self.viewsEnabledZig())
             "views and builders (--generate-views) do not support @external members yet"
         else if (self.opts.zig_generate_toml_config or self.opts.zig_generate_authoring)
@@ -5584,8 +5599,8 @@ const Generator = struct {
     }
 
     /// A non-optional external member is never null (XTypes 1.3
-    /// §7.3.1.2.1.4): one the data left out (an appendable struct's later
-    /// members, a mutable one's) takes its default, in an allocation of its own.
+    /// §7.3.1.2.1.4): one a mutable struct's data leaves out takes its
+    /// default, in an allocation of its own.
     fn emitExternalDefaults(self: *Generator, wire_fields: []const canonical.Field) !void {
         for (wire_fields) |field| {
             const m = field.member.*;
@@ -5954,6 +5969,11 @@ const Generator = struct {
             try self.write("            try reader.seekTo(_p.end_pos);\n");
             try self.ind();
             try self.write("        }\n");
+            {
+                const pl_fields = try canonical.wireFields(self.alloc, s, false);
+                defer self.alloc.free(pl_fields);
+                try self.emitExternalDefaults(pl_fields);
+            }
             if (pl_retain) {
                 try self.ind();
                 try self.write("        out.unknown_params = try _unknown.toOwnedSlice(allocator);\n");
@@ -13144,7 +13164,7 @@ fn memberDefault(m: ir.StructMember) ?ir.AnnotationParamValue {
 /// literal, or a constant it names. Decoded and cloned values are allocated,
 /// so `deinit` tells them apart from it by identity and frees only those.
 fn memberHasBorrowedStringDefault(m: ir.StructMember) bool {
-    if (m.dimensions.len != 0) return false;
+    if (m.dimensions.len != 0 or m.annotations.is_external) return false;
     const dv = m.annotations.default_value orelse return false;
     const static_default = switch (dv) {
         .string => |s| s.len > 0,
@@ -13633,6 +13653,22 @@ test "zig_backend: an @external member takes no @default, and only the CDR types
         \\struct Holder { @external @default(3) long n; };
     , "ext_t", .{ .diagnostic = &diag }));
     try testing.expect(has(diag.buffered(), "Holder.n: an @external member takes no @default"));
+    // PL_CDR's repeated members are not held behind a pointer yet.
+    diag = .fixed(&diag_buf);
+    try testing.expectError(error.UnsupportedExternalMember, testGenOpts(
+        "@mutable struct S { @id(1) @external @pl_repeated sequence<long> items; };",
+        "ext_t",
+        .{ .diagnostic = &diag, .pl_cdr = true },
+    ));
+    try testing.expect(has(diag.buffered(), "S.items: PL_CDR (--zig-pl-cdr) does not support @external @pl_repeated members yet"));
+    // A string default would otherwise take the borrowed-default form first.
+    for ([_][]const u8{ "@default(\"x\") string", "@default(L\"x\") wstring" }) |member| {
+        diag = .fixed(&diag_buf);
+        const idl = try std.fmt.allocPrint(testing.allocator, "struct Holder {{ @external {s} text; }};", .{member});
+        defer testing.allocator.free(idl);
+        try testing.expectError(error.UnsupportedExternalMember, testGenOpts(idl, "ext_t", .{ .diagnostic = &diag }));
+        try testing.expect(has(diag.buffered(), "Holder.text: an @external member takes no @default"));
+    }
 
     const source =
         \\struct Leaf { long v; };
