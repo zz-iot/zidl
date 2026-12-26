@@ -1276,7 +1276,8 @@ pub fn build(b: *std.Build) void {
             "X_MutInline",     "X_MutPartial",  "X_KeyedExt",      "X_KeyedInline",   "X_CaseExt",
             "X_CaseInline",    "X_MutCaseExt",  "X_MutCaseInline", "X_MutCaseNone",   "X_MutDefaultExt",
             "X_ArrExt",        "X_ArrInline",   "X_ArrCaseExt",    "X_ArrCaseInline", "X_LeafLonger",
-            "X_MutCaseLonger", "X_PlExt",       "X_PlPartial",
+            "X_MutCaseLonger", "X_PlExt",       "X_PlPartial",     "X_MutArrCaseExt", "X_MutArrCaseInline",
+            "X_ManyExt",       "X_ManyInline",
         };
         for ([_]bool{ false, true }) |split| {
             const gen_c = gens.run();

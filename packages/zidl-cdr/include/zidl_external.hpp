@@ -55,6 +55,10 @@ public:
         base::operator=(std::move(p));
         return *this;
     }
+    external &operator=(std::nullptr_t) noexcept {
+        base::reset();
+        return *this;
+    }
 #ifdef ZIDL_EXTERNAL_NULLOPT
     external &operator=(std::nullopt_t) noexcept {
         base::reset();

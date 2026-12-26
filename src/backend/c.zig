@@ -845,6 +845,8 @@ const Generator = struct {
     // ── Union ─────────────────────────────────────────────────────────────────
 
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+        for (u.cases) |c| if (c.annotations.is_external and c.annotations.default_value != null)
+            return self.opts.unsupportedMember("C", u.qualified_name, c.name, "an @external case takes no @default", error.UnsupportedExternalMember);
         const c_name = try self.prefixedCName(u.qualified_name);
         defer self.alloc.free(c_name);
 
@@ -2872,7 +2874,6 @@ const CdrGenerator = struct {
 
                 try self.closeWireField(field, true);
             }
-            if (appendable) try self.emitExternalDefaultsC(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         }
@@ -4087,9 +4088,8 @@ const CdrGenerator = struct {
         return std.fmt.allocPrint(self.alloc, "(_v->_present & (1ULL << {d}u)) != 0", .{optBitIdxForMember(owner, idx)});
     }
 
-    /// A non-optional external member the data left out (an appendable or
-    /// mutable struct's) takes its zero value, in an allocation of its own:
-    /// it is never NULL once read.
+    /// A non-optional external member a mutable struct's data left out takes
+    /// its zero value, in an allocation of its own: it is never NULL once read.
     fn emitExternalDefaultsC(self: *CdrGenerator, wire_fields: []const canonical.Field) !void {
         for (wire_fields) |field| {
             const m = field.member.*;
@@ -7844,4 +7844,17 @@ test "c_backend: views and builders reject an @external member" {
     defer out.deinit(alloc);
     try testing.expectError(error.UnsupportedExternalMember, generateHeader(alloc, &dir_spec, .{ .input_stem = "ext_t", .diagnostic = &diag }, &out));
     try testing.expectEqualStrings("C: Holder.n: an @external member takes no @default.", diag.buffered());
+
+    diag = .fixed(&diag_buf);
+    var up = parser_mod.Parser.init("union Holder switch (long) { case 1: @external @default(3) long n; case 2: short s; };", arena.allocator());
+    const uspec = try up.parseSpecification();
+    var uaz = try semantic_mod.Analyzer.init(alloc);
+    defer uaz.deinit();
+    try uaz.analyze(&uspec);
+    var uir_spec = try ir.build(alloc, &uspec, uaz.global_scope, &.{});
+    defer uir_spec.deinit();
+    var uout = std.ArrayList(u8).empty;
+    defer uout.deinit(alloc);
+    try testing.expectError(error.UnsupportedExternalMember, generateHeader(alloc, &uir_spec, .{ .input_stem = "ext_t", .diagnostic = &diag }, &uout));
+    try testing.expectEqualStrings("C: Holder.n: an @external case takes no @default.", diag.buffered());
 }

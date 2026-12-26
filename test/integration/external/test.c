@@ -123,6 +123,21 @@ static void test_arrays(void) {
     X_ArrCaseExt ce_small = {2, {.small = 5}};
     X_ArrCaseInline ci_small = {2, {.small = 5}};
     EQUAL_WIRE(X_ArrCaseExt, ce_small, X_ArrCaseInline, ci_small, ZIDL_EXT_FINAL);
+    X_MutArrCaseExt mce = {1, {.pair = &leaves}};
+    X_MutArrCaseInline mci = {1, {.pair = {{1, (char *)"one"}, {2, (char *)"two"}}}};
+    EQUAL_WIRE(X_MutArrCaseExt, mce, X_MutArrCaseInline, mci, ZIDL_EXT_MUTABLE);
+}
+
+/* Several types pointed at, through a typedef and a map, and a wide string. */
+static void test_many(void) {
+    X_Leaf a = {1, (char *)"a"}, la = {3, (char *)"alias"};
+    X_LeafLonger b = {2, (char *)"b", 9};
+    uint16_t w[5] = {'w', 'i', 'd', 'e', 0};
+    zidl_map_int32_t_X_Leaf_map_entry entries[2] = {{4, {4, (char *)"four"}}, {5, {5, (char *)"five"}}};
+    zidl_map_int32_t_X_Leaf_map m = {2, 2, entries, false};
+    X_ManyExt me = {&a, &b, &w, &m, &la};
+    X_ManyInline mi = {a, b, {'w', 'i', 'd', 'e', 0}, m, la};
+    EQUAL_WIRE(X_ManyExt, me, X_ManyInline, mi, ZIDL_EXT_APPENDABLE);
 }
 
 static void test_key_hash(void) {
@@ -231,6 +246,7 @@ int main(void) {
         for (order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; order++) {
             test_same_wire();
             test_arrays();
+            test_many();
             test_recursion();
         }
     version = ZIDL_XCDR2;

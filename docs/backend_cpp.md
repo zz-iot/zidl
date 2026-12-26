@@ -76,6 +76,8 @@ Apart from assignment from `std::nullopt`, it needs only C++11.
 When decoding a mutable struct into a reused value, optionals included in the
 wire projection are reset before its parameters are read. Omitted optional fields
 therefore become disengaged. This includes inherited fields and optional arrays.
+Omitted non-optional fields, `@external` ones included, keep what the value held;
+an empty `@external` one gets a default-constructed object.
 Key-value decoding resets only projected fields, preserving non-key fields.
 Malformed initial framing fails before these resets; errors later in the body
 may leave partially decoded, destructible values.

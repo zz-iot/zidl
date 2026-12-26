@@ -165,6 +165,23 @@ static void test_arrays() {
     const X::Leaf raw[2] = {{1, "one"}, {2, "two"}};
     ci.pair(raw);
     EQUAL_WIRE(ArrCaseExt, ce, ArrCaseInline, ci, ZIDL_EXT_FINAL);
+    X::MutArrCaseExt mce;
+    mce._d(1);
+    mce.pair(leaves);
+    X::MutArrCaseInline mci;
+    mci._d(1);
+    mci.pair(raw);
+    EQUAL_WIRE(MutArrCaseExt, mce, MutArrCaseInline, mci, ZIDL_EXT_MUTABLE);
+}
+
+// Several types pointed at, through a typedef and a map, and a wide string.
+static void test_many() {
+    const X::Leaf a{1, "a"}, la{3, "alias"};
+    const X::LeafLonger b{2, "b", 9};
+    const std::map<int32_t, X::Leaf> m{{4, X::Leaf{4, "four"}}, {5, X::Leaf{5, "five"}}};
+    const X::ManyExt me{a, b, std::wstring(L"wide"), m, la};
+    const X::ManyInline mi{a, b, L"wide", m, la};
+    EQUAL_WIRE(ManyExt, me, ManyInline, mi, ZIDL_EXT_APPENDABLE);
 }
 
 static void test_key_hash() {
@@ -220,6 +237,8 @@ static void test_copies() {
         const X::List *second = assigned.next.get();
         X::List moved = std::move(assigned);
         assert(moved.next.get() == second && !assigned.next);
+        moved.next = nullptr;
+        assert(!moved.next);
 
         X::CaseExt ce;
         ce._d(1);
@@ -262,6 +281,18 @@ static void test_left_out() {
     X::MutExt me;
     assert(zidl_cdr_reader_init(&r, buf, n) == 0 && X_MutExt_deserialize(&r, &me) == 0);
     assert(me.a && me.a->v == 0 && !me.b && me.c && me.c->empty());
+    // Decoded into a reused value, a left-out member keeps what it held, as
+    // an inline one does; a present one gets an object of its own.
+    const X::MutExt full{X::Leaf{5, "five"}, X::Leaf{6, "six"}, std::vector<X::Leaf>{}};
+    n = encode<X::MutExt>(X_MutExt_serialize, full, ZIDL_EXT_MUTABLE, buf, sizeof buf);
+    assert(zidl_cdr_reader_init(&r, buf, n) == 0 && X_MutExt_deserialize(&r, &me) == 0);
+    const std::shared_ptr<X::Leaf> held = me.a;
+    n = encode<X::MutPartial>(X_MutPartial_serialize, X::MutPartial{}, ZIDL_EXT_MUTABLE, buf, sizeof buf);
+    assert(zidl_cdr_reader_init(&r, buf, n) == 0 && X_MutExt_deserialize(&r, &me) == 0);
+    assert(me.a == held && me.a->v == 5 && !me.b);
+    n = encode<X::MutExt>(X_MutExt_serialize, full, ZIDL_EXT_MUTABLE, buf, sizeof buf);
+    assert(zidl_cdr_reader_init(&r, buf, n) == 0 && X_MutExt_deserialize(&r, &me) == 0);
+    assert(me.a != held && held->v == 5);
 
     X::MutCaseNone none;
     none._d(1);
@@ -305,6 +336,7 @@ int main() {
         for (order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; order++) {
             test_same_wire();
             test_arrays();
+            test_many();
             test_recursion();
         }
     version = ZIDL_XCDR2;

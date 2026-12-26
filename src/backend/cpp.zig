@@ -798,6 +798,8 @@ const Generator = struct {
     // ── Union ─────────────────────────────────────────────────────────────────
 
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+        for (u.cases) |c| if (c.annotations.is_external and c.annotations.default_value != null)
+            return self.opts.unsupportedMember("C++", u.qualified_name, c.name, "an @external case takes no @default", error.UnsupportedExternalMember);
         try self.emitVerbatimForPlacement(u.annotations.raw, "before-declaration");
         const disc_cpp = try self.typeRefToCpp(u.discriminant);
         defer self.alloc.free(disc_cpp);
@@ -1951,8 +1953,9 @@ const CdrGenerator = struct {
         return std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
     }
 
-    /// Gives each non-optional `@external` member the data left out (a
-    /// mutable or appendable struct's) a value of its own.
+    /// Gives each non-optional `@external` member a mutable struct's data left
+    /// out a value, unless it holds one already: as an inline member, it keeps
+    /// what a reused value held.
     fn emitExternalDefaultsCpp(self: *CdrGenerator, wire_fields: []const canonical.Field) !void {
         for (wire_fields) |field| {
             const m = field.member.*;
@@ -2459,7 +2462,6 @@ const CdrGenerator = struct {
 
                 try self.closeWireField(field, true);
             }
-            if (appendable) try self.emitExternalDefaultsCpp(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
         }
@@ -3802,25 +3804,16 @@ const CdrGenerator = struct {
         }
     }
 
+    /// Reads an optional member the data holds into a new value.
     fn emitReadPresentMember(self: *CdrGenerator, m: ir.StructMember) anyerror!void {
-        if (m.annotations.is_optional) {
-            try self.printI("_v->{s}.emplace();\n", .{m.name});
-            const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
-            defer self.alloc.free(deref);
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, deref);
-            }
-            return;
-        }
-
-        const lval = try self.memberReadLval(m);
-        defer self.alloc.free(lval);
+        std.debug.assert(m.annotations.is_optional);
+        try self.printI("_v->{s}.emplace();\n", .{m.name});
+        const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
+        defer self.alloc.free(deref);
         if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
+            try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
         } else {
-            try self.emitReadForTypeRef(m.type_ref, m.name, lval);
+            try self.emitReadForTypeRef(m.type_ref, m.name, deref);
         }
     }
 
@@ -7415,18 +7408,20 @@ fn cppTypeStr(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef)
 /// `::zidl::external<T>` for an `@external` member of type `tr`, `T` being
 /// a `std::array` for an array member. Caller owns the result.
 fn externalCppType(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef, dims: []const u64) ![]u8 {
-    var inner = try cppTypeStr(alloc, opts, tr);
-    errdefer alloc.free(inner);
+    const elem = try cppTypeStr(alloc, opts, tr);
+    defer alloc.free(elem);
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try out.writer.writeAll("::zidl::external<");
+    for (dims) |_| try out.writer.writeAll("std::array<");
+    try out.writer.writeAll(elem);
     var i = dims.len;
     while (i > 0) {
         i -= 1;
-        const wrapped = try std.fmt.allocPrint(alloc, "std::array<{s}, {d}>", .{ inner, dims[i] });
-        alloc.free(inner);
-        inner = wrapped;
+        try out.writer.print(", {d}>", .{dims[i]});
     }
-    const out = try std.fmt.allocPrint(alloc, "::zidl::external<{s}>", .{inner});
-    alloc.free(inner);
-    return out;
+    try out.writer.writeAll(">");
+    return alloc.dupe(u8, out.written());
 }
 
 /// Adds to `out` the structs and unions an `@external` member of `td` names,
@@ -11566,6 +11561,9 @@ test "cpp_backend: @external members are zidl::external, declared ahead and chec
     var diag: std.Io.Writer = .fixed(&diag_buf);
     try testing.expectError(error.UnsupportedExternalMember, testGenOpts("struct H { @external @default(3) long n; };", "ext", .{ .diagnostic = &diag }));
     try testing.expectEqualStrings("C++: H.n: an @external member takes no @default.", diag.buffered());
+    diag = .fixed(&diag_buf);
+    try testing.expectError(error.UnsupportedExternalMember, testGenOpts("union U switch (long) { case 1: @external @default(3) long n; case 2: short s; };", "ext", .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("C++: U.n: an @external case takes no @default.", diag.buffered());
 }
 
 test "cpp_backend: a split header declares what its external members point at and includes theirs last" {
