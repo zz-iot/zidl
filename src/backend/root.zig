@@ -72,12 +72,12 @@ test {
     std.testing.refAllDecls(@This());
 }
 
-test "Rust, which holds @external members by value, refuses a type that contains itself" {
+test "Rust, whose @external members are never empty, refuses a type whose default value would hold itself" {
     const alloc = std.testing.allocator;
     const ir = @import("../ir/root.zig");
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
-    var p = @import("../parser.zig").Parser.init("struct List { long v; @external @optional List next; };", arena.allocator());
+    var p = @import("../parser.zig").Parser.init("struct Loop { long v; @external Loop next; };", arena.allocator());
     const spec = try p.parseSpecification();
     var az = try @import("../semantic/root.zig").Analyzer.init(alloc);
     defer az.deinit();
@@ -89,8 +89,8 @@ test "Rust, which holds @external members by value, refuses a type that contains
         defer be.deinit();
         var buf: [256]u8 = undefined;
         var diag: std.Io.Writer = .fixed(&buf);
-        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "list", .diagnostic = &diag }));
-        const want = try std.fmt.allocPrint(alloc, "{s}: List.next: a type that contains itself through @external is not supported yet.", .{language});
+        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "loop", .diagnostic = &diag }));
+        const want = try std.fmt.allocPrint(alloc, "{s}: Loop.next: an @external member is never empty here, so this type's default value would hold itself; make the member @optional, or not the union's first case.", .{language});
         defer alloc.free(want);
         try std.testing.expectEqualStrings(want, diag.buffered());
     }

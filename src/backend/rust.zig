@@ -45,7 +45,7 @@ pub const RustBackend = struct {
         opts: interface.Options,
     ) anyerror!void {
         const self: *RustBackend = @ptrCast(@alignCast(ctx));
-        try opts.rejectExternalCycle(self.alloc, spec, "Rust");
+        try opts.rejectExternalDefaultCycle(self.alloc, spec, "Rust");
         if (!opts.no_typesupport) {
             try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         }
@@ -636,6 +636,11 @@ const Generator = struct {
         if (m.annotations.is_optional) {
             return self.alloc.dupe(u8, "::core::option::Option::None");
         }
+        if (m.annotations.is_external) {
+            const def = try self.defaultValueExpr(m.type_ref, m.dimensions);
+            defer self.alloc.free(def);
+            return self.storedValue(true, def);
+        }
         const def_val = m.annotations.default_constant orelse m.annotations.default_value;
         if (def_val) |dv| {
             if (m.dimensions.len == 0) {
@@ -1120,7 +1125,7 @@ const Generator = struct {
     fn emitStructFieldDecl(self: *Generator, m: ir.StructMember) !void {
         const fname = try escapeIdent(self.alloc, m.name);
         defer self.alloc.free(fname);
-        const base_ty = try self.rustType(m.type_ref, m.dimensions);
+        const base_ty = try self.memberRustType(m.type_ref, m.dimensions, m.annotations.is_external);
         defer self.alloc.free(base_ty);
         if (m.annotations.is_optional) {
             try self.printI("pub {s}: ::core::option::Option<{s}>,\n", .{ fname, base_ty });
@@ -1129,7 +1134,29 @@ const Generator = struct {
         }
     }
 
+    /// A member's or case's Rust type: a `Box` for an `@external` one, so a
+    /// type may contain itself through it.
+    fn memberRustType(self: *const Generator, tr: ir.TypeRef, dims: []const u64, external: bool) ![]u8 {
+        const ty = try self.rustType(tr, dims);
+        if (!external) return ty;
+        defer self.alloc.free(ty);
+        return std.fmt.allocPrint(self.alloc, "::std::boxed::Box<{s}>", .{ty});
+    }
+
+    /// `value`, boxed for an `@external` member or case.
+    fn storedValue(self: *const Generator, external: bool, value: []const u8) ![]u8 {
+        if (!external) return self.alloc.dupe(u8, value);
+        return std.fmt.allocPrint(self.alloc, "::std::boxed::Box::new({s})", .{value});
+    }
+
+    /// The value a non-optional member holds, through its `Box` if external.
+    fn fieldAccess(self: *const Generator, m: ir.StructMember, fname: []const u8) ![]u8 {
+        if (m.annotations.is_external) return std.fmt.allocPrint(self.alloc, "(*self.{s})", .{fname});
+        return std.fmt.allocPrint(self.alloc, "self.{s}", .{fname});
+    }
+
     fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
+        try self.rejectExternalDefaults(s.qualified_name, s.members);
         const name = try prefixedName(self.alloc, self.opts.type_prefix, s.name);
         defer self.alloc.free(name);
         const all_fields = try canonical.wireFields(self.alloc, s, false);
@@ -1289,10 +1316,12 @@ const Generator = struct {
                     const fname = try escapeIdent(self.alloc, f.member.name);
                     defer self.alloc.free(fname);
                     try self.emitReadMemberValue(f.member.type_ref, f.member.dimensions, "_v");
+                    const stored = try self.storedValue(f.member.annotations.is_external, "_v");
+                    defer self.alloc.free(stored);
                     if (f.member.annotations.is_optional) {
-                        try self.printI("_out.{s} = ::core::option::Option::Some(_v);\n", .{fname});
+                        try self.printI("_out.{s} = ::core::option::Option::Some({s});\n", .{ fname, stored });
                     } else {
-                        try self.printI("_out.{s} = _v;\n", .{fname});
+                        try self.printI("_out.{s} = {s};\n", .{ fname, stored });
                     }
                     self.depth -= 1;
                     try self.writeI("}\n");
@@ -1594,7 +1623,7 @@ const Generator = struct {
             for (key_sorted) |f| {
                 const fname = try escapeIdent(self.alloc, f.member.name);
                 defer self.alloc.free(fname);
-                const access = try std.fmt.allocPrint(self.alloc, "self.{s}", .{fname});
+                const access = try self.fieldAccess(f.member.*, fname);
                 defer self.alloc.free(access);
                 try self.emitWriteMemberValue(f.member.type_ref, f.member.dimensions, access);
             }
@@ -1679,10 +1708,12 @@ const Generator = struct {
                         const fname = try escapeIdent(self.alloc, f.member.name);
                         defer self.alloc.free(fname);
                         try self.emitReadMemberValue(f.member.type_ref, f.member.dimensions, "_v");
+                        const stored = try self.storedValue(f.member.annotations.is_external, "_v");
+                        defer self.alloc.free(stored);
                         if (f.member.annotations.is_optional) {
-                            try self.printI("_out.{s} = ::core::option::Option::Some(_v);\n", .{fname});
+                            try self.printI("_out.{s} = ::core::option::Option::Some({s});\n", .{ fname, stored });
                         } else {
-                            try self.printI("_out.{s} = _v;\n", .{fname});
+                            try self.printI("_out.{s} = {s};\n", .{ fname, stored });
                         }
                         self.depth -= 1;
                         try self.writeI("}\n");
@@ -1858,7 +1889,7 @@ const Generator = struct {
             self.depth += 1;
             try self.printI("if let ::core::option::Option::Some(ref _opt_v) = self.{s} {{\n", .{fname});
             self.depth += 1;
-            try self.emitWriteMemberValue(m.type_ref, m.dimensions, "(*_opt_v)");
+            try self.emitWriteMemberValue(m.type_ref, m.dimensions, if (m.annotations.is_external) "(**_opt_v)" else "(*_opt_v)");
             self.depth -= 1;
             try self.writeI("}\n");
             try self.writeI("Ok(())\n");
@@ -1866,7 +1897,7 @@ const Generator = struct {
             try self.writeI("})?;\n");
             return;
         }
-        const access = try std.fmt.allocPrint(self.alloc, "self.{s}", .{fname});
+        const access = try self.fieldAccess(m, fname);
         defer self.alloc.free(access);
         try self.emitWriteMemberValue(m.type_ref, m.dimensions, access);
     }
@@ -1892,7 +1923,7 @@ const Generator = struct {
                 });
             }
             self.depth += 1;
-            try self.emitWriteMemberValue(m.type_ref, m.dimensions, "(*_opt_v)");
+            try self.emitWriteMemberValue(m.type_ref, m.dimensions, if (m.annotations.is_external) "(**_opt_v)" else "(*_opt_v)");
             try self.writeI("Ok(())\n");
             self.depth -= 1;
             try self.writeI("})?;\n");
@@ -1914,7 +1945,7 @@ const Generator = struct {
             });
         }
         self.depth += 1;
-        const access = try std.fmt.allocPrint(self.alloc, "self.{s}", .{fname});
+        const access = try self.fieldAccess(m, fname);
         defer self.alloc.free(access);
         try self.emitWriteMemberValue(m.type_ref, m.dimensions, access);
         try self.writeI("Ok(())\n");
@@ -1930,18 +1961,26 @@ const Generator = struct {
             try self.printI("_out.{s} = _r.optional_scope({d}, |_r| {{\n", .{ fname, member_id });
             self.depth += 1;
             try self.emitReadMemberValue(m.type_ref, m.dimensions, "_v");
-            try self.writeI("Ok(_v)\n");
+            try self.printI("Ok({s})\n", .{if (m.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v"});
             self.depth -= 1;
             try self.writeI("})?;\n");
             return;
         }
         try self.emitReadMemberValue(m.type_ref, m.dimensions, "_v");
-        try self.printI("_out.{s} = _v;\n", .{fname});
+        try self.printI("_out.{s} = {s};\n", .{ fname, if (m.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
     }
 
     // ── Union ─────────────────────────────────────────────────────────────────
 
+    fn rejectExternalDefaults(self: *const Generator, qualified_name: []const u8, members: anytype) !void {
+        for (members) |m| if (m.annotations.is_external and m.annotations.default_value != null) {
+            const reason = if (@TypeOf(m) == ir.UnionCase) "an @external case takes no @default" else "an @external member takes no @default";
+            return self.opts.unsupportedMember("Rust", qualified_name, m.name, reason, error.UnsupportedExternalMember);
+        };
+    }
+
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
+        try self.rejectExternalDefaults(u.qualified_name, u.cases);
         const name = try prefixedName(self.alloc, self.opts.type_prefix, u.name);
         defer self.alloc.free(name);
         const val_enum = try std.fmt.allocPrint(self.alloc, "{s}Value", .{name});
@@ -1960,7 +1999,7 @@ const Generator = struct {
         for (u.cases) |cas| {
             const cname = try escapeIdent(self.alloc, cas.name);
             defer self.alloc.free(cname);
-            const cty = try self.rustType(cas.type_ref, cas.dimensions);
+            const cty = try self.memberRustType(cas.type_ref, cas.dimensions, cas.annotations.is_external);
             defer self.alloc.free(cty);
             try self.printI("{s}({s}),\n", .{ cname, cty });
         }
@@ -2007,7 +2046,9 @@ const Generator = struct {
                 defer self.alloc.free(cond);
                 const cname = try escapeIdent(self.alloc, cas.name);
                 defer self.alloc.free(cname);
-                const def = try self.defaultValueExpr(cas.type_ref, cas.dimensions);
+                const plain_def = try self.defaultValueExpr(cas.type_ref, cas.dimensions);
+                defer self.alloc.free(plain_def);
+                const def = try self.storedValue(cas.annotations.is_external, plain_def);
                 defer self.alloc.free(def);
                 if (first) {
                     try self.printI("if {s} {{\n", .{cond});
@@ -2042,7 +2083,9 @@ const Generator = struct {
             try self.write("\n");
             try self.printI("pub fn new_{s}(value: {s}) -> Self {{\n", .{ cas.name, cty });
             self.depth += 1;
-            try self.printI("Self {{ d: {s}, value: {s}::{s}(value) }}\n", .{ set_disc, val_enum, cname });
+            const stored = try self.storedValue(cas.annotations.is_external, "value");
+            defer self.alloc.free(stored);
+            try self.printI("Self {{ d: {s}, value: {s}::{s}({s}) }}\n", .{ set_disc, val_enum, cname, stored });
             self.depth -= 1;
             try self.writeI("}\n");
 
@@ -2050,7 +2093,7 @@ const Generator = struct {
             self.depth += 1;
             try self.printI("if ({s}) {{\n", .{cond});
             self.depth += 1;
-            try self.printI("if let {s}::{s}(ref v) = self.value {{ return ::core::option::Option::Some(v); }}\n", .{ val_enum, cname });
+            try self.printI("if let {s}::{s}(ref v) = self.value {{ return ::core::option::Option::Some({s}); }}\n", .{ val_enum, cname, if (cas.annotations.is_external) "&**v" else "v" });
             self.depth -= 1;
             try self.writeI("}\n");
             try self.writeI("::core::option::Option::None\n");
@@ -2182,7 +2225,7 @@ const Generator = struct {
                     self.depth += 1;
                     try self.writeI("if _arm_id.is_some() { return Err(::zidl_cdr::CdrError::InvalidData); }\n");
                     try self.emitReadMemberValue(cas.type_ref, cas.dimensions, "_v");
-                    try self.printI("_val_opt = ::core::option::Option::Some({s}::{s}(_v));\n", .{ val_enum, cname });
+                    try self.printI("_val_opt = ::core::option::Option::Some({s}::{s}({s}));\n", .{ val_enum, cname, if (cas.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
                     try self.printI("_arm_id = ::core::option::Option::Some({d});\n", .{cid});
                     self.depth -= 1;
                     try self.writeI("}\n");
@@ -2306,12 +2349,12 @@ const Generator = struct {
                     });
                 }
                 self.depth += 1;
-                try self.emitWriteMemberValue(cas.type_ref, cas.dimensions, "(*_arm_v)");
+                try self.emitWriteMemberValue(cas.type_ref, cas.dimensions, if (cas.annotations.is_external) "(**_arm_v)" else "(*_arm_v)");
                 try self.writeI("Ok(())\n");
                 self.depth -= 1;
                 try self.writeI("})?;\n");
             } else {
-                try self.emitWriteMemberValue(cas.type_ref, cas.dimensions, "(*_arm_v)");
+                try self.emitWriteMemberValue(cas.type_ref, cas.dimensions, if (cas.annotations.is_external) "(**_arm_v)" else "(*_arm_v)");
             }
             self.depth -= 1;
         }
@@ -2337,7 +2380,7 @@ const Generator = struct {
             }
             self.depth += 1;
             try self.emitReadMemberValue(cas.type_ref, cas.dimensions, "_v");
-            try self.printI("{s}::{s}(_v)\n", .{ val_enum, cname });
+            try self.printI("{s}::{s}({s})\n", .{ val_enum, cname, if (cas.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
             self.depth -= 1;
         }
         try self.writeI("} else {\n");
@@ -3236,6 +3279,48 @@ test "rust backend: TypeInformation and TypeObject associated constants" {
         const without = try parseAndGenerateRust(alloc, src, opts);
         defer alloc.free(without);
         try testing.expect(std.mem.indexOf(u8, without, "TYPE_INFORMATION") == null);
+    }
+}
+
+test "rust backend: @external members and cases are boxed, and take no @default" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const src =
+        \\struct Tree;
+        \\union Fork switch (long) { case 1: long leaf; case 2: @external Tree grown; };
+        \\struct Tree { long v; @external sequence<Tree> kids; @external @optional Tree next; @external Fork f; @external long arr[2]; };
+    ;
+    const code = try parseAndGenerateRust(alloc, src, .{ .input_stem = "t" });
+    defer alloc.free(code);
+    for ([_][]const u8{
+        "grown(::std::boxed::Box<Tree>),",
+        "pub kids: ::std::boxed::Box<::std::vec::Vec<Tree>>,",
+        "pub next: ::core::option::Option<::std::boxed::Box<Tree>>,",
+        "pub arr: ::std::boxed::Box<[i32; 2]>,",
+        "f: ::std::boxed::Box::new(::core::default::Default::default()),",
+        "value: ForkValue::grown(::std::boxed::Box::new(value))",
+        "return ::core::option::Option::Some(&**v);",
+        "(**_arm_v).serialize(_w)?;",
+        "(**_opt_v).serialize(_w)?;",
+        "(*self.f).serialize(_w)?;",
+        "_out.f = ::std::boxed::Box::new(_v);",
+        "Ok(::std::boxed::Box::new(_v))",
+        "ForkValue::grown(::std::boxed::Box::new(_v))",
+    }) |want| {
+        if (std.mem.indexOf(u8, code, want) == null) {
+            std.debug.print("missing: {s}\n", .{want});
+            return error.TestExpectedEqual;
+        }
+    }
+
+    for ([_][]const u8{
+        "struct Holder { @external @default(3) long n; };",
+        "union Holder switch (long) { case 1: @external @default(3) long n; };",
+    }, [_][]const u8{ "Rust: Holder.n: an @external member takes no @default.", "Rust: Holder.n: an @external case takes no @default." }) |bad, want| {
+        var buf: [256]u8 = undefined;
+        var diag: std.Io.Writer = .fixed(&buf);
+        try testing.expectError(error.UnsupportedExternalMember, parseAndGenerateRust(alloc, bad, .{ .input_stem = "h", .diagnostic = &diag }));
+        try testing.expectEqualStrings(want, diag.buffered());
     }
 }
 

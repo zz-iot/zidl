@@ -451,6 +451,35 @@ pub fn build(b: *std.Build) void {
             rust_cdr_tests.dependOn(&build_split_lib.step);
         }
 
+        // @external members, whole and split, against their inline twins.
+        {
+            const rust_external_step = b.step("test-rust-external", "Compile and exercise Rust @external members");
+            rust_cdr_tests.dependOn(rust_external_step);
+            for ([_]bool{ false, true }) |split| {
+                const gen = gens.run();
+                gen.addArgs(&.{ "-b", "rust" });
+                if (split) gen.addArg("--split-files");
+                gen.addArg("-o");
+                const dir = gen.addOutputDirectoryArg(if (split) "rust-external-split" else "rust-external");
+                gen.addFileArg(b.path("test/integration/external/fixture.idl"));
+                const lib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=fixture" });
+                lib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+                lib.addFileArg(dir.path(b, if (split) "mod.rs" else "fixture.rs"));
+                lib.addArg("-o");
+                const fixture_rlib = lib.addOutputFileArg("libfixture.rlib");
+                const test_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+                test_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+                test_bin.addPrefixedFileArg("--extern=fixture=", fixture_rlib);
+                test_bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+                test_bin.addFileArg(b.path("test/integration/external/test.rs"));
+                test_bin.addArg("-o");
+                const run = std.Build.Step.Run.create(b, if (split) "run Rust external (split)" else "run Rust external");
+                run.addFileArg(test_bin.addOutputFileArg(b.fmt("test_rust_external{s}", .{rust_exe_suffix})));
+                run.expectStdOutEqual("external Rust: all checks passed\n");
+                rust_external_step.dependOn(&run.step);
+            }
+        }
+
         // 3. --generate-interfaces compiled C-ABI entity, rich marshaling, and C-vs-Rust layout probes
         // Guarded on non-Windows hosts because Zig's default Windows target uses the MinGW ABI
         // while rustc on Windows defaults to MSVC, so static C archives are not ABI-compatible across the two.
