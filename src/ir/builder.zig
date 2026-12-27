@@ -281,7 +281,9 @@ const Builder = struct {
                 .except_dcl => {
                     const qname = try qualifyName(self.alloc, qpath, sym.name);
                     const node = try self.alloc.create(ir.Exception);
-                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .members = &.{}, .raw = &.{} };
+                    const view = try self.alloc.create(ir.Struct);
+                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .members = &.{}, .raw = &.{}, .as_struct = view };
+                    view.* = .{ .name = node.name, .qualified_name = qname, .span = sym.span, .members = &.{}, .annotations = .{ .is_nested = true }, .exception = true };
                     try self.type_map.put(self.alloc, try toLower(self.alloc, qname), .{ .exception = node });
                 },
                 .bitset_dcl => {
@@ -712,6 +714,12 @@ const Builder = struct {
         const p = entry.exception;
         p.members = try self.buildStructMembers(e.members, module_qpath, scope);
         p.raw = try self.extractRaw(annotations);
+        // Final and no topic type, whatever the annotations say. Its own
+        // copy of the members gets IDs as a final struct's do (XCDR1 writes
+        // an optional member's), while the exception keeps what it declared.
+        const ta = try self.interpretTypeAnnotations(annotations);
+        p.as_struct.members = try self.alloc.dupe(ir.StructMember, p.members);
+        p.as_struct.annotations = .{ .autoid = ta.autoid, .is_nested = true, .raw = p.raw };
         return p;
     }
 
@@ -1694,6 +1702,7 @@ const Builder = struct {
         var types = self.type_map.valueIterator();
         while (types.next()) |td| switch (td.*) {
             .struct_ => |s| try resolver.structure(s),
+            .exception => |e| try resolver.structure(e.as_struct),
             .union_ => |u| try resolver.unionType(u),
             else => {},
         };
@@ -2400,6 +2409,27 @@ test "builder: exception" {
     try testing.expectEqualStrings("reason", ex.members[0].name);
 }
 
+test "builder: an exception's struct view is final, no topic, and numbers its members as a struct's" {
+    var ir_spec = try testBuild(
+        \\@mutable @topic exception E { @id(7) @optional long a; @optional long b; };
+        \\@autoid(HASH) exception H { long x; };
+    );
+    defer ir_spec.deinit();
+    const e = ir_spec.items[0].type_decl.exception;
+    const view = e.as_struct;
+    try testing.expect(view.exception and view.annotations.is_nested and !view.annotations.is_topic);
+    try testing.expectEqual(ir.Extensibility.final, view.annotations.extensibility);
+    try testing.expectEqual(@as(?u32, 7), view.members[0].annotations.resolved_id);
+    try testing.expectEqual(@as(?u32, 8), view.members[1].annotations.resolved_id);
+    const hashed = ir_spec.items[1].type_decl.exception.as_struct;
+    try testing.expectEqual(@as(?u32, @import("member_ids.zig").hashId("x")), hashed.members[0].annotations.resolved_id);
+    // The exception keeps what its IDL says.
+    try testing.expectEqual(@as(?u32, null), e.members[0].annotations.resolved_id);
+    // Its members are encoded as a struct's, so their IDs are XTypes ones.
+    try testing.expectError(error.InvalidMemberId, testBuild("exception E { @id(0xffffffff) long x; };"));
+    try testing.expectError(error.DuplicateMemberId, testBuild("exception E { @id(1) long a; @id(1) long b; };"));
+}
+
 test "builder: @bound annotation on sequence member" {
     var ir_spec = try testBuild(
         \\struct Msg { @bound(16) sequence<long> items; };
@@ -2744,13 +2774,6 @@ test "builder: union cases and default receive sequential IDs after explicit ID"
 }
 
 test "builder: invalid, duplicate, reserved and overflowing member IDs are rejected" {
-    // General IDL exception annotations retain their 32-bit range; only
-    // XTypes structures/unions apply the narrower application member range.
-    var exception_spec = try testBuild("exception E { @id(0xffffffff) long x; };");
-    defer exception_spec.deinit();
-    const ex = memberIdTestType(exception_spec.items, "E").?.exception;
-    try testing.expectEqual(@as(?u32, 0xffffffff), ex.members[0].annotations.id);
-    try testing.expectEqual(@as(?u32, null), ex.members[0].annotations.resolved_id);
     try testing.expectError(error.InvalidMemberId, testBuild("struct S { @id(0x10000000) long a; };"));
     try testing.expectError(error.DuplicateMemberId, testBuild("struct S { @id(2) long a; @id(2) long b; };"));
     try testing.expectError(error.DuplicateMemberId, testBuild("struct B { long a; }; struct D : B { @id(0) long b; };"));

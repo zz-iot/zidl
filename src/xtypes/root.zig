@@ -586,6 +586,7 @@ fn check(reg: *Registry, td: ir.TypeDecl) Error!void {
         .native => return reg.fail(qn, "", "native types have no XTypes type"),
         .interface => return reg.fail(qn, "", "interfaces have no XTypes type"),
         .struct_ => |s| {
+            if (s.exception) return reg.fail(qn, "", "exceptions have no XTypes type");
             if (s.base) |b| if (b != .struct_) return reg.fail(qn, "", "base type is not a structure");
             try checkTypeAnnotations(reg, qn, s.annotations.raw);
             for (s.members) |m| try checkMember(reg, qn, m.name, m.type_ref, m.dimensions, m.annotations.raw);
@@ -1667,6 +1668,17 @@ test "xtypes: a type referring to itself directly is a component of one" {
     const e = try reg.get(.complete, try declNamed(&spec, "M::S"));
     try testing.expectEqual(@as(i32, 1), e.ident.scc.length);
     try testing.expectEqual(@as(i32, 1), sccIndex(e));
+}
+
+test "xtypes: an exception's struct view gets no TypeObject" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc,
+        \\module M { exception E { long v; }; };
+    );
+    defer spec.deinit();
+    const e = (try declNamed(&spec, "M::E")).exception;
+    try testing.expect(e.as_struct.exception);
+    try testing.expect(try structMetadata(alloc, e.as_struct) == null);
 }
 
 test "xtypes: types XTypes 1.3 cannot describe get no TypeObject" {

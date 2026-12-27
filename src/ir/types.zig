@@ -229,6 +229,9 @@ pub const Struct = struct {
     base: ?TypeDecl = null,
     members: []const StructMember,
     annotations: TypeAnnotations,
+    /// This is an exception's view as a final struct (`Exception.as_struct`):
+    /// it has no XTypes type and is no topic type.
+    exception: bool = false,
 };
 
 pub const StructMember = struct {
@@ -353,6 +356,10 @@ pub const Exception = struct {
     span: ast.Span,
     members: []const StructMember,
     raw: []const RawAnnotation,
+    /// The exception as a final struct with the same name and members, which
+    /// backends generate as they would that struct: an exception's members
+    /// are a struct's `member` productions (IDL 4.2 rule 72).
+    as_struct: *Struct,
 };
 
 // ── Interface ─────────────────────────────────────────────────────────────────

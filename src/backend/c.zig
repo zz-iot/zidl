@@ -161,7 +161,7 @@ fn tdHasMap(td: ir.TypeDecl) bool {
     switch (td) {
         .struct_ => |s| for (s.members) |m| if (typeRefHasMap(m.type_ref)) return true,
         .union_ => |u| for (u.cases) |c| if (typeRefHasMap(c.type_ref)) return true,
-        .exception => |e| for (e.members) |m| if (typeRefHasMap(m.type_ref)) return true,
+        .exception => |e| return tdHasMap(.{ .struct_ = e.as_struct }),
         .typedef => |t| return typeRefHasMap(t.type_ref),
         .interface => |iface| {
             for (iface.operations) |op| {
@@ -381,11 +381,7 @@ const Generator = struct {
                 }
             },
             .typedef => |t| try self.scanTypeRefForSeqs(t.type_ref),
-            .exception => |e| {
-                for (e.members) |m| {
-                    try self.scanTypeRefForSeqs(m.type_ref);
-                }
-            },
+            .exception => |e| try self.scanTypeDeclForSeqs(.{ .struct_ = e.as_struct }),
             .interface => |iface| {
                 for (iface.operations) |op| {
                     if (op.return_type) |rt| {
@@ -527,7 +523,10 @@ const Generator = struct {
             .bitmask => |bm| try self.emitBitmask(bm),
             .bitset => |bs| try self.emitBitset(bs),
             .native => |n| try self.emitNative(n),
-            .exception => |e| try self.emitException(e),
+            .exception => |e| {
+                try self.write("/* IDL exception */\n");
+                try self.emitStruct(e.as_struct);
+            },
             .interface => |iface| try self.emitInterface(iface),
         }
     }
@@ -1000,29 +999,6 @@ const Generator = struct {
         defer self.alloc.free(c_name);
 
         try self.print("typedef void *{s}; /* @native */\n\n", .{c_name});
-    }
-
-    // ── Exception (struct-like in C) ──────────────────────────────────────────
-
-    fn emitException(self: *Generator, e: *const ir.Exception) !void {
-        const c_name = try self.prefixedCName(e.qualified_name);
-        defer self.alloc.free(c_name);
-        const was_forward_declared = self.forward_decl_emitted.get(c_name) != null;
-
-        try self.print("/* IDL exception */\n", .{});
-        if (was_forward_declared) {
-            try self.print("struct {s}_s {{\n", .{c_name});
-        } else {
-            try self.print("typedef struct {s}_s {{\n", .{c_name});
-        }
-        for (e.members) |m| {
-            try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
-        }
-        if (was_forward_declared) {
-            try self.write("};\n\n");
-        } else {
-            try self.print("}} {s};\n\n", .{c_name});
-        }
     }
 
     // ── Interface ─────────────────────────────────────────────────────────────
@@ -2260,13 +2236,8 @@ const CdrGenerator = struct {
 
     fn emitTypeDecl(self: *CdrGenerator, td: ir.TypeDecl) !void {
         switch (td) {
-            .struct_ => |s| {
-                try self.emitStructFns(s);
-                try self.emitDefault(s);
-                if (structHasDefault(s)) try self.emitApplyDefaults(s);
-                if (structHasSequenceFields(s) and !self.opts.c_no_free) try self.emitStructFree(s);
-            },
-            .exception => |e| try self.emitExceptionFns(e),
+            .struct_ => |s| try self.emitStructAll(s),
+            .exception => |e| try self.emitStructAll(e.as_struct),
             .union_ => |u| {
                 try self.emitUnionFns(u);
                 if (unionHasSequenceFields(u) and !self.opts.c_no_free) try self.emitUnionFree(u);
@@ -3132,41 +3103,11 @@ const CdrGenerator = struct {
         try self.write("}\n\n");
     }
 
-    fn emitExceptionFns(self: *CdrGenerator, e: *const ir.Exception) !void {
-        const c_name = try self.prefixedCName(e.qualified_name);
-        defer self.alloc.free(c_name);
-
-        try self.print("int {s}_serialize(ZidlCdrWriter *_w, const {s} *_v) {{\n", .{ c_name, c_name });
-        try self.writeI("int _rc;\n");
-        for (e.members) |m| {
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-            defer self.alloc.free(access);
-            if (m.dimensions.len > 0) {
-                try self.emitWriteArray(m.type_ref, access, m.dimensions, 0);
-            } else {
-                try self.emitWriteForTypeRef(m.type_ref, m.name, access);
-            }
-        }
-        try self.writeI("return ZIDL_CDR_OK;\n");
-        try self.write("}\n\n");
-
-        {
-            const name = try std.fmt.allocPrint(self.alloc, "{s}_deserialize", .{c_name});
-            defer self.alloc.free(name);
-            try cdr_skip.emitReadFunction(self, name, c_name, false, "0");
-        }
-        try self.writeI("int _rc;\n");
-        for (e.members) |m| {
-            const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-            defer self.alloc.free(lval);
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-            }
-        }
-        try self.writeI("return ZIDL_CDR_OK;\n");
-        try self.write("}\n\n");
+    fn emitStructAll(self: *CdrGenerator, s: *const ir.Struct) !void {
+        try self.emitStructFns(s);
+        try self.emitDefault(s);
+        if (structHasDefault(s)) try self.emitApplyDefaults(s);
+        if (structHasSequenceFields(s) and !self.opts.c_no_free) try self.emitStructFree(s);
     }
 
     // ── Union ─────────────────────────────────────────────────────────────────
@@ -5098,9 +5039,7 @@ fn collectHeaderDeps(
             try collectTypeRefDeps(alloc, u.discriminant, my_stem, out_set);
             for (u.cases) |c| if (externalTag(c) == null) try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
         },
-        .exception => |e| {
-            for (e.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
-        },
+        .exception => |e| try collectHeaderDeps(alloc, .{ .struct_ = e.as_struct }, my_stem, out_set),
         .typedef => |t| try collectTypeRefDeps(alloc, t.type_ref, my_stem, out_set),
         .interface => |iface| {
             for (iface.bases) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
@@ -5208,6 +5147,7 @@ fn collectExternalSourceDeps(
     switch (td) {
         .struct_ => |s| for (s.members) |m| if (externalTag(m)) |t| try addNamedDep(alloc, ir.typeDeclQualifiedName(t), my_stem, out_set),
         .union_ => |u| for (u.cases) |c| if (externalTag(c)) |t| try addNamedDep(alloc, ir.typeDeclQualifiedName(t), my_stem, out_set),
+        .exception => |e| try collectExternalSourceDeps(alloc, .{ .struct_ = e.as_struct }, my_stem, out_set),
         else => {},
     }
 }
@@ -5310,8 +5250,9 @@ fn generateTypeHeader(
     try gen.write("#include <stdbool.h>\n");
     if (!opts.no_typesupport) {
         switch (td) {
-            // Unions declare CDR prototypes too (`emitUnionCdrProtos`).
-            .struct_, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
+            // Unions declare CDR prototypes too (`emitUnionCdrProtos`), and
+            // exceptions as structs do.
+            .struct_, .exception, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
             else => if (interface.typeUsesBinary128(td)) try gen.write("#include \"zidl_cdr.h\"\n"),
         }
     }
@@ -5642,6 +5583,13 @@ test "c_backend split: struct includes deps and has seq guard" {
     try testing.expect(has(s, "} int32_t_seq;"));
     try testing.expect(has(s, "#endif"));
     try testing.expect(has(s, "#include \"zidl_cdr.h\""));
+}
+
+test "c_backend split: an exception's header declares its CDR functions" {
+    var out = try testGenTypeHeader("exception E { long code; };", "e", 0);
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "#include \"zidl_cdr.h\""));
+    try testing.expect(has(out.items, "int E_serialize(ZidlCdrWriter *_w, const E *_v);"));
 }
 
 test "c_backend split: aggregate includes all types" {

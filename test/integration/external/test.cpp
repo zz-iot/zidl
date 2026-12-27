@@ -255,6 +255,27 @@ static void test_copies() {
     assert(live == before);
 }
 
+// An exception is generated as a final struct with its members, deriving
+// from std::exception.
+static void test_exception() {
+    const X::Leaf at{7, "here"};
+    X::Fault fe;
+    fe.code = 5;
+    fe.msg = "bad";
+    fe.detail = X::Leaf{8, "why"};
+    fe.at = at;
+    fe.trail = {1, 2, 3};
+    const X::FaultInline fi{5, "bad", X::Leaf{8, "why"}, at, {1, 2, 3}, 7};
+    EQUAL_WIRE(Fault, fe, FaultInline, fi, ZIDL_EXT_FINAL);
+    X::Fault absent;
+    absent.at = at;
+    X::FaultInline inline_absent;
+    inline_absent.at = at;
+    EQUAL_WIRE(Fault, absent, FaultInline, inline_absent, ZIDL_EXT_FINAL);
+    const std::exception &thrown = fe;
+    assert(std::strcmp(thrown.what(), "Fault") == 0);
+}
+
 static void test_unset_member() {
     uint8_t buf[256];
     ZidlCdrWriter w;
@@ -268,6 +289,10 @@ static void test_unset_member() {
     ce._d(1);
     zidl_cdr_writer_init_fixed(&w, buf, sizeof buf, ZIDL_XCDR2);
     assert(X_CaseExt_serialize(&w, &ce) == ZIDL_CDR_INVALID);
+    const X::Fault fault;
+    assert(fault.seven == 7 && !fault.at);
+    zidl_cdr_writer_init_fixed(&w, buf, sizeof buf, ZIDL_XCDR2);
+    assert(X_Fault_serialize(&w, &fault) == ZIDL_CDR_INVALID);
     const X::KeyedExt ke{nullptr, 1};
     uint8_t hash[16];
     assert(X_KeyedExt_compute_key_hash(&ke, hash) == ZIDL_CDR_INVALID);
@@ -337,6 +362,7 @@ int main() {
             test_same_wire();
             test_arrays();
             test_many();
+            test_exception();
             test_recursion();
         }
     version = ZIDL_XCDR2;

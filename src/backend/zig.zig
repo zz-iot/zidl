@@ -1930,17 +1930,11 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
+    /// An exception is generated as a final struct with its members.
     fn emitException(self: *Generator, e: *const ir.Exception) !void {
-        const pfx = self.opts.type_prefix;
         try self.ind();
         try self.write("// IDL exception\n");
-        try self.ind();
-        try self.print("pub const {s}{s} = struct {{\n", .{ pfx, e.name });
-        for (e.members) |m| {
-            try self.emitField(m.name, m.type_ref, m.dimensions, false, null);
-        }
-        try self.ind();
-        try self.print("}}; // {s}{s}\n\n", .{ pfx, e.name });
+        try self.emitStruct(e.as_struct);
     }
 
     // ── Interface ─────────────────────────────────────────────────────────────

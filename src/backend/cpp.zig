@@ -238,11 +238,10 @@ const Generator = struct {
                         }
                         if (unionNeedsCppLifetime(u)) needs.union_lifetime = true;
                     },
-                    .exception => |e| {
-                        for (e.members) |mem| {
-                            if (mem.annotations.is_optional) needs.optional = true;
-                            scanIncludesTypeRef(mem.type_ref, needs);
-                        }
+                    .exception => |e| for (e.as_struct.members) |mem| {
+                        if (mem.annotations.is_optional) needs.optional = true;
+                        if (mem.annotations.is_external) needs.external = true;
+                        scanIncludesTypeRef(mem.type_ref, needs);
                     },
                     .interface => |iface| scanIncludesInterface(iface, needs),
                     else => {},
@@ -461,7 +460,7 @@ const Generator = struct {
                             try self.write("// --- CDR type support ---\n\n");
                             any.* = true;
                         }
-                        try self.emitExceptionCdrProtos(e);
+                        try self.emitStructCdrProtos(e.as_struct);
                     },
                     .union_ => |u| {
                         if (!any.*) {
@@ -553,18 +552,6 @@ const Generator = struct {
         try self.write("\n");
     }
 
-    fn emitExceptionCdrProtos(self: *Generator, e: *const ir.Exception) !void {
-        const c_name = try self.prefixedCName(e.qualified_name);
-        defer self.alloc.free(c_name);
-        const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{e.qualified_name});
-        defer self.alloc.free(cpp_qname);
-        const em = self.opts.export_macro;
-        const sp: []const u8 = if (em.len > 0) " " else "";
-        try self.print("{s}{s}int {s}_serialize(ZidlCdrWriter *_w, const {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
-        try self.print("{s}{s}int {s}_deserialize(ZidlCdrReader *_r, {s} *_v);\n", .{ em, sp, c_name, cpp_qname });
-        try self.write("\n");
-    }
-
     fn emitUnionCdrProtos(self: *Generator, u: *const ir.Union) !void {
         const c_name = try self.prefixedCName(u.qualified_name);
         defer self.alloc.free(c_name);
@@ -635,7 +622,7 @@ const Generator = struct {
             .bitmask => |bm| try self.emitBitmask(bm),
             .bitset => |bs| try self.emitBitset(bs),
             .native => |n| try self.emitNative(n),
-            .exception => |e| try self.emitException(e),
+            .exception => |e| try self.emitStruct(e.as_struct),
             .interface => |iface| try self.emitInterface(iface),
         }
     }
@@ -673,8 +660,12 @@ const Generator = struct {
         try self.print("struct {s}", .{s.name});
         if (s.base) |base| {
             try self.print(" : ::{s}", .{ir.typeDeclQualifiedName(base)});
-        }
+        } else if (s.exception) try self.write(" : std::exception");
         try self.write(" {\n");
+        if (s.exception) {
+            try self.opts.checkMemberNames("C++", s, &.{"what"}, "std::exception override", error.ExceptionGeneratedNameCollision);
+            try self.print("    const char* what() const noexcept override {{ return \"{s}\"; }}\n", .{s.name});
+        }
         for (s.members) |m| {
             if (m.annotations.is_external) {
                 if (m.annotations.default_value != null) return self.opts.unsupportedMember("C++", s.qualified_name, m.name, "an @external member takes no @default", error.UnsupportedExternalMember);
@@ -1013,20 +1004,6 @@ const Generator = struct {
 
     fn emitNative(self: *Generator, n: *const ir.Native) !void {
         try self.print("class {s}; // @native\n\n", .{n.name});
-    }
-
-    // ── Exception ─────────────────────────────────────────────────────────────
-
-    fn emitException(self: *Generator, e: *const ir.Exception) !void {
-        try self.print("struct {s} : std::exception {{\n", .{e.name});
-        try self.print(
-            "    const char* what() const noexcept override {{ return \"{s}\"; }}\n",
-            .{e.name},
-        );
-        for (e.members) |m| {
-            try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, false, null, "    ");
-        }
-        try self.print("}}; // struct {s}\n\n", .{e.name});
     }
 
     // ── Interface ─────────────────────────────────────────────────────────────
@@ -1886,7 +1863,7 @@ const CdrGenerator = struct {
     fn emitTypeDecl(self: *CdrGenerator, td: ir.TypeDecl) !void {
         switch (td) {
             .struct_ => |s| try self.emitStructFns(s),
-            .exception => |e| try self.emitExceptionFns(e),
+            .exception => |e| try self.emitStructFns(e.as_struct),
             .union_ => |u| {
                 try self.emitUnionFns(u);
                 if (unionNeedsCppLifetime(u)) try self.emitUnionLifecycleFns(u);
@@ -2653,45 +2630,6 @@ const CdrGenerator = struct {
             }
             try self.writeI("return ZIDL_CDR_OK;\n");
         }
-        try self.write("}\n\n");
-    }
-
-    fn emitExceptionFns(self: *CdrGenerator, e: *const ir.Exception) !void {
-        const c_name = try self.prefixedCName(e.qualified_name);
-        defer self.alloc.free(c_name);
-        const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{e.qualified_name});
-        defer self.alloc.free(cpp_qname);
-
-        try self.print("int {s}_serialize(ZidlCdrWriter *_w, const {s} *_v) {{\n", .{ c_name, cpp_qname });
-        try self.writeI("int _rc;\n");
-        for (e.members) |m| {
-            const access = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-            defer self.alloc.free(access);
-            if (m.dimensions.len > 0) {
-                try self.emitWriteArray(m.type_ref, access, m.dimensions, 0);
-            } else {
-                try self.emitWriteForTypeRef(m.type_ref, m.name, access);
-            }
-        }
-        try self.writeI("return ZIDL_CDR_OK;\n");
-        try self.write("}\n\n");
-
-        {
-            const name = try std.fmt.allocPrint(self.alloc, "{s}_deserialize", .{c_name});
-            defer self.alloc.free(name);
-            try cdr_skip.emitReadFunction(self, name, cpp_qname, false, "0");
-        }
-        try self.writeI("int _rc;\n");
-        for (e.members) |m| {
-            const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
-            defer self.alloc.free(lval);
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-            }
-        }
-        try self.writeI("return ZIDL_CDR_OK;\n");
         try self.write("}\n\n");
     }
 
@@ -7436,6 +7374,7 @@ fn collectExternalPointees(alloc: std.mem.Allocator, td: ir.TypeDecl, through_ty
         .union_ => |u| for (u.cases) |c| {
             if (c.annotations.is_external) try addExternalPointees(alloc, c.type_ref, through_typedefs, out);
         },
+        .exception => |e| try collectExternalPointees(alloc, .{ .struct_ = e.as_struct }, through_typedefs, out),
         else => {},
     }
 }
@@ -7642,12 +7581,7 @@ fn scanIncludesTypeDecl(td: ir.TypeDecl, needs: *Generator.IncludeNeeds) void {
             }
             if (unionNeedsCppLifetime(u)) needs.union_lifetime = true;
         },
-        .exception => |e| {
-            for (e.members) |m| {
-                if (m.annotations.is_optional) needs.optional = true;
-                Generator.scanIncludesTypeRef(m.type_ref, needs);
-            }
-        },
+        .exception => |e| scanIncludesTypeDecl(.{ .struct_ = e.as_struct }, needs),
         .interface => |iface| Generator.scanIncludesInterface(iface, needs),
         else => {},
     }
@@ -7677,9 +7611,7 @@ fn collectHeaderDeps(
                 } else try collectTypeRefDeps(alloc, c.type_ref, my_stem, out_set);
             }
         },
-        .exception => |e| {
-            for (e.members) |m| try collectTypeRefDeps(alloc, m.type_ref, my_stem, out_set);
-        },
+        .exception => |e| try collectHeaderDeps(alloc, .{ .struct_ = e.as_struct }, my_stem, out_set),
         .typedef => |t| try collectTypeRefDeps(alloc, t.type_ref, my_stem, out_set),
         .interface => |iface| {
             for (iface.bases) |b| try addNamedDep(alloc, ir.typeDeclQualifiedName(b), my_stem, out_set);
@@ -7818,7 +7750,7 @@ fn generateTypeHeader(
             .struct_, .exception, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
             else => {},
         }
-        if (td == .struct_ and viewsEnabledCpp(opts)) try gen.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
+        if ((td == .struct_ or td == .exception) and viewsEnabledCpp(opts)) try gen.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
     }
     var it = deps.keyIterator();
     while (it.next()) |k| {
@@ -7854,7 +7786,7 @@ fn generateTypeHeader(
         if (has_cdr) try gen.write("extern \"C\" {\n");
         switch (td) {
             .struct_ => |s| try gen.emitStructCdrProtos(s),
-            .exception => |e| try gen.emitExceptionCdrProtos(e),
+            .exception => |e| try gen.emitStructCdrProtos(e.as_struct),
             .union_ => |u| try gen.emitUnionCdrProtos(u),
             else => {},
         }
@@ -9125,6 +9057,7 @@ fn testGenTypeHeader(source: []const u8, stem: []const u8, idx: usize) !std.Arra
 
 fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra: struct {
     no_typesupport: bool = false,
+    generate_views: bool = false,
 }) !std.ArrayList(u8) {
     const alloc = testing.allocator;
     var ast_arena = std.heap.ArenaAllocator.init(alloc);
@@ -9142,11 +9075,29 @@ fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra
     const opts = interface.Options{
         .input_stem = stem,
         .no_typesupport = extra.no_typesupport,
+        .generate_views = extra.generate_views,
     };
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
     try generateTypeHeader(alloc, decls.items[idx], opts, &out);
     return out;
+}
+
+test "cpp_backend: an exception's optional members get helpers of their own" {
+    var out = try testGenCdr("exception E { @id(1) @optional long a; @optional long b; };", "e");
+    defer out.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_1(ZidlCdrReader"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_2(ZidlCdrReader"));
+}
+
+test "cpp_backend split: an exception's header declares its CDR functions and views" {
+    var out = try testGenTypeHeaderOpts("exception E { @id(1) @optional long a; @optional long b; sequence<long> values; };", "e", 0, .{ .generate_views = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "struct E : std::exception {"));
+    try testing.expect(has(s, "#include \"zidl_cdr.h\""));
+    try testing.expect(has(s, "#include \"zidl_cdr_view.hpp\""));
+    try testing.expect(has(s, "struct EView"));
 }
 
 test "cpp_backend split: enum gets own header with guard" {
