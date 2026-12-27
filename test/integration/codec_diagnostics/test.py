@@ -23,7 +23,6 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
     assert not list(out.iterdir()),(args,list(out.iterdir()))
  for idl in [
   'module M { typedef sequence<long double> Wide; struct S { @optional Wide values[2]; }; };',
-  'module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };',
   'module M { typedef sequence<long double> WideValues; interface Calc { readonly attribute WideValues samples; }; };',
   'module M { @callback interface Notice { void update(in long double x); }; };',
  ]:
@@ -33,6 +32,12 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    result=subprocess.run([str(exe),'-b','zig','--generate-interfaces','--zig-generate-c-api',flag,'-o',str(out),str(source)],capture_output=True,text=True)
    assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,result.stderr
    assert not list(out.iterdir())
+ # A struct holding binary128 crosses in its mirror (test/integration/c_abi_mirrors).
+ source.write_text('module M { struct Payload { long double value; }; interface Calc { void update(inout Payload input); }; };')
+ for flag in ['--no-typesupport','--split-files']:
+  out=Path(tempfile.mkdtemp(dir=root))
+  result=subprocess.run([str(exe),'-b','zig','--generate-interfaces','--zig-generate-c-api',flag,'-o',str(out),str(source)],capture_output=True,text=True)
+  assert result.returncode==0,result.stderr
  for key in ['string<4>','wstring','wstring<4>']:
   source.write_text(f'module M {{ typedef {key} Key; struct S {{ map<Key,long> values; }}; }};\n')
   for split in [False,True]:

@@ -1,0 +1,78 @@
+// Types whose Zig layout differs from C's, in every position a value
+// crosses the Zig C ABI in: see README.md.
+module Mir {
+    struct Inner { string s; long n; };
+    struct Plain { long a; octet b; };
+    struct Nothing { };
+    enum Kind { K_A, K_B, K_C };
+
+    // Scalar cases only: still no Zig union has C's layout.
+    union Scalar switch (long) { case 1: long i; case 2: double d; };
+
+    union Mixed switch (octet) {
+        case 1: long a;
+        case 2: case 3: Inner in_struct;
+        case 4: string s;
+        case 5: sequence<Inner> inners;
+        case 6: sequence<long> nums;
+        case 7: long double q;
+        case 8: Plain in_plain;
+        case 9: Nothing empty;
+        default: octet h[3];
+    };
+
+    // K_C has no case: a discriminant no case selects.
+    union ByKind switch (Kind) {
+        case K_A: Mixed m;
+        case K_B: Inner pair[2];
+    };
+
+    union Flag switch (boolean) { case TRUE: string yes; case FALSE: long no; };
+
+    typedef sequence<Mixed> MixedSeq;
+    typedef Inner InnerAlias;
+
+    struct Base { string name; @optional long id; };
+
+    struct Holder : Base {
+        @optional Inner maybe_inner;
+        @optional string maybe_s;
+        @optional sequence<long> maybe_nums;
+        @optional Mixed maybe_mixed;
+        @optional Kind maybe_kind;
+        Mixed one_mixed;
+        ByKind by_kind;
+        Flag the_flag;
+        Scalar the_scalar;
+        Plain the_plain;
+        InnerAlias aliased;
+        sequence<Inner> inners;
+        sequence<Mixed> mixeds;
+        MixedSeq mixed_seq;
+        sequence<string> names;
+        Mixed mixed_pair[2];
+        @optional sequence<Mixed> maybe_mixeds;
+    };
+
+    // Recursion through a sequence of itself.
+    struct Node { long v; sequence<Node> kids; string label; };
+
+    // A struct differing only through a sequence's elements.
+    struct Bag { long k; sequence<Inner> xs; };
+
+    // binary128 in a struct, through its sequences, a base and an optional
+    // array.
+    struct Wide { long double v; string tag; };
+    struct WideChild : Wide { sequence<Wide> wides; @optional long double qs[2]; };
+
+    interface Echo {
+        Holder echo_holder(in Holder h, inout Holder io, out Holder o);
+        Mixed echo_mixed(in Mixed m, inout Mixed io, out Mixed o);
+        ByKind echo_by_kind(in ByKind b);
+        Flag echo_flag(in Flag f);
+        Scalar echo_scalar(in Scalar s);
+        Node echo_node(in Node n);
+        Bag echo_bag(in Bag b);
+        WideChild echo_wide(in WideChild w, inout WideChild io, out WideChild o);
+    };
+};

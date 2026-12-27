@@ -9,6 +9,15 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
+  (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
+  `_free` export; `@optional` structs, unions, sequences and strings get
+  mirror fields; and a struct differs, and gets a mirror, when anything it
+  holds by value does. Fixes three wrong layouts: a sequence of structs with a
+  string crossed with Zig-layout elements, a derived struct with a differing
+  base crossed without a mirror, and a sequence typedef's `_free` took the Zig
+  layout. A sequence of mirrored elements as a parameter or result is a
+  generation error, not a wrong layout.
 - **Breaking: Zig, C++ and Python TypeObject constants moved into an
   `_xtypes` namespace,** so members may take their names: Zig
   `T._xtypes.type_information` (and `type_objects`, `type_object`,

@@ -2746,6 +2746,68 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── Zig C-ABI mirrors (test/integration/c_abi_mirrors/README.md) ─────────
+    // The generated C header's types, translated, against the Zig types that
+    // cross for them; then a C program round-trips each through a Zig
+    // provider's exported C API.
+    {
+        const mirrors_step = b.step("test-c-abi-mirrors", "Check the Zig C ABI's mirrors against the C header, and round-trip them from C");
+        test_step.dependOn(mirrors_step);
+        const dir = "test/integration/c_abi_mirrors/";
+        const source = b.path(dir ++ "mirrors.idl");
+        const zig_gen = gens.run();
+        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const zig_dir = zig_gen.addOutputDirectoryArg("c-abi-mirrors-zig");
+        zig_gen.addFileArg(source);
+        const zig_module = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "mirrors.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const c_gen = gens.run();
+        c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const c_dir = c_gen.addOutputDirectoryArg("c-abi-mirrors-c");
+        c_gen.addFileArg(source);
+        const header = b.addTranslateC(.{
+            .root_source_file = c_dir.path(b, "mirrors.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        header.addIncludePath(b.path("packages/zidl-cdr/include"));
+        const layout_test = b.addTest(.{ .name = "zidl-c-abi-mirrors-layout", .root_module = b.createModule(.{
+            .root_source_file = b.path(dir ++ "layout.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "mirrors", .module = zig_module },
+                .{ .name = "mirrors_c", .module = header.createModule() },
+            },
+        }) });
+        mirrors_step.dependOn(&b.addRunArtifact(layout_test).step);
+
+        const provider = b.addLibrary(.{
+            .name = "zidl-c-abi-mirrors-provider",
+            .linkage = .static,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(dir ++ "provider.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+                .imports = &.{ .{ .name = "mirrors", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+            }),
+        });
+        const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        consumer.addIncludePath(c_dir);
+        consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        consumer.linkLibrary(provider);
+        const round_trip = b.addExecutable(.{ .name = "zidl-c-abi-mirrors-round-trip", .root_module = consumer });
+        mirrors_step.dependOn(&b.addRunArtifact(round_trip).step);
+    }
+
     // ── XCDR known-answer checks ──────────────────────────────────────────────
     // test/integration/xcdr_known_answer/ka.idl covers every collection kind
     // (primitive / non-primitive / nested / array-typedef elements, multi-

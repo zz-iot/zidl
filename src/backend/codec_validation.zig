@@ -64,6 +64,11 @@ const Visitor = struct {
                     // typedef even when no other declaration uses it.
                     if (self.opts.zig_c_abi_scalar_binary128 and td_alias.type_ref == .sequence) {
                         const seq = td_alias.type_ref.sequence;
+                        if (td_alias.dimensions.len == 0) if (sequenceElement(td_alias.type_ref)) |elem| if (elem == .named and (elem.named == .struct_ or elem.named == .union_)) {
+                            // Its free function frees mirrors.
+                            try self.named(elem.named, false);
+                            continue;
+                        };
                         if (td_alias.dimensions.len != 0 or !isBinary128Scalar(seq.element.*)) {
                             try self.named(td, true);
                         }
@@ -92,24 +97,16 @@ const Visitor = struct {
         if (entry.found_existing) return;
         const zig_scalar = self.opts.zig_c_abi_scalar_binary128 and !restricted;
         switch (td) {
+            // The Zig C ABI mirrors a member or case of any of these, a
+            // derived struct's base, and an optional or array one (see
+            // zig.zig's C-ABI mirror section), binary128 included.
             .struct_ => |s| {
-                if (s.base) |base| try self.named(base, restricted or zig_scalar);
-                for (s.members) |m| {
-                    if (zig_scalar and s.base == null and
-                        (isBinary128Array(m.type_ref, m.dimensions.len != 0) or
-                            (m.dimensions.len == 0 and isBinary128Sequence(m.type_ref)))) continue;
-                    if (zig_scalar and s.base == null and m.dimensions.len == 0 and
-                        (!m.annotations.is_optional or isBinary128Scalar(m.type_ref)))
-                    {
-                        try self.scalarOrRef(m.type_ref);
-                    } else {
-                        try self.refWithMode(m.type_ref, restricted or zig_scalar);
-                    }
-                }
+                if (s.base) |base| try self.named(base, restricted);
+                for (s.members) |m| try self.memberOrCase(m.type_ref, m.dimensions, zig_scalar, restricted);
             },
             .union_ => |u| {
                 try self.refWithMode(u.discriminant, restricted or zig_scalar);
-                for (u.cases) |c| try self.refWithMode(c.type_ref, restricted or zig_scalar);
+                for (u.cases) |c| try self.memberOrCase(c.type_ref, c.dimensions, zig_scalar, restricted);
             },
             .exception => |e| for (e.members) |m| try self.refWithMode(m.type_ref, restricted or zig_scalar),
             .typedef => |t| try self.refWithMode(t.type_ref, restricted or (zig_scalar and t.dimensions.len != 0)),
@@ -133,9 +130,10 @@ const Visitor = struct {
                             }
                             for (op.params) |param| {
                                 if (scalar_ops and param.type_ref == .named and isBinary128Sequence(param.type_ref)) continue;
-                                if (scalar_ops and param.mode == .in_) {
+                                // Mirrors convert both ways, so every mode takes them.
+                                if (scalar_ops) {
                                     try self.scalarOrRef(param.type_ref);
-                                } else if (!(scalar_ops and isBinary128Scalar(param.type_ref))) {
+                                } else {
                                     try self.refWithMode(param.type_ref, restricted or zig_scalar);
                                 }
                             }
@@ -149,6 +147,31 @@ const Visitor = struct {
             },
             else => {},
         }
+    }
+
+    fn memberOrCase(self: *Visitor, tr: ir.TypeRef, dims: []const u64, zig_scalar: bool, restricted: bool) anyerror!void {
+        if (!zig_scalar) return self.refWithMode(tr, restricted);
+        if (isBinary128Array(tr, dims.len != 0) or (dims.len == 0 and isBinary128Sequence(tr))) return;
+        // A sequence of structs or unions is mirrored element by element.
+        if (dims.len == 0) if (sequenceElement(tr)) |elem| switch (elem) {
+            .named => |td| switch (td) {
+                .struct_, .union_ => return self.named(td, false),
+                else => {},
+            },
+            else => {},
+        };
+        try self.scalarOrRef(tr);
+    }
+
+    /// The element type of the sequence `tr` is, through typedefs without
+    /// dimensions (and of the element, likewise).
+    fn sequenceElement(tr: ir.TypeRef) ?ir.TypeRef {
+        var t = tr;
+        while (t == .named and t.named == .typedef and t.named.typedef.dimensions.len == 0) t = t.named.typedef.type_ref;
+        if (t != .sequence) return null;
+        var e = t.sequence.element.*;
+        while (e == .named and e.named == .typedef and e.named.typedef.dimensions.len == 0) e = e.named.typedef.type_ref;
+        return e;
     }
 
     fn isBinary128Scalar(tr: ir.TypeRef) bool {
