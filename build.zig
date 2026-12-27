@@ -305,6 +305,8 @@ pub fn build(b: *std.Build) void {
     const binary128_step = b.step("test-binary128", "Check generated binary128 bindings against wire vectors");
     test_step.dependOn(binary128_step);
     const binary128_idl = b.path("test/integration/binary128/wide.idl");
+    // Pure-Rust zidl_cdr, for the C-ABI mirror round trip further down.
+    var shared_zidl_cdr_rlib: ?std.Build.LazyPath = null;
     if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
         const rust_exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
         const rust_cdr_tests = b.step("test-rust-cdr", "Test zidl -b rust generated CDR, known-answer vectors, and split files");
@@ -332,6 +334,7 @@ pub fn build(b: *std.Build) void {
             "packages/zidl-cdr-rust/src/key_hash.rs",
         };
         for (rust_rt_srcs) |p| build_zidl_cdr_rlib.addFileInput(b.path(p));
+        shared_zidl_cdr_rlib = zidl_cdr_rlib;
 
         {
             const gen = gens.run();
@@ -2789,17 +2792,37 @@ pub fn build(b: *std.Build) void {
         linkCdr(layout_test.root_module, cdr_library);
         mirrors_step.dependOn(&b.addRunArtifact(layout_test).step);
 
-        const provider = b.addLibrary(.{
-            .name = "zidl-c-abi-mirrors-provider",
-            .linkage = .static,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(dir ++ "provider.zig"),
+        const Provider = struct {
+            fn add(owner: *std.Build, mirrors: *std.Build.Module, bindings: *std.Build.Module, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-mirrors-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        // Python links it into an extension module.
+                        .pic = true,
+                        .imports = &.{ .{ .name = "mirrors", .module = mirrors }, .{ .name = "zidl_bindings", .module = bindings } },
+                    }),
+                });
+            }
+        };
+        const provider = Provider.add(b, zig_module, runtimes.bindings, target, sanitize_thread);
+        // Rust, Python and Java link the provider into code their own
+        // toolchains build, without ThreadSanitizer's runtime: under
+        // -Dsanitize-thread they get an uninstrumented provider and zidl-cdr.
+        const foreign_cdr = allocation_cdr_library;
+        const foreign_provider = if (sanitize_thread) blk: {
+            const rt = @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false);
+            const mirrors = b.createModule(.{
+                .root_source_file = zig_dir.path(b, "mirrors.zig"),
                 .target = target,
-                .sanitize_thread = sanitize_thread,
-                .link_libc = true,
-                .imports = &.{ .{ .name = "mirrors", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
-            }),
-        });
+                .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+            });
+            break :blk Provider.add(b, mirrors, rt.bindings, target, false);
+        } else provider;
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
         consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
         consumer.addIncludePath(c_dir);
@@ -2809,6 +2832,64 @@ pub fn build(b: *std.Build) void {
         linkCdr(consumer, cdr_library);
         const round_trip = b.addExecutable(.{ .name = "zidl-c-abi-mirrors-round-trip", .root_module = consumer });
         mirrors_step.dependOn(&b.addRunArtifact(round_trip).step);
+
+        // Rust's C-ABI binding over the same provider.
+        if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const rs_gen = gens.run();
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "-o" });
+            const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-mirrors-rust");
+            rs_gen.addFileArg(source);
+            const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=mirrors", "-Aimproper_ctypes" });
+            rlib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            rlib.addFileArg(rs_dir.path(b, "mirrors.rs"));
+            rlib.addArg("-o");
+            const mirrors_rlib = rlib.addOutputFileArg("libmirrors.rlib");
+            const bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            bin.addPrefixedFileArg("--extern=mirrors=", mirrors_rlib);
+            bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_provider.getEmittedBinDirectory());
+            bin.addArg("-lstatic:+whole-archive=zidl-c-abi-mirrors-provider");
+            // The provider frees through zidl-cdr's registered allocator.
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            bin.addArg("-lstatic=zidl_cdr");
+            bin.addArg("-lc");
+            bin.step.dependOn(&foreign_provider.step);
+            bin.step.dependOn(&foreign_cdr.step);
+            bin.addFileArg(b.path(dir ++ "test.rs"));
+            bin.addArg("-o");
+            const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_mirrors");
+            const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_mirrors");
+            run.addFileArg(rust_round_trip);
+            run.expectStdOutEqual("rust c_abi_mirrors: all checks passed\n");
+            mirrors_step.dependOn(&run.step);
+        };
+
+        // Python's: an abi3 extension holding the provider.
+        if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| if (findPythonIncludeDir(b, python)) |py_inc| {
+            const py_gen = gens.run();
+            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "-o" });
+            const py_dir = py_gen.addOutputDirectoryArg("c-abi-mirrors-python");
+            py_gen.addFileArg(source);
+            const ext_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "mirrors_py.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror", "-DZIDL_PY_EXPORT_RUNTIME" } });
+            ext_mod.addIncludePath(c_dir);
+            ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+            ext_mod.linkLibrary(foreign_provider);
+            linkCdr(ext_mod, foreign_cdr);
+            const ext_lib = b.addLibrary(.{ .name = "_mirrors_py", .linkage = .dynamic, .root_module = ext_mod });
+            ext_lib.linker_allow_shlib_undefined = true;
+            const stage = b.addWriteFiles();
+            _ = stage.addCopyFile(py_dir.path(b, "mirrors.py"), "mirrors.py");
+            _ = stage.addCopyFile(ext_lib.getEmittedBin(), "_mirrors_py.abi3.so");
+            const run = b.addSystemCommand(&.{ python, "-B" });
+            run.addFileArg(b.path(dir ++ "test.py"));
+            run.addDirectoryArg(stage.getDirectory());
+            run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run.expectStdOutEqual("python c_abi_mirrors: all checks passed\n");
+            mirrors_step.dependOn(&run.step);
+        };
     }
 
     // ── XCDR known-answer checks ──────────────────────────────────────────────

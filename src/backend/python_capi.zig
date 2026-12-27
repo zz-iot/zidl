@@ -46,6 +46,8 @@ const CGen = struct {
     opts: interface.Options,
     out: *std.ArrayList(u8),
     structs: std.ArrayListUnmanaged(*const ir.Struct) = .empty,
+    unions: std.ArrayListUnmanaged(*const ir.Union) = .empty,
+    seen_unions: std.StringHashMapUnmanaged(void) = .empty,
     seq_typedefs: std.ArrayListUnmanaged(*const ir.Typedef) = .empty,
     interfaces: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
     callbacks: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
@@ -53,6 +55,9 @@ const CGen = struct {
     methods: std.ArrayListUnmanaged(MethodEntry) = .empty,
     seen_structs: std.StringHashMapUnmanaged(void) = .empty,
     seen_seqs: std.StringHashMapUnmanaged(void) = .empty,
+    /// A `long double` held where the generated code converts it in place
+    /// (an operation's anonymous sequence), not through a collected type.
+    direct_long_double: bool = false,
     seen_callbacks: std.StringHashMapUnmanaged(void) = .empty,
     loop_id: usize = 0,
 
@@ -69,6 +74,8 @@ const CGen = struct {
 
     fn deinit(self: *CGen) void {
         self.structs.deinit(self.alloc);
+        self.unions.deinit(self.alloc);
+        self.seen_unions.deinit(self.alloc);
         self.seq_typedefs.deinit(self.alloc);
         self.interfaces.deinit(self.alloc);
         self.callbacks.deinit(self.alloc);
@@ -81,6 +88,18 @@ const CGen = struct {
         self.seen_structs.deinit(self.alloc);
         self.seen_seqs.deinit(self.alloc);
         self.seen_callbacks.deinit(self.alloc);
+    }
+
+    /// Makes each failure return in the conversion emitted from `start` on
+    /// release the `_attr` reference its enclosing block holds. Code that
+    /// declares an `_attr` of its own is left as it is.
+    fn releaseAttrOnFailure(self: *CGen, start: usize) !void {
+        const emitted = self.out.items[start..];
+        if (std.mem.indexOf(u8, emitted, "PyObject *_attr") != null) return;
+        const released = try std.mem.replaceOwned(u8, self.alloc, emitted, "return -1;", "{ Py_DECREF(_attr); return -1; }");
+        defer self.alloc.free(released);
+        self.out.shrinkRetainingCapacity(start);
+        try self.out.appendSlice(self.alloc, released);
     }
 
     fn write(self: *CGen, s: []const u8) !void {
@@ -161,6 +180,50 @@ const CGen = struct {
         try self.structs.append(self.alloc, s);
     }
 
+    fn addUnion(self: *CGen, u: *const ir.Union) anyerror!void {
+        const gop = try self.seen_unions.getOrPut(self.alloc, u.qualified_name);
+        if (gop.found_existing) return;
+        for (u.cases) |cas| try self.collectTypeRefDeps(cas.type_ref);
+        try self.unions.append(self.alloc, u);
+    }
+
+    /// A `long double` crosses inside structs, unions and sequences, as
+    /// `zidl_cdr.Float128`; the parameter, result and attribute glue
+    /// doesn't convert one on its own yet.
+    fn rejectBareLongDouble(self: *CGen, tr: ir.TypeRef, owner: []const u8, what: []const u8) anyerror!void {
+        const r = cdr_skip.resolveAlias(tr);
+        if (r != .base or r.base != .long_double) return;
+        try self.opts.unsupportedMember("Python", owner, what, "the C ABI does not pass a long double on its own yet; put it in a struct", error.UnsupportedInterfaceType);
+    }
+
+    /// An operation's parameter and result types: refuses a bare `long
+    /// double`, notes one held in a sequence, and collects what they name.
+    fn collectOpLongDoubleDeps(self: *CGen, iface: *const ir.Interface, op: *const ir.Operation) anyerror!void {
+        try self.rejectBareLongDoubleOp(iface, op);
+        if (op.return_type) |rt| {
+            self.noteLongDouble(rt);
+            try self.collectTypeRefDeps(rt);
+        }
+        for (op.params) |p| {
+            self.noteLongDouble(p.type_ref);
+            try self.collectTypeRefDeps(p.type_ref);
+        }
+    }
+
+    /// A type converted in place (an anonymous sequence) rather than through
+    /// a collected struct, union or sequence typedef still needs the
+    /// binary128 helpers.
+    fn noteLongDouble(self: *CGen, tr: ir.TypeRef) void {
+        if (holdsLongDouble(tr)) self.direct_long_double = true;
+    }
+
+    fn rejectBareLongDoubleOp(self: *CGen, iface: *const ir.Interface, op: *const ir.Operation) anyerror!void {
+        const owner = try std.fmt.allocPrint(self.alloc, "{s}::{s}", .{ iface.qualified_name, op.name });
+        defer self.alloc.free(owner);
+        if (op.return_type) |rt| try self.rejectBareLongDouble(rt, owner, "result");
+        for (op.params) |p| try self.rejectBareLongDouble(p.type_ref, owner, p.name);
+    }
+
     fn addSeqTypedef(self: *CGen, t: *const ir.Typedef) anyerror!void {
         const gop = try self.seen_seqs.getOrPut(self.alloc, t.qualified_name);
         if (gop.found_existing) return;
@@ -172,6 +235,7 @@ const CGen = struct {
         switch (tr) {
             .named => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
+                .union_ => |u| try self.addUnion(u),
                 .typedef => |t| {
                     if (t.type_ref == .sequence and t.dimensions.len == 0) {
                         try self.addSeqTypedef(t);
@@ -203,17 +267,13 @@ const CGen = struct {
             var ops = std.ArrayListUnmanaged(*const ir.Operation).empty;
             defer ops.deinit(self.alloc);
             try collectAllInterfaceOps(self.alloc, iface, &ops);
-            for (ops.items) |op| {
-                if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
+            for (ops.items) |op| try self.collectOpLongDoubleDeps(iface, op);
+            for (iface.attributes) |attr| {
+                try self.rejectBareLongDouble(attr.type_ref, iface.qualified_name, attr.name);
+                self.noteLongDouble(attr.type_ref);
             }
-            for (iface.constructors) |*op| {
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
-            for (iface.statics) |*op| {
-                if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
+            for (iface.constructors) |*op| try self.collectOpLongDoubleDeps(iface, op);
+            for (iface.statics) |*op| try self.collectOpLongDoubleDeps(iface, op);
         }
         var cb_i: usize = 0;
         while (cb_i < self.callbacks.items.len) : (cb_i += 1) {
@@ -221,9 +281,7 @@ const CGen = struct {
             var ops = std.ArrayListUnmanaged(*const ir.Operation).empty;
             defer ops.deinit(self.alloc);
             try collectAllInterfaceOps(self.alloc, cb, &ops);
-            for (ops.items) |op| {
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
+            for (ops.items) |op| try self.collectOpLongDoubleDeps(cb, op);
         }
 
         try self.emitPreamble();
@@ -232,6 +290,7 @@ const CGen = struct {
         try self.emitSeqForwardDecls();
         try self.emitFamilyResolvers();
         try self.emitStructMarshalers();
+        try self.emitUnionMarshalers();
         try self.emitSeqMarshalers();
         try self.emitCallbackTrampolines();
         try self.emitInterfaceWrappers();
@@ -897,14 +956,64 @@ const CGen = struct {
     }
 
     fn emitStructForwardDecls(self: *CGen) !void {
-        for (self.structs.items) |s| {
-            const cn = try self.cName(s.qualified_name);
-            defer self.alloc.free(cn);
-            try self.print("ZIDL_PY_UNUSED static int _zidl_py_to_{s}(PyObject *py, {s} *out);\n", .{ cn, cn });
-            try self.print("ZIDL_PY_UNUSED static int _zidl_py_from_{s}(const {s} *in, PyObject *py);\n", .{ cn, cn });
-            try self.print("ZIDL_PY_UNUSED static void _zidl_py_cleanup_{s}({s} *v);\n", .{ cn, cn });
-        }
-        try self.write("\n");
+        for (self.structs.items) |s| try self.emitMarshalerForwardDecls(s.qualified_name);
+        for (self.unions.items) |u| try self.emitMarshalerForwardDecls(u.qualified_name);
+        if (!self.usesLongDouble()) return self.write("\n");
+        try self.write(
+            \\/* binary128 crosses as zidl_cdr.Float128: 16 bytes, most significant first. */
+            \\ZIDL_PY_UNUSED static int _zidl_py_to_f128(PyObject *o, ZidlFloat128 *out) {
+            \\    if (!PyBytes_Check(o) || PyBytes_Size(o) != 16) {
+            \\        PyErr_SetString(PyExc_TypeError, "long double must be a 16-byte zidl_cdr.Float128");
+            \\        return -1;
+            \\    }
+            \\    memcpy(out->bytes, PyBytes_AsString(o), 16);
+            \\    return 0;
+            \\}
+            \\ZIDL_PY_UNUSED static PyObject *_zidl_py_from_f128(const ZidlFloat128 *v) {
+            \\    static PyObject *cls = NULL;
+            \\    if (!cls) {
+            \\        PyObject *m = PyImport_ImportModule("zidl_cdr");
+            \\        if (!m) return NULL;
+            \\        cls = PyObject_GetAttrString(m, "Float128");
+            \\        Py_DECREF(m);
+            \\        if (!cls) return NULL;
+            \\    }
+            \\    PyObject *b = PyBytes_FromStringAndSize((const char *)v->bytes, 16);
+            \\    if (!b) return NULL;
+            \\    PyObject *r = PyObject_CallFunctionObjArgs(cls, b, NULL);
+            \\    Py_DECREF(b);
+            \\    return r;
+            \\}
+            \\
+            \\
+        );
+    }
+
+    /// Whether any type this module marshals holds a `long double`. Named
+    /// types it holds are collected themselves, so direct members suffice.
+    fn usesLongDouble(self: *const CGen) bool {
+        if (self.direct_long_double) return true;
+        for (self.structs.items) |s| for (s.members) |m| if (holdsLongDouble(m.type_ref)) return true;
+        for (self.unions.items) |u| for (u.cases) |cas| if (holdsLongDouble(cas.type_ref)) return true;
+        for (self.seq_typedefs.items) |t| if (holdsLongDouble(t.type_ref)) return true;
+        return false;
+    }
+
+    fn holdsLongDouble(tr: ir.TypeRef) bool {
+        return switch (tr) {
+            .base => |b| b == .long_double,
+            .sequence => |seq| holdsLongDouble(seq.element.*),
+            .named => |td| td == .typedef and holdsLongDouble(td.typedef.type_ref),
+            else => false,
+        };
+    }
+
+    fn emitMarshalerForwardDecls(self: *CGen, qname: []const u8) !void {
+        const cn = try self.cName(qname);
+        defer self.alloc.free(cn);
+        try self.print("ZIDL_PY_UNUSED static int _zidl_py_to_{s}(PyObject *py, {s} *out);\n", .{ cn, cn });
+        try self.print("ZIDL_PY_UNUSED static int _zidl_py_from_{s}(const {s} *in, PyObject *py);\n", .{ cn, cn });
+        try self.print("ZIDL_PY_UNUSED static void _zidl_py_cleanup_{s}({s} *v);\n", .{ cn, cn });
     }
 
     fn emitSeqForwardDecls(self: *CGen) !void {
@@ -1003,9 +1112,9 @@ const CGen = struct {
             try self.print("static int _zidl_py_to_{s}(PyObject *py, {s} *out) {{\n", .{ cn, cn });
             try self.print("    memset(out, 0, sizeof({s}));\n", .{cn});
             try self.write("    if (!py || py == Py_None) return 0;\n");
-            var opt_idx: usize = 0;
             for (fields) |f| {
                 const m = f.member.*;
+                const opt_idx = optionalBit(f);
                 const c_path = try cMemberAccess(self.alloc, f, "out->");
                 defer self.alloc.free(c_path);
                 const py_attr = try pyIdent(self.alloc, m.name);
@@ -1017,11 +1126,14 @@ const CGen = struct {
                     defer self.alloc.free(pres_path);
                     try self.write("        if (_attr != Py_None) {\n");
                     try self.print("            {s} |= (1ULL << {d});\n", .{ pres_path, opt_idx });
+                    const start = self.out.items.len;
                     try self.emitPyToField(m.type_ref, m.dimensions, "_attr", c_path, "            ");
+                    try self.releaseAttrOnFailure(start);
                     try self.write("        }\n");
-                    opt_idx += 1;
                 } else {
+                    const start = self.out.items.len;
                     try self.emitPyToField(m.type_ref, m.dimensions, "_attr", c_path, "        ");
+                    try self.releaseAttrOnFailure(start);
                 }
                 try self.write("        Py_DECREF(_attr);\n    }\n");
             }
@@ -1031,9 +1143,9 @@ const CGen = struct {
             try self.print("static int _zidl_py_from_{s}(const {s} *in, PyObject *py) {{\n", .{ cn, cn });
             try self.write("    (void)in; (void)py;\n");
             try self.write("    if (!py || py == Py_None) return 0;\n");
-            var fopt_idx: usize = 0;
             for (fields) |f| {
                 const m = f.member.*;
+                const fopt_idx = optionalBit(f);
                 const c_path = try cMemberAccess(self.alloc, f, "in->");
                 defer self.alloc.free(c_path);
                 const py_attr = try pyIdent(self.alloc, m.name);
@@ -1047,7 +1159,6 @@ const CGen = struct {
                     try self.write("        } else {\n");
                     try self.emitFieldToPy(m.type_ref, m.dimensions, c_path, "_val", "            ");
                     try self.write("        }\n");
-                    fopt_idx += 1;
                 } else {
                     try self.emitFieldToPy(m.type_ref, m.dimensions, c_path, "_val", "        ");
                 }
@@ -1066,6 +1177,111 @@ const CGen = struct {
                 const c_path = try cMemberAccess(self.alloc, f, "v->");
                 defer self.alloc.free(c_path);
                 try self.emitCleanupField(m.type_ref, m.dimensions, c_path, "    ");
+            }
+            try self.write("}\n\n");
+        }
+    }
+
+    /// `expr` (the C discriminant) selects `cas`, as C reads the union.
+    fn unionCaseCondition(self: *CGen, u: *const ir.Union, cas: ir.UnionCase, expr: []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.alloc);
+        const is_default = cas.labels.len == 0 or for (cas.labels) |l| {
+            if (l == .default) break true;
+        } else false;
+        if (is_default) {
+            for (u.cases) |other| {
+                if (std.mem.eql(u8, other.name, cas.name)) continue;
+                for (other.labels) |l| {
+                    if (l == .default) continue;
+                    if (out.items.len > 0) try out.appendSlice(self.alloc, " && ");
+                    try out.print(self.alloc, "({s}) != {d}", .{ expr, try unionLabelValue(u, l) });
+                }
+            }
+            if (out.items.len == 0) try out.appendSlice(self.alloc, "1");
+        } else for (cas.labels) |l| {
+            if (out.items.len > 0) try out.appendSlice(self.alloc, " || ");
+            try out.print(self.alloc, "({s}) == {d}", .{ expr, try unionLabelValue(u, l) });
+        }
+        return out.toOwnedSlice(self.alloc);
+    }
+
+    fn unionLabelValue(u: *const ir.Union, label: ir.UnionLabel) !i128 {
+        return switch (label) {
+            .integer => |v| v,
+            .boolean => |b| @intFromBool(b),
+            .enumerator => |name| blk: {
+                const disc = cdr_skip.resolveAlias(u.discriminant);
+                if (disc == .named and disc.named == .enum_) {
+                    for (disc.named.enum_.enumerators) |e| if (std.mem.eql(u8, e.name, name)) break :blk @intCast(e.value);
+                }
+                return error.UnsupportedInterfaceType;
+            },
+            .default => unreachable,
+        };
+    }
+
+    /// A union crosses as C lays it out, `{ _d, _u }`; the Python object's
+    /// `_d` and `_value` slots carry the discriminant and the case's value.
+    fn emitUnionMarshalers(self: *CGen) !void {
+        for (self.unions.items) |u| {
+            const cn = try self.cName(u.qualified_name);
+            defer self.alloc.free(cn);
+
+            try self.print("static int _zidl_py_to_{s}(PyObject *py, {s} *out) {{\n", .{ cn, cn });
+            try self.print("    memset(out, 0, sizeof({s}));\n", .{cn});
+            try self.write("    if (!py || py == Py_None) return 0;\n");
+            try self.write("    {\n        PyObject *_attr = PyObject_GetAttrString(py, \"_d\");\n        if (!_attr) return -1;\n");
+            const d_start = self.out.items.len;
+            try self.emitPyToValue(u.discriminant, "_attr", "out->_d", "        ");
+            try self.releaseAttrOnFailure(d_start);
+            try self.write("        Py_DECREF(_attr);\n    }\n");
+            try self.write("    PyObject *_attr = PyObject_GetAttrString(py, \"_value\");\n    if (!_attr) return -1;\n");
+            for (u.cases, 0..) |cas, i| {
+                const cond = try self.unionCaseCondition(u, cas, "out->_d");
+                defer self.alloc.free(cond);
+                const fname = cas.name;
+                const target = try std.fmt.allocPrint(self.alloc, "out->_u.{s}", .{fname});
+                defer self.alloc.free(target);
+                try self.print("    {s}if ({s}) {{\n", .{ if (i == 0) "" else "} else ", cond });
+                const start = self.out.items.len;
+                try self.emitPyToField(cas.type_ref, cas.dimensions, "_attr", target, "        ");
+                try self.releaseAttrOnFailure(start);
+            }
+            if (u.cases.len > 0) try self.write("    }\n");
+            try self.write("    Py_DECREF(_attr);\n    return 0;\n}\n\n");
+
+            try self.print("static int _zidl_py_from_{s}(const {s} *in, PyObject *py) {{\n", .{ cn, cn });
+            try self.write("    if (!py || py == Py_None) return 0;\n    PyObject *_val = NULL;\n");
+            try self.emitValueToPy(u.discriminant, "in->_d", "_val", "    ");
+            try self.write("    if (!_val) return -1;\n");
+            try self.write("    if (PyObject_SetAttrString(py, \"_d\", _val) < 0) { Py_DECREF(_val); return -1; }\n");
+            try self.write("    Py_DECREF(_val);\n    _val = NULL;\n");
+            for (u.cases, 0..) |cas, i| {
+                const cond = try self.unionCaseCondition(u, cas, "in->_d");
+                defer self.alloc.free(cond);
+                const fname = cas.name;
+                const src = try std.fmt.allocPrint(self.alloc, "in->_u.{s}", .{fname});
+                defer self.alloc.free(src);
+                try self.print("    {s}if ({s}) {{\n", .{ if (i == 0) "" else "} else ", cond });
+                try self.emitFieldToPy(cas.type_ref, cas.dimensions, src, "_val", "        ");
+            }
+            if (u.cases.len > 0) try self.write("    } else {\n        Py_INCREF(Py_None);\n        _val = Py_None;\n    }\n") else try self.write("    Py_INCREF(Py_None);\n    _val = Py_None;\n");
+            try self.write("    if (!_val) return -1;\n");
+            try self.write("    int _rc = PyObject_SetAttrString(py, \"_value\", _val);\n    Py_DECREF(_val);\n    return _rc < 0 ? -1 : 0;\n}\n\n");
+
+            try self.print("static void _zidl_py_cleanup_{s}({s} *v) {{\n    (void)v;\n", .{ cn, cn });
+            for (u.cases) |cas| {
+                if (cas.dimensions.len == 0 and !elemNeedsCleanup(cas.type_ref)) continue;
+                if (cas.dimensions.len > 0 and !elemNeedsCleanup(cas.type_ref)) continue;
+                const cond = try self.unionCaseCondition(u, cas, "v->_d");
+                defer self.alloc.free(cond);
+                const fname = cas.name;
+                const target = try std.fmt.allocPrint(self.alloc, "v->_u.{s}", .{fname});
+                defer self.alloc.free(target);
+                try self.print("    if ({s}) {{\n", .{cond});
+                try self.emitCleanupField(cas.type_ref, cas.dimensions, target, "        ");
+                try self.write("    }\n");
             }
             try self.write("}\n\n");
         }
@@ -1251,6 +1467,7 @@ const CGen = struct {
             .unsigned_long_long, .uint64 => try self.print("{s}{{ uint64_t _uv = 0; if (_zidl_py_to_u64_range({s}, UINT64_MAX, &_uv) < 0) {s} {s} = _uv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
             .float => try self.print("{s}{{ double _fv = PyFloat_AsDouble({s}); if (PyErr_Occurred()) {s} {s} = (float)_fv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
             .double => try self.print("{s}{{ double _fv = PyFloat_AsDouble({s}); if (PyErr_Occurred()) {s} {s} = _fv; }}\n", .{ pad, py_expr, err_stmt, c_target }),
+            .long_double => try self.print("{s}if (_zidl_py_to_f128({s}, &({s})) < 0) {s}\n", .{ pad, py_expr, c_target, err_stmt }),
             else => return error.UnsupportedInterfaceType,
         }
     }
@@ -1293,8 +1510,8 @@ const CGen = struct {
                     const max_u: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
                     try self.print("{s}{{ uint64_t _bv = 0; if (_zidl_py_to_u64_range({s}, {d}ULL, &_bv) < 0) return -1; {s} = ({s})_bv; }}\n", .{ pad, py_expr, max_u, c_target, cn });
                 },
-                .struct_ => |s| {
-                    const cn = try self.cName(s.qualified_name);
+                .struct_, .union_ => {
+                    const cn = try self.cName(ir.typeDeclQualifiedName(td));
                     defer self.alloc.free(cn);
                     try self.print("{s}if (_zidl_py_to_{s}({s}, &({s})) < 0) return -1;\n", .{ pad, cn, py_expr, c_target });
                 },
@@ -1418,17 +1635,23 @@ const CGen = struct {
                 .char => try self.print("{s}{s} = _zidl_py_from_char((char)({s}));\n", .{ pad, py_out, c_expr }),
                 .wchar => try self.print("{s}{s} = _zidl_py_from_wchar((uint16_t)({s}));\n", .{ pad, py_out, c_expr }),
                 .float, .double => try self.print("{s}{s} = PyFloat_FromDouble((double)({s}));\n", .{ pad, py_out, c_expr }),
+                .long_double => try self.print("{s}{s} = _zidl_py_from_f128(&({s}));\n", .{ pad, py_out, c_expr }),
                 else => return error.UnsupportedInterfaceType,
             },
-            .string => try self.print("{s}{s} = PyUnicode_FromString(({s}) ? ({s}) : \"\");\n", .{ pad, py_out, c_expr, c_expr }),
+            // C holds a bounded string inline, as `char[N + 1]`: never NULL.
+            .string => |bound| if (bound != null)
+                try self.print("{s}{s} = PyUnicode_FromString({s});\n", .{ pad, py_out, c_expr })
+            else
+                try self.print("{s}{s} = PyUnicode_FromString(({s}) ? ({s}) : \"\");\n", .{ pad, py_out, c_expr, c_expr }),
             .wstring => try self.print("{s}{s} = _zidl_py_from_wstring({s});\n", .{ pad, py_out, c_expr }),
             .named => |td| switch (td) {
                 .enum_ => |e| try self.print("{s}{s} = _zidl_py_wrap_enum(\"{s}\", (long long)({s}));\n", .{ pad, py_out, e.qualified_name, c_expr }),
                 .bitmask => |bm| try self.print("{s}{s} = _zidl_py_wrap_enum(\"{s}\", (long long)({s}));\n", .{ pad, py_out, bm.qualified_name, c_expr }),
-                .struct_ => |s| {
-                    const cn = try self.cName(s.qualified_name);
+                .struct_, .union_ => {
+                    const qname = ir.typeDeclQualifiedName(td);
+                    const cn = try self.cName(qname);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s} = _zidl_py_new_struct(\"{s}\");\n{s}if ({s} && _zidl_py_from_{s}(&({s}), {s}) < 0) {{ Py_DECREF({s}); {s} = NULL; }}\n", .{ pad, py_out, s.qualified_name, pad, py_out, cn, c_expr, py_out, py_out, py_out });
+                    try self.print("{s}{s} = _zidl_py_new_struct(\"{s}\");\n{s}if ({s} && _zidl_py_from_{s}(&({s}), {s}) < 0) {{ Py_DECREF({s}); {s} = NULL; }}\n", .{ pad, py_out, qname, pad, py_out, cn, c_expr, py_out, py_out, py_out });
                 },
                 .interface => |iface| {
                     const tag = try self.emitResolveTagExpr(iface, c_expr);
@@ -1506,8 +1729,8 @@ const CGen = struct {
                 }
             },
             .named => |td| switch (td) {
-                .struct_ => |s| {
-                    const cn = try self.cName(s.qualified_name);
+                .struct_, .union_ => {
+                    const cn = try self.cName(ir.typeDeclQualifiedName(td));
                     defer self.alloc.free(cn);
                     try self.print("{s}_zidl_py_cleanup_{s}(&({s}));\n", .{ pad, cn, c_expr });
                 },
@@ -1547,7 +1770,7 @@ const CGen = struct {
             .wstring => |b| b == null,
             .sequence => true,
             .named => |td| switch (td) {
-                .struct_ => true,
+                .struct_, .union_ => true,
                 .typedef => |t| elemNeedsCleanup(t.type_ref),
                 else => false,
             },
@@ -2284,7 +2507,7 @@ const CGen = struct {
                 .unsigned_long_long, .uint64 => "uint64_t",
                 .float => "float",
                 .double => "double",
-                .long_double => "long double",
+                .long_double => "ZidlFloat128",
                 else => return error.UnsupportedInterfaceType,
             }),
             .string => self.alloc.dupe(u8, "char *"),
@@ -2349,9 +2572,11 @@ fn collectAllInterfaceOps(
     }
 }
 
+/// A struct or union: both cross by pointer to their C layout, with
+/// `_zidl_py_to_`, `_from_` and `_cleanup_` marshalers.
 fn isStructTypeRef(tr: ir.TypeRef) bool {
     const r = cdr_skip.resolveAlias(tr);
-    return r == .named and r.named == .struct_;
+    return r == .named and (r.named == .struct_ or r.named == .union_);
 }
 
 fn isSeqTypedef(tr: ir.TypeRef) bool {
@@ -2375,6 +2600,16 @@ fn cMemberAccess(alloc: std.mem.Allocator, field: canonical.Field, prefix: []con
     for (0..field.base_depth) |_| try out.appendSlice(alloc, "_base.");
     try out.appendSlice(alloc, field.member.name);
     return out.toOwnedSlice(alloc);
+}
+
+/// The member's bit in its own struct's `_present`, as the C header
+/// numbers it: each struct in a base chain counts only its own optionals.
+fn optionalBit(field: canonical.Field) usize {
+    var bit: usize = 0;
+    for (field.owner.members[0..field.index]) |m| {
+        if (m.annotations.is_optional) bit += 1;
+    }
+    return bit;
 }
 
 fn cPresentAccess(alloc: std.mem.Allocator, field: canonical.Field, prefix: []const u8) ![]u8 {
@@ -2559,6 +2794,74 @@ test "python_capi: comprehensive C-ABI marshaling, imported types, and cdr alloc
     try testing.expect(std.mem.indexOf(u8, out.items, "_zidl_py_to_Dep_Bytes") != null);
     try testing.expect(std.mem.indexOf(u8, out.items, "_zidl_py_cb_Api_MyListener_on_event") != null);
     try testing.expect(std.mem.indexOf(u8, out.items, "api_init_hook") != null);
+}
+
+test "python_capi: unions cross through their _d and _value slots" {
+    // test/integration/c_abi_mirrors round-trips these through a Zig provider.
+    const code = try genCExt(testing.allocator,
+        \\module M {
+        \\    enum K { KA, KB };
+        \\    union U switch (K) { case KA: long a; case KB: long double q; };
+        \\    struct S { U u; sequence<U> us; };
+        \\    interface I { U f(in U val, inout S io); };
+        \\};
+    , .{ .input_stem = "u", .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "static int _zidl_py_to_M_U(PyObject *py, M_U *out) {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "PyObject_GetAttrString(py, \"_value\")") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "if ((out->_d) == 0) {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "} else if ((out->_d) == 1) {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_to_f128(_attr, &(out->_u.q))") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_new_struct(\"M::U\")") != null);
+}
+
+test "python_capi: a derived struct numbers its own optionals from bit 0" {
+    const code = try genCExt(testing.allocator,
+        \\module M {
+        \\    struct B { @optional long a; };
+        \\    struct D : B { @optional long b; };
+        \\    interface I { void f(in D d); };
+        \\};
+    , .{ .input_stem = "d", .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "out->_base._present |= (1ULL << 0);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "out->_present |= (1ULL << 0);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "(1ULL << 1)") == null);
+}
+
+test "python_capi: a long double on its own names what fails" {
+    const cases = [_]struct { source: []const u8, message: []const u8 }{
+        .{ .source = "module M { interface I { void f(in long double x); }; };", .message = "Python: M::I::f.x: the C ABI does not pass a long double on its own yet" },
+        .{ .source = "module M { interface I { long double f(); }; };", .message = "Python: M::I::f.result: the C ABI does not pass a long double on its own yet" },
+        .{ .source = "module M { interface I { attribute long double x; }; };", .message = "Python: M::I.x: the C ABI does not pass a long double on its own yet" },
+        // Statics and callbacks are refused as ordinary operations are.
+        .{ .source = "module M { interface I { @static void f(in long double x); }; };", .message = "Python: M::I::f.x: the C ABI does not pass a long double on its own yet" },
+        .{ .source = "module M { @callback interface L { void on_v(in long double x); }; interface I { void set_l(in L cb); }; };", .message = "Python: M::L::on_v.x: the C ABI does not pass a long double on its own yet" },
+    };
+    for (cases) |case| {
+        var diag: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer diag.deinit();
+        try testing.expectError(error.UnsupportedInterfaceType, genCExt(testing.allocator, case.source, .{
+            .input_stem = "bad",
+            .generate_interfaces = true,
+            .diagnostic = &diag.writer,
+        }));
+        testing.expect(std.mem.indexOf(u8, diag.written(), case.message) != null) catch |err| {
+            std.debug.print("diagnostic: {s}\n", .{diag.written()});
+            return err;
+        };
+    }
+}
+
+test "python_capi: a callback's sequence of long double gets the binary128 helpers" {
+    const out = try genCExt(testing.allocator,
+        \\module M {
+        \\    @callback interface L { void on_values(in sequence<long double> xs); };
+        \\    interface I { void set_l(in L cb); };
+        \\};
+    , .{ .input_stem = "cb", .generate_interfaces = true });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "static PyObject *_zidl_py_from_f128(") != null);
 }
 
 test "python_capi: unsupported C-ABI field and parameter types fail explicitly" {

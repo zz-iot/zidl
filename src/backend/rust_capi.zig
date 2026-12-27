@@ -247,10 +247,10 @@ pub fn emitEntityStruct(
 
 // ── Interface C-ABI validation (rejects unsupported C-ABI layouts before emit) ─
 
-pub fn validateInterfaces(alloc: std.mem.Allocator, spec: *const ir.Spec) !void {
+pub fn validateInterfaces(alloc: std.mem.Allocator, spec: *const ir.Spec, diagnostic: ?*std.Io.Writer) !void {
     var dummy = std.ArrayList(u8).empty;
     defer dummy.deinit(alloc);
-    const default_opts = interface.Options{ .input_stem = "" };
+    const default_opts = interface.Options{ .input_stem = "", .diagnostic = diagnostic };
     var gen = FfiGen{
         .alloc = alloc,
         .spec = spec,
@@ -291,6 +291,8 @@ const FfiGen = struct {
     interfaces: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
     callbacks: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
     seen_structs: std.StringHashMapUnmanaged(void) = .empty,
+    unions: std.ArrayListUnmanaged(*const ir.Union) = .empty,
+    seen_unions: std.StringHashMapUnmanaged(void) = .empty,
     seen_callbacks: std.StringHashMapUnmanaged(void) = .empty,
     seen_externs: std.StringHashMapUnmanaged(void) = .empty,
     loop_id: usize = 0,
@@ -300,6 +302,8 @@ const FfiGen = struct {
         self.interfaces.deinit(self.alloc);
         self.callbacks.deinit(self.alloc);
         self.seen_structs.deinit(self.alloc);
+        self.unions.deinit(self.alloc);
+        self.seen_unions.deinit(self.alloc);
         self.seen_callbacks.deinit(self.alloc);
         var it = self.seen_externs.keyIterator();
         while (it.next()) |k| self.alloc.free(k.*);
@@ -325,18 +329,27 @@ const FfiGen = struct {
     fn isCAbiTypeSupported(tr: ir.TypeRef, depth: usize) bool {
         if (depth >= 64) return false;
         return switch (tr) {
-            .base => |b| b != .long_double,
+            .base => |b| !isOpaqueBase(b),
             .string, .wstring => true,
             .fixed_pt, .map => false,
             .sequence => |seq| isCAbiTypeSupported(seq.element.*, depth + 1),
             .named => |td| switch (td) {
                 .struct_ => |s| isCAbiStructSupported(s, depth + 1),
+                .union_ => |u| isCAbiUnionSupported(u, depth + 1),
                 .typedef => |t| isCAbiTypeSupported(t.type_ref, depth + 1),
                 .interface => |iface| !ir.isCallbackInterface(iface),
                 .enum_, .bitmask, .native => true,
-                .union_, .bitset, .exception => false,
+                .bitset, .exception => false,
             },
         };
+    }
+
+    fn isCAbiUnionSupported(u: *const ir.Union, depth: usize) bool {
+        if (depth >= 64) return false;
+        for (u.cases) |cas| {
+            if (cas.annotations.is_external or !isCAbiTypeSupported(cas.type_ref, depth + 1)) return false;
+        }
+        return true;
     }
 
     fn isCAbiStructSupported(s: *const ir.Struct, depth: usize) bool {
@@ -357,11 +370,13 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     // Emit C mirrors for supported standalone data structs so downstream
                     // files using `--rust-import-module` can import `C_<Struct>` / helpers.
-                    // Unsupported structs (e.g., containing union/map/bitset) are skipped
+                    // Unsupported structs (e.g., containing a map or bitset) are skipped
                     // here and rejected with error.UnsupportedRustCAbiType if any interface
                     // actually references them.
                     if (!imported and isCAbiStructSupported(s, 0)) try self.addStruct(s);
                 },
+                // Likewise for unions: a downstream file imports `C_<Union>` and its helpers.
+                .union_ => |u| if (!imported and isCAbiUnionSupported(u, 0)) try self.addUnion(u),
                 .interface => |iface| {
                     if (ir.isCallbackInterface(iface)) {
                         if (!imported) try self.addCallback(iface);
@@ -377,18 +392,56 @@ const FfiGen = struct {
     }
 
     fn collectInterfaceDeps(self: *FfiGen, iface: *const ir.Interface) anyerror!void {
-        for (iface.constructors) |op| try self.collectOpDeps(op);
-        for (iface.statics) |op| try self.collectOpDeps(op);
-        for (iface.operations) |op| try self.collectOpDeps(op);
-        for (iface.attributes) |attr| try self.collectTypeRefDeps(attr.type_ref);
+        for (iface.constructors) |op| try self.collectOpDeps(iface, op);
+        for (iface.statics) |op| try self.collectOpDeps(iface, op);
+        for (iface.operations) |op| try self.collectOpDeps(iface, op);
+        for (iface.attributes) |attr| {
+            try self.rejectBareLongDouble(attr.type_ref, iface.qualified_name, attr.name);
+            try self.rejectOpaque(attr.type_ref, iface.qualified_name, attr.name);
+            try self.collectTypeRefDeps(attr.type_ref);
+        }
         for (iface.bases) |b| {
             if (b == .interface) try self.collectInterfaceDeps(b.interface);
         }
     }
 
-    fn collectOpDeps(self: *FfiGen, op: ir.Operation) anyerror!void {
-        if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
-        for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
+    fn collectOpDeps(self: *FfiGen, iface: *const ir.Interface, op: ir.Operation) anyerror!void {
+        const owner = try std.fmt.allocPrint(self.alloc, "{s}::{s}", .{ iface.qualified_name, op.name });
+        defer self.alloc.free(owner);
+        if (op.return_type) |rt| {
+            try self.rejectBareLongDouble(rt, owner, "result");
+            try self.rejectOpaque(rt, owner, "result");
+            try self.collectTypeRefDeps(rt);
+        }
+        for (op.params) |p| {
+            try self.rejectBareLongDouble(p.type_ref, owner, p.name);
+            try self.rejectOpaque(p.type_ref, owner, p.name);
+            try self.collectTypeRefDeps(p.type_ref);
+        }
+    }
+
+    /// A `long double` crosses inside structs, unions and sequences, as
+    /// `CFloat128`; on its own it would cross by value, which the method,
+    /// attribute and callback glue doesn't convert yet.
+    fn rejectBareLongDouble(self: *FfiGen, tr: ir.TypeRef, owner: []const u8, what: []const u8) anyerror!void {
+        const resolved = cdr_skip.resolveAlias(tr);
+        if (resolved != .base or resolved.base != .long_double) return;
+        try self.opts.unsupportedMember("Rust", owner, what, "the C ABI does not pass a long double on its own yet; put it in a struct", error.UnsupportedRustCAbiType);
+    }
+
+    /// Rust holds `any`, `Object` and `ValueBase` as `()`, which has nothing
+    /// to put in the C ABI's `void *`.
+    fn isOpaqueBase(b: ast.BaseTypeSpec) bool {
+        return b == .any or b == .object or b == .value_base;
+    }
+
+    fn rejectOpaque(self: *FfiGen, tr: ir.TypeRef, owner: []const u8, what: []const u8) anyerror!void {
+        const resolved = cdr_skip.resolveAlias(tr);
+        switch (resolved) {
+            .base => |b| if (isOpaqueBase(b)) try self.opts.unsupportedMember("Rust", owner, what, "the C ABI does not pass any, Object or ValueBase yet", error.UnsupportedRustCAbiType),
+            .sequence => |seq| try self.rejectOpaque(seq.element.*, owner, what),
+            else => {},
+        }
     }
 
     fn addCallback(self: *FfiGen, cb: *const ir.Interface) anyerror!void {
@@ -397,7 +450,7 @@ const FfiGen = struct {
         for (cb.bases) |b| {
             if (b == .interface) try self.addCallback(b.interface);
         }
-        for (cb.operations) |op| try self.collectOpDeps(op);
+        for (cb.operations) |op| try self.collectOpDeps(cb, op);
         try self.callbacks.append(self.alloc, cb);
     }
 
@@ -407,24 +460,37 @@ const FfiGen = struct {
         if (s.base) |b| {
             if (b == .struct_) try self.addStruct(b.struct_);
         }
-        for (s.members) |m| try self.collectTypeRefDeps(m.type_ref);
+        for (s.members) |m| {
+            try self.rejectOpaque(m.type_ref, s.qualified_name, m.name);
+            try self.collectTypeRefDeps(m.type_ref);
+        }
         try self.structs.append(self.alloc, s);
+    }
+
+    fn addUnion(self: *FfiGen, u: *const ir.Union) anyerror!void {
+        const gop = try self.seen_unions.getOrPut(self.alloc, u.qualified_name);
+        if (gop.found_existing) return;
+        for (u.cases) |cas| {
+            if (cas.annotations.is_external) try self.opts.unsupportedMember("Rust", u.qualified_name, cas.name, "the C ABI does not support @external union cases yet", error.UnsupportedRustCAbiType);
+            try self.rejectOpaque(cas.type_ref, u.qualified_name, cas.name);
+            try self.collectTypeRefDeps(cas.type_ref);
+        }
+        try self.unions.append(self.alloc, u);
     }
 
     fn collectTypeRefDeps(self: *FfiGen, tr: ir.TypeRef) anyerror!void {
         switch (tr) {
-            .base => |b| {
-                if (b == .long_double) return error.UnsupportedRustCAbiType;
-            },
+            .base => {},
             .string, .wstring => {},
             .fixed_pt, .map => return error.UnsupportedRustCAbiType,
             .sequence => |seq| try self.collectTypeRefDeps(seq.element.*),
             .named => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
+                .union_ => |u| try self.addUnion(u),
                 .typedef => |t| try self.collectTypeRefDeps(t.type_ref),
                 .interface => |iface| if (ir.isCallbackInterface(iface)) try self.addCallback(iface),
                 .enum_, .bitmask, .native => {},
-                .union_, .bitset, .exception => return error.UnsupportedRustCAbiType,
+                .bitset, .exception => return error.UnsupportedRustCAbiType,
             },
         }
     }
@@ -471,7 +537,7 @@ const FfiGen = struct {
     fn cTypeNoDims(self: *const FfiGen, tr: ir.TypeRef) anyerror![]u8 {
         return switch (tr) {
             .base => |b| if (b == .long_double)
-                error.UnsupportedRustCAbiType
+                std.fmt.allocPrint(self.alloc, "{s}CFloat128", .{self.ffi_prefix})
             else
                 self.alloc.dupe(u8, rustBaseCType(b)),
             .string => |bound| if (bound) |n|
@@ -503,7 +569,12 @@ const FfiGen = struct {
                     break :blk std.fmt.allocPrint(self.alloc, "{s}C_{s}", .{ self.ffi_prefix, cn });
                 } else self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
                 .native => self.alloc.dupe(u8, "*mut ::core::ffi::c_void"),
-                .union_, .bitset, .exception => error.UnsupportedRustCAbiType,
+                .union_ => |u| blk: {
+                    const cn = try cName(self.alloc, self.opts, u.qualified_name);
+                    defer self.alloc.free(cn);
+                    break :blk std.fmt.allocPrint(self.alloc, "{s}C_{s}", .{ self.ffi_prefix, cn });
+                },
+                .bitset, .exception => error.UnsupportedRustCAbiType,
             },
         };
     }
@@ -571,6 +642,13 @@ const FfiGen = struct {
             \\        pub const fn empty() -> Self {
             \\            Self { _maximum: 0, _length: 0, _buffer: ::core::ptr::null_mut(), _release: false }
             \\        }
+            \\    }
+            \\
+            \\    /// C's `ZidlFloat128`: binary128, most significant byte first.
+            \\    #[repr(C)]
+            \\    #[derive(Copy, Clone, Debug)]
+            \\    pub struct CFloat128 {
+            \\        pub bytes: [u8; 16],
             \\    }
             \\
         );
@@ -1101,6 +1179,22 @@ const FfiGen = struct {
             }
         }
 
+        // Unions' #[repr(C)] mirrors (`{ _d, _u }`, as C lays them out) and marshalers.
+        for (self.unions.items) |u| {
+            if (try self.importedFfiPath(u.qualified_name)) |imp_ffi| {
+                defer self.alloc.free(imp_ffi);
+                const cn = try cName(self.alloc, self.opts, u.qualified_name);
+                defer self.alloc.free(cn);
+                try self.print(
+                    "    pub use {s}::{{C_{s}, C_{s}__u, to_c_{s}, from_c_{s}, free_c_{s}}};\n",
+                    .{ imp_ffi, cn, cn, cn, cn, cn },
+                );
+            } else {
+                try self.emitCUnion(u);
+                try self.emitCUnionMarshalers(u);
+            }
+        }
+
         // Emit #[repr(C)] callback listener structs and panic-safe trampolines
         for (self.callbacks.items) |cb| {
             if (try self.importedFfiPath(cb.qualified_name)) |imp_ffi| {
@@ -1233,7 +1327,153 @@ const FfiGen = struct {
         try self.write("    }\n");
     }
 
+    fn emitCUnion(self: *FfiGen, u: *const ir.Union) !void {
+        const cn = try cName(self.alloc, self.opts, u.qualified_name);
+        defer self.alloc.free(cn);
+        const disc = try self.cTypeForTypeRef(u.discriminant, &.{});
+        defer self.alloc.free(disc);
+        try self.write("\n    #[repr(C)]\n    #[derive(Copy, Clone)]\n");
+        try self.print("    pub union C_{s}__u {{\n", .{cn});
+        for (u.cases) |cas| {
+            const fname = try rust.escapeIdentPub(self.alloc, cas.name);
+            defer self.alloc.free(fname);
+            const cty = try self.cTypeForTypeRef(cas.type_ref, cas.dimensions);
+            defer self.alloc.free(cty);
+            try self.print("        pub {s}: {s},\n", .{ fname, cty });
+        }
+        try self.write("    }\n");
+        try self.write("\n    #[repr(C)]\n    #[derive(Copy, Clone)]\n");
+        try self.print("    pub struct C_{s} {{\n        pub _d: {s},\n        pub _u: C_{s}__u,\n    }}\n", .{ cn, disc, cn });
+    }
+
+    /// `expr` (a C discriminant value) selects `cas`, as C reads the union.
+    fn cUnionCaseCondition(self: *FfiGen, u: *const ir.Union, cas: ir.UnionCase, expr: []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.alloc);
+        const is_default = cas.labels.len == 0 or for (cas.labels) |l| {
+            if (l == .default) break true;
+        } else false;
+        if (is_default) {
+            for (u.cases) |other| {
+                if (std.mem.eql(u8, other.name, cas.name)) continue;
+                for (other.labels) |l| {
+                    if (l == .default) continue;
+                    const lit = try self.cUnionLabel(u, l);
+                    defer self.alloc.free(lit);
+                    if (out.items.len > 0) try out.appendSlice(self.alloc, " && ");
+                    try out.print(self.alloc, "{s} != {s}", .{ expr, lit });
+                }
+            }
+            if (out.items.len == 0) try out.appendSlice(self.alloc, "true");
+        } else for (cas.labels) |l| {
+            const lit = try self.cUnionLabel(u, l);
+            defer self.alloc.free(lit);
+            if (out.items.len > 0) try out.appendSlice(self.alloc, " || ");
+            try out.print(self.alloc, "{s} == {s}", .{ expr, lit });
+        }
+        return out.toOwnedSlice(self.alloc);
+    }
+
+    /// A label as a value of the C discriminant's type.
+    fn cUnionLabel(self: *FfiGen, u: *const ir.Union, label: ir.UnionLabel) ![]u8 {
+        const disc = cdr_skip.resolveAlias(u.discriminant);
+        const value: i128 = switch (label) {
+            .integer => |v| v,
+            .boolean => |b| @intFromBool(b),
+            .enumerator => |name| blk: {
+                if (disc == .named and disc.named == .enum_) {
+                    for (disc.named.enum_.enumerators) |e| if (std.mem.eql(u8, e.name, name)) break :blk @intCast(e.value);
+                }
+                return error.UnsupportedRustCAbiType;
+            },
+            .default => unreachable,
+        };
+        if (disc == .base and disc.base == .boolean) return self.alloc.dupe(u8, if (value != 0) "true" else "false");
+        const cty = try self.cTypeForTypeRef(u.discriminant, &.{});
+        defer self.alloc.free(cty);
+        // Primitive integer types take a literal suffix; anything else a cast.
+        if (std.mem.indexOfScalar(u8, cty, ':') == null) return std.fmt.allocPrint(self.alloc, "{d}{s}", .{ value, cty });
+        return std.fmt.allocPrint(self.alloc, "({d} as {s})", .{ value, cty });
+    }
+
+    fn emitCUnionMarshalers(self: *FfiGen, u: *const ir.Union) !void {
+        const cn = try cName(self.alloc, self.opts, u.qualified_name);
+        defer self.alloc.free(cn);
+        const rty = try self.rustPathFromFfi(u.qualified_name);
+        defer self.alloc.free(rty);
+
+        // to_c_<cn>: the case is the one C will read, by the discriminant.
+        try self.print("\n    pub unsafe fn to_c_{s}(src: &{s}) -> ::core::result::Result<C_{s}, ()> {{\n", .{ cn, rty, cn });
+        try self.print("        let mut dst: C_{s} = ::core::mem::zeroed();\n", .{cn});
+        try self.emitAssignToC(u.discriminant, &.{}, "dst._d", "src.d", "        ");
+        try self.write("        let _res: ::core::result::Result<(), ()> = (|| {\n");
+        for (u.cases, 0..) |cas, i| {
+            const fname = try rust.escapeIdentPub(self.alloc, cas.name);
+            defer self.alloc.free(fname);
+            const cond = try self.cUnionCaseCondition(u, cas, "dst._d");
+            defer self.alloc.free(cond);
+            const dst_expr = try std.fmt.allocPrint(self.alloc, "dst._u.{s}", .{fname});
+            defer self.alloc.free(dst_expr);
+            try self.print("            {s}if {s} {{\n", .{ if (i == 0) "" else "} else ", cond });
+            try self.print("                let {s}Value::{s}(ref _v) = src.value else {{ return Err(()); }};\n", .{ rty, fname });
+            try self.emitAssignToC(cas.type_ref, cas.dimensions, dst_expr, "(*_v)", "                ");
+        }
+        if (u.cases.len > 0) try self.write("            }\n");
+        try self.write("            Ok(())\n        })();\n");
+        try self.write("        if _res.is_err() {\n");
+        try self.print("            free_c_{s}(&mut dst);\n", .{cn});
+        try self.write("            return Err(());\n        }\n        Ok(dst)\n    }\n");
+
+        // from_c_<cn>
+        try self.print("\n    pub unsafe fn from_c_{s}(src: &C_{s}) -> {s} {{\n", .{ cn, cn, rty });
+        try self.emitAssignFromC(u.discriminant, &.{}, "_d", "src._d", "        ", true);
+        try self.write("        let value = ");
+        for (u.cases) |cas| {
+            const fname = try rust.escapeIdentPub(self.alloc, cas.name);
+            defer self.alloc.free(fname);
+            const cond = try self.cUnionCaseCondition(u, cas, "src._d");
+            defer self.alloc.free(cond);
+            const src_expr = try std.fmt.allocPrint(self.alloc, "src._u.{s}", .{fname});
+            defer self.alloc.free(src_expr);
+            try self.print("if {s} {{\n", .{cond});
+            try self.emitAssignFromC(cas.type_ref, cas.dimensions, "_v", src_expr, "            ", true);
+            try self.print("            {s}Value::{s}(_v)\n        }} else ", .{ rty, fname });
+        }
+        try self.print("{{ {s}Value::None }};\n", .{rty});
+        try self.print("        {s} {{ d: _d, value }}\n    }}\n", .{rty});
+
+        // free_c_<cn>
+        try self.print("\n    pub unsafe fn free_c_{s}(val: &mut C_{s}) {{\n", .{ cn, cn });
+        for (u.cases) |cas| {
+            if (!cValueNeedsFree(cas.type_ref)) continue;
+            const fname = try rust.escapeIdentPub(self.alloc, cas.name);
+            defer self.alloc.free(fname);
+            const cond = try self.cUnionCaseCondition(u, cas, "val._d");
+            defer self.alloc.free(cond);
+            const expr = try std.fmt.allocPrint(self.alloc, "val._u.{s}", .{fname});
+            defer self.alloc.free(expr);
+            try self.print("        if {s} {{\n", .{cond});
+            try self.emitFreeCValue(cas.type_ref, cas.dimensions, expr, "            ");
+            try self.write("        }\n");
+        }
+        try self.write("    }\n");
+    }
+
     fn emitToCBase(self: *FfiGen, base: *const ir.Struct, dst_base: []const u8, src_var: []const u8) anyerror!void {
+        if (try self.importedFfiPath(base.qualified_name)) |imp_ffi| {
+            defer self.alloc.free(imp_ffi);
+            // Each file declares its own `CSeq` and `CFloat128`: a base from
+            // another file is built as its own Rust value and converted by
+            // that file, into that file's C types.
+            const path = try self.rustPathFromFfi(base.qualified_name);
+            defer self.alloc.free(path);
+            const cn = try cName(self.alloc, self.opts, base.qualified_name);
+            defer self.alloc.free(cn);
+            try self.print("        {{\n            let _base = {s} {{\n", .{path});
+            try self.emitBaseFieldClones(base, src_var);
+            try self.print("            }};\n            {s} = to_c_{s}(&_base)?;\n        }}\n", .{ dst_base, cn });
+            return;
+        }
         if (base.base) |parent| {
             if (parent == .struct_) {
                 const sub = try std.fmt.allocPrint(self.alloc, "{s}._base", .{dst_base});
@@ -1258,6 +1498,19 @@ const FfiGen = struct {
             } else {
                 try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "        ");
             }
+        }
+    }
+
+    /// The fields of Rust struct `s` (its bases' first, as Rust flattens
+    /// them), each cloned from `src_var`'s.
+    fn emitBaseFieldClones(self: *FfiGen, s: *const ir.Struct, src_var: []const u8) anyerror!void {
+        if (s.base) |parent| {
+            if (parent == .struct_) try self.emitBaseFieldClones(parent.struct_, src_var);
+        }
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            try self.print("                {s}: {s}.{s}.clone(),\n", .{ fname, src_var, fname });
         }
     }
 
@@ -1321,6 +1574,8 @@ const FfiGen = struct {
             .base => |b| {
                 if (b == .char) {
                     try self.print("{s}{s} = {s} as ::core::ffi::c_char;\n", .{ pad, dst, src });
+                } else if (b == .long_double) {
+                    try self.print("{s}{s} = {s}CFloat128 {{ bytes: {s}.0 }};\n", .{ pad, dst, fp, src });
                 } else {
                     try self.print("{s}{s} = {s};\n", .{ pad, dst, src });
                 }
@@ -1377,6 +1632,11 @@ const FfiGen = struct {
                     defer self.alloc.free(cn);
                     try self.print("{s}{s} = {s}to_c_{s}(&{s})?;\n", .{ pad, dst, fp, cn, src });
                 },
+                .union_ => |un| {
+                    const cn = try cName(self.alloc, self.opts, un.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}{s} = {s}to_c_{s}(&{s})?;\n", .{ pad, dst, fp, cn, src });
+                },
                 .interface => |iface| if (!ir.isCallbackInterface(iface)) {
                     try self.print("{s}{s} = {s}.raw_handle();\n", .{ pad, dst, src });
                 } else return error.UnsupportedRustCAbiType,
@@ -1426,6 +1686,8 @@ const FfiGen = struct {
             .base => |b| {
                 if (b == .char) {
                     try self.print("{s}{s}{s} = {s} as u8;\n", .{ pad, kw, dst, src });
+                } else if (b == .long_double) {
+                    try self.print("{s}{s}{s} = ::zidl_cdr::Float128({s}.bytes);\n", .{ pad, kw, dst, src });
                 } else {
                     try self.print("{s}{s}{s} = {s};\n", .{ pad, kw, dst, src });
                 }
@@ -1482,6 +1744,11 @@ const FfiGen = struct {
                 },
                 .struct_ => |s| {
                     const cn = try cName(self.alloc, self.opts, s.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}{s}{s} = {s}from_c_{s}(&{s});\n", .{ pad, kw, dst, fp, cn, src });
+                },
+                .union_ => |un| {
+                    const cn = try cName(self.alloc, self.opts, un.qualified_name);
                     defer self.alloc.free(cn);
                     try self.print("{s}{s}{s} = {s}from_c_{s}(&{s});\n", .{ pad, kw, dst, fp, cn, src });
                 },
@@ -1558,6 +1825,11 @@ const FfiGen = struct {
                     defer self.alloc.free(cn);
                     try self.print("{s}{s}free_c_{s}(&mut {s});\n", .{ pad, fp, cn, expr });
                 },
+                .union_ => |un| {
+                    const cn = try cName(self.alloc, self.opts, un.qualified_name);
+                    defer self.alloc.free(cn);
+                    try self.print("{s}{s}free_c_{s}(&mut {s});\n", .{ pad, fp, cn, expr });
+                },
                 else => {},
             },
             else => {},
@@ -1576,6 +1848,9 @@ const FfiGen = struct {
                     for (s.members) |m| if (cValueNeedsFree(m.type_ref)) break :blk true;
                     break :blk false;
                 },
+                .union_ => |u| for (u.cases) |cas| {
+                    if (cValueNeedsFree(cas.type_ref)) break true;
+                } else false,
                 else => false,
             },
             else => false,
@@ -1700,10 +1975,11 @@ const FfiGen = struct {
                             defer self.alloc.free(bq);
                             try self.print("            let _a{d} = {s}::from_bits(_p{d});\n", .{ idx, bq, idx });
                         },
-                        .struct_ => |s| {
-                            const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                        .struct_, .union_ => {
+                            const qname = ir.typeDeclQualifiedName(td);
+                            const scn = try cName(self.alloc, self.opts, qname);
                             defer self.alloc.free(scn);
-                            const sq = try self.rustPathFromFfi(s.qualified_name);
+                            const sq = try self.rustPathFromFfi(qname);
                             defer self.alloc.free(sq);
                             try self.print("            let _a{d} = if _p{d}.is_null() {{ {s}::default() }} else {{ from_c_{s}(&*_p{d}) }};\n", .{ idx, idx, sq, scn, idx });
                         },
@@ -2185,7 +2461,8 @@ const Writer = struct {
                 .long_long, .int64 => "i64",
                 .unsigned_long_long, .uint64 => "u64",
                 .float => "f32",
-                .double, .long_double => "f64",
+                .double => "f64",
+                .long_double => "::zidl_cdr::Float128",
                 else => "()",
             }),
             .string, .wstring => self.alloc.dupe(u8, "::std::string::String"),
@@ -2499,7 +2776,7 @@ const Writer = struct {
                         .out => try self.printI("let mut _cp{d}: {s} = 0;\n", .{ idx, bitmaskCType(bm.annotations.bit_bound) }),
                         .inout => try self.printI("let mut _cp{d} = {s}.bits();\n", .{ idx, pname }),
                     },
-                    .struct_, .typedef => {
+                    .struct_, .union_, .typedef => {
                         const cty = try marshal.cTypeForTypeRef(p.type_ref, &.{});
                         defer self.alloc.free(cty);
                         try self.printI("let mut _cp{d}: {s} = unsafe {{ ::core::mem::zeroed() }};\n", .{ idx, cty });
@@ -2550,7 +2827,7 @@ const Writer = struct {
                         try marshal.emitAssignToC(p.type_ref, &.{}, dst, src, body_pad);
                     },
                     .named => |td| switch (td) {
-                        .struct_, .typedef => {
+                        .struct_, .union_, .typedef => {
                             const dst = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                             defer self.alloc.free(dst);
                             const src = try std.fmt.allocPrint(self.alloc, "(*{s})", .{pname});
@@ -2585,7 +2862,7 @@ const Writer = struct {
                             break;
                         },
                         .named => |td| switch (td) {
-                            .struct_, .typedef => if (FfiGen.cValueNeedsFree(p.type_ref)) {
+                            .struct_, .union_, .typedef => if (FfiGen.cValueNeedsFree(p.type_ref)) {
                                 has_err_cleanup = true;
                                 break;
                             },
@@ -2627,7 +2904,7 @@ const Writer = struct {
                             try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
                         },
                         .named => |td| switch (td) {
-                            .struct_, .typedef => {
+                            .struct_, .union_, .typedef => {
                                 const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                                 defer self.alloc.free(expr);
                                 try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
@@ -2779,7 +3056,7 @@ const Writer = struct {
                         defer self.alloc.free(bq);
                         try self.printI("*{s} = {s}::from_bits(_cp{d});\n", .{ pname, bq, idx });
                     },
-                    .struct_, .typedef => {
+                    .struct_, .union_, .typedef => {
                         const src = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                         defer self.alloc.free(src);
                         if (p.mode != .in_) {
@@ -2882,8 +3159,8 @@ const Writer = struct {
                     defer self.alloc.free(bq);
                     try self.printI("{s}::from_bits(_raw_ret)\n", .{bq});
                 },
-                .struct_ => |s| {
-                    const scn = try cName(self.alloc, self.opts, s.qualified_name);
+                .struct_, .union_ => {
+                    const scn = try cName(self.alloc, self.opts, ir.typeDeclQualifiedName(td));
                     defer self.alloc.free(scn);
                     try self.printI("let mut _ret_c = _raw_ret;\n", .{});
                     try self.printI("let _ret_rs = unsafe {{ {s}::from_c_{s}(&_ret_c) }};\n", .{ ffi, scn });

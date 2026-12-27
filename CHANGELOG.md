@@ -9,6 +9,25 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Rust and Python C-ABI bindings pass unions** (`--generate-interfaces`),
+  as members, sequence elements, parameters and results, and `long double`
+  inside structs, unions and sequences. A `long double` parameter, result or
+  attribute on its own is a named generation error. Fixes Python's C-ABI
+  presence bits for a derived struct with optionals in both it and its base:
+  the derived struct's were numbered after the base's. Rust's and Python's
+  bindings now round-trip `test/integration/c_abi_mirrors` through a Zig
+  provider.
+- **Rust and Python C-ABI fixes across files and on failure.** A Rust file
+  emits C mirrors for a union no interface of its own uses, so another file
+  can import it, and a struct deriving from another file's struct converts
+  that base through its own file (an imported base holding a sequence failed
+  to compile). Rust names `any`, `Object` and `ValueBase` as generation errors
+  wherever an interface reaches them, instead of emitting code that doesn't
+  compile, and gives a standalone type holding one no mirror. Python refuses
+  a bare `long double` in statics, constructors
+  and callbacks too, emits its binary128 helpers for a callback's
+  `sequence<long double>`, and no longer leaks a reference when converting a
+  struct member or union value fails.
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
   `_free` export; `@optional` structs, unions, sequences and strings get

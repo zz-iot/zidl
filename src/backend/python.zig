@@ -1229,7 +1229,7 @@ const Generator = struct {
                 try self.emitRegisterItems(m.items);
             },
             .type_decl => |td| switch (td) {
-                .struct_, .enum_, .bitmask => {
+                .struct_, .union_, .enum_, .bitmask => {
                     const q = ir.typeDeclQualifiedName(td);
                     const py = try qualifiedToPy(self.alloc, q, self.opts.type_prefix, true);
                     defer self.alloc.free(py);
