@@ -317,12 +317,11 @@ pub const Analyzer = struct {
     }
 
     /// Resolves a name used as a type. An exception is no type: its name may
-    /// appear only in a raises clause (IDL 4.2 rule 72's `except_dcl`, as in
-    /// CORBA IDL).
+    /// appear only in a raises expression (IDL 4.2 §7.4.3.4.2).
     fn resolveNamedType(self: *Analyzer, sn: *const ast.ScopedName) !?Symbol {
         const sym = (try self.resolveScopedName(sn)) orelse return null;
         if (sym.tag == .except_dcl) {
-            try self.addDiag(.exception_as_type, sn.span, "'{s}' is an exception, which may appear only in a raises clause, not as a type", .{sym.name});
+            try self.addDiag(.exception_as_type, sn.span, "'{s}' is an exception, which may appear only in a raises expression, not as a type (IDL 4.2 §7.4.3.4.2)", .{sym.name});
             return null;
         }
         return sym;
