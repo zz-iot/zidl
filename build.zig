@@ -2906,8 +2906,8 @@ pub fn build(b: *std.Build) void {
             jni_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.base });
             jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.platform });
-            jni_mod.linkLibrary(provider);
-            linkCdr(jni_mod, cdr_library);
+            jni_mod.linkLibrary(foreign_provider);
+            linkCdr(jni_mod, foreign_cdr);
             const jni_lib = b.addLibrary(.{ .name = "mirrors_jni", .linkage = .dynamic, .root_module = jni_mod });
             const compile = javaCommand(b, &.{ javac, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
             const classes = compile.addOutputDirectoryArg("c-abi-mirrors-java-classes");
