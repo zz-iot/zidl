@@ -204,6 +204,31 @@ test "a union case decoded and then refused is freed once" {
     try testing.expectError(error.InvalidMemberLength, fx.MutCaseExt.deserializeInto(&out, &reader, testing.allocator));
 }
 
+test "an exception is encoded, decoded and freed as its struct twin is" {
+    var at: fx.Leaf = .{ .v = 7, .label = "here" };
+    const detail: fx.Leaf = .{ .v = 8, .label = "why" };
+    var trail = [_]i32{ 1, 2, 3 };
+    const seq: @FieldType(fx.Fault, "trail") = .{ ._maximum = 3, ._length = 3, ._buffer = &trail };
+    const inline_seq: @FieldType(fx.FaultInline, "trail") = .{ ._maximum = 3, ._length = 3, ._buffer = &trail };
+    try testing.expectEqual(@as(i32, 7), (fx.Fault{}).seven);
+    try expectSameWire(fx.Fault, fx.FaultInline, .{ .code = 5, .msg = "bad", .detail = detail, .at = &at, .trail = seq }, .{ .code = 5, .msg = "bad", .detail = detail, .at = at, .trail = inline_seq }, .final);
+    try expectSameWire(fx.Fault, fx.FaultInline, .{ .at = &at }, .{ .at = at }, .final);
+    var buf: [4096]u8 = undefined;
+    try testing.expectError(error.MissingExternalMember, encode(fx.Fault, .{}, .final, .xcdr2, .little, &buf));
+
+    for (encodings) |e| {
+        try expectCleanFailures(fx.Fault, try encode(fx.Fault, .{ .msg = "bad", .detail = detail, .at = &at, .trail = seq }, .final, e.v, e.o, &buf));
+    }
+    const heap_at = try testing.allocator.create(fx.Leaf);
+    heap_at.* = .{ .v = 1, .label = "" };
+    var owned: fx.Fault = .{ .at = heap_at };
+    defer owned.deinit(testing.allocator);
+    var copy = try owned.clone(testing.allocator);
+    defer copy.deinit(testing.allocator);
+    try testing.expect(copy.at.? != owned.at.?);
+    try testing.expectEqual(@as(i32, 1), copy.at.?.v);
+}
+
 fn decodeAndRelease(comptime T: type) fn (std.mem.Allocator, []const u8) anyerror!void {
     return struct {
         fn run(alloc: std.mem.Allocator, bytes: []const u8) anyerror!void {

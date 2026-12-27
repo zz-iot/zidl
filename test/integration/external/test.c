@@ -140,6 +140,18 @@ static void test_many(void) {
     EQUAL_WIRE(X_ManyExt, me, X_ManyInline, mi, ZIDL_EXT_APPENDABLE);
 }
 
+/* An exception is generated as a final struct with its members. */
+static void test_exception(void) {
+    X_Leaf at = {7, (char *)"here"}, detail = {8, (char *)"why"};
+    int32_t trail[3] = {1, 2, 3};
+    X_Fault fe = {1u, 5, (char *)"bad", detail, &at, {3, 3, trail, false}, 7};
+    X_FaultInline fi = {1u, 5, (char *)"bad", detail, at, {3, 3, trail, false}, 7};
+    EQUAL_WIRE(X_Fault, fe, X_FaultInline, fi, ZIDL_EXT_FINAL);
+    X_Fault fe_absent = {0u, 0, (char *)"", {0, NULL}, &at, {0, 0, NULL, false}, 7};
+    X_FaultInline fi_absent = {0u, 0, (char *)"", {0, NULL}, at, {0, 0, NULL, false}, 7};
+    EQUAL_WIRE(X_Fault, fe_absent, X_FaultInline, fi_absent, ZIDL_EXT_FINAL);
+}
+
 static void test_key_hash(void) {
     X_Leaf a = {7, (char *)"seven"};
     X_KeyedExt ke = {&a, 9};
@@ -189,6 +201,11 @@ static void test_unset_member(void) {
     X_KeyedExt ke = {NULL, 1};
     uint8_t hash[16];
     assert(X_KeyedExt_compute_key_hash(&ke, hash) == ZIDL_CDR_INVALID);
+    X_Fault fault;
+    X_Fault_default(&fault);
+    assert(fault.at == NULL && fault.seven == 7);
+    zidl_cdr_writer_init_fixed(&w, buf, sizeof buf, ZIDL_XCDR2);
+    assert(X_Fault_serialize(&w, &fault) == ZIDL_CDR_INVALID);
 }
 
 static void test_left_out(void) {
@@ -247,6 +264,7 @@ int main(void) {
             test_same_wire();
             test_arrays();
             test_many();
+            test_exception();
             test_recursion();
         }
     version = ZIDL_XCDR2;

@@ -145,12 +145,32 @@ fn test_longer_case() {
     assert_eq!(ext, inline);
 }
 
+// An exception is generated as a final struct with its members, and is an
+// error.
+fn test_exception(ver: XcdrVersion, ord: ByteOrder) {
+    let (at, why) = (leaf(7, "here"), leaf(8, "why"));
+    equal_wire!(
+        X::Fault,
+        X::Fault { code: 5, msg: "bad".into(), detail: Some(why.clone()), at: Box::new(at.clone()), trail: vec![1, 2, 3], seven: 7 },
+        X::FaultInline,
+        X::FaultInline { code: 5, msg: "bad".into(), detail: Some(why.clone()), at: at.clone(), trail: vec![1, 2, 3], seven: 7 },
+        ver,
+        ord
+    );
+    let fault = X::Fault::default();
+    assert_eq!(fault.seven, 7);
+    equal_wire!(X::Fault, fault, X::FaultInline, X::FaultInline::default(), ver, ord);
+    let err: &dyn std::error::Error = &X::Fault::default();
+    assert!(err.to_string().starts_with("X::Fault("));
+}
+
 fn main() {
     for ver in VERSIONS {
         for ord in ORDERS {
             test_same_wire(ver, ord);
             test_arrays(ver, ord);
             test_recursion(ver, ord);
+            test_exception(ver, ord);
         }
     }
     test_key_hash();

@@ -1065,40 +1065,13 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
+    /// An exception is generated as a final struct with its members, which
+    /// is also an error.
     fn emitException(self: *Generator, ex: *const ir.Exception) !void {
-        try self.rejectExternalDefaults(ex.qualified_name, ex.members);
+        try self.emitStruct(ex.as_struct);
         const name = try prefixedName(self.alloc, self.opts.type_prefix, ex.name);
         defer self.alloc.free(name);
         try self.write("\n");
-        try self.writeI("#[derive(Clone, Debug, PartialEq)]\n");
-        try self.printI("pub struct {s} {{\n", .{name});
-        self.depth += 1;
-        for (ex.members) |m| {
-            try self.emitStructFieldDecl(m);
-        }
-        self.depth -= 1;
-        try self.writeI("}\n\n");
-
-        try self.printI("impl ::core::default::Default for {s} {{\n", .{name});
-        self.depth += 1;
-        try self.writeI("fn default() -> Self {\n");
-        self.depth += 1;
-        try self.writeI("Self {\n");
-        self.depth += 1;
-        for (ex.members) |m| {
-            const fname = try escapeIdent(self.alloc, m.name);
-            defer self.alloc.free(fname);
-            const def = try self.defaultExprForMember(m);
-            defer self.alloc.free(def);
-            try self.printI("{s}: {s},\n", .{ fname, def });
-        }
-        self.depth -= 1;
-        try self.writeI("}\n");
-        self.depth -= 1;
-        try self.writeI("}\n");
-        self.depth -= 1;
-        try self.writeI("}\n\n");
-
         try self.printI("impl ::core::fmt::Display for {s} {{\n", .{name});
         self.depth += 1;
         try self.writeI("fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {\n");

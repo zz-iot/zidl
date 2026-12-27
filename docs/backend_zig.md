@@ -365,11 +365,15 @@ pub const MyNative = opaque{}; // @native
 ```
 
 ### Exception
+An exception is generated as a final struct with its members, with the same
+codecs, `deinit` and `clone`, and no TypeObject constants (XTypes has no
+exception type).
 ```zig
 // IDL exception
 pub const MyException = struct {
     code: i32 = 0,
     message: []const u8 = "",
+    ...
 }; // MyException
 ```
 

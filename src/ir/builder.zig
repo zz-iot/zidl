@@ -281,7 +281,9 @@ const Builder = struct {
                 .except_dcl => {
                     const qname = try qualifyName(self.alloc, qpath, sym.name);
                     const node = try self.alloc.create(ir.Exception);
-                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .members = &.{}, .raw = &.{} };
+                    const view = try self.alloc.create(ir.Struct);
+                    node.* = .{ .name = try self.alloc.dupe(u8, sym.name), .qualified_name = qname, .span = sym.span, .members = &.{}, .raw = &.{}, .as_struct = view };
+                    view.* = .{ .name = node.name, .qualified_name = qname, .span = sym.span, .members = &.{}, .annotations = .{ .is_nested = true }, .exception = true };
                     try self.type_map.put(self.alloc, try toLower(self.alloc, qname), .{ .exception = node });
                 },
                 .bitset_dcl => {
@@ -712,6 +714,8 @@ const Builder = struct {
         const p = entry.exception;
         p.members = try self.buildStructMembers(e.members, module_qpath, scope);
         p.raw = try self.extractRaw(annotations);
+        p.as_struct.members = p.members;
+        p.as_struct.annotations.raw = p.raw;
         return p;
     }
 

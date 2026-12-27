@@ -14,10 +14,11 @@ pub const ExternalCycle = struct {
     member: []const u8,
 };
 
-/// The first `@external` struct or exception member, or union case, in `spec`
-/// whose default value holds the type holding it, if any. A default holds a
-/// struct's base and its members that aren't `@optional` (an exception's
-/// likewise), and a union's first case; it holds no sequence or map elements.
+/// The first `@external` struct member or union case in `spec` whose default
+/// value holds the type holding it, if any. A default holds a struct's base
+/// and its members that aren't `@optional`, and a union's first case; it holds
+/// no sequence or map elements. An exception is no member's type, so none can
+/// hold itself.
 pub fn findExternalDefaultCycle(alloc: std.mem.Allocator, spec: *const types.Spec) !?ExternalCycle {
     return findInItems(alloc, spec.items);
 }
@@ -26,7 +27,7 @@ fn findInItems(alloc: std.mem.Allocator, items: []const types.ModuleItem) !?Exte
     for (items) |item| switch (item) {
         .module => |m| if (try findInItems(alloc, m.items)) |hit| return hit,
         .type_decl => |td| switch (td) {
-            inline .struct_, .exception => |s| for (s.members) |m| {
+            .struct_ => |s| for (s.members) |m| {
                 if (m.annotations.is_external and !m.annotations.is_optional and try defaultHolds(alloc, m.type_ref, td))
                     return .{ .qualified_name = s.qualified_name, .member = m.name };
             },
@@ -70,9 +71,6 @@ fn defaultHoldsSeen(alloc: std.mem.Allocator, from: types.TypeRef, target: *cons
                 if (!m.annotations.is_optional and try defaultHoldsSeen(alloc, m.type_ref, target, seen)) return true;
             }
         },
-        .exception => |e| for (e.members) |m| {
-            if (!m.annotations.is_optional and try defaultHoldsSeen(alloc, m.type_ref, target, seen)) return true;
-        },
         .union_ => |u| if (u.cases.len > 0) return defaultHoldsSeen(alloc, u.cases[0].type_ref, target, seen),
         .typedef => |t| return defaultHoldsSeen(alloc, t.type_ref, target, seen),
         else => {},
@@ -103,11 +101,6 @@ test "findExternalDefaultCycle: the external member through which a default valu
         .{ "struct A; typedef A As[2]; struct B { @external As a; }; struct A { B b; };", "B.a" },
         .{ "struct D; struct E { @external D d; }; struct D : E { long x; };", "E.d" },
         .{ "struct Base { long v; }; struct Derived : Base { @external Base b; };", null },
-        // An exception's members count as a struct's do.
-        .{ "exception E { long v; @external E again; };", "E.again" },
-        .{ "exception E { long v; @external @optional E again; };", null },
-        .{ "struct A; struct B { @external A a; }; exception X { B b; }; struct A { X x; };", "B.a" },
-        .{ "struct A; struct B { @external A a; }; exception X { @optional B b; }; struct A { X x; };", null },
         // A type reached twice is followed once.
         .{ "struct Leaf { long v; }; struct P { Leaf a; Leaf b; }; struct Q { @external P p; };", null },
     };

@@ -311,9 +311,21 @@ pub const Analyzer = struct {
     fn resolveTypeSpec(self: *Analyzer, ts: *const ast.TypeSpec) anyerror!void {
         switch (ts.*) {
             .base => {}, // built-in, nothing to resolve
-            .scoped_name => |*sn| _ = try self.resolveScopedName(sn),
+            .scoped_name => |*sn| _ = try self.resolveNamedType(sn),
             .template => |*tmpl| try self.resolveTemplateTypeSpec(tmpl),
         }
+    }
+
+    /// Resolves a name used as a type. An exception is no type: its name may
+    /// appear only in a raises clause (IDL 4.2 rule 72's `except_dcl`, as in
+    /// CORBA IDL).
+    fn resolveNamedType(self: *Analyzer, sn: *const ast.ScopedName) !?Symbol {
+        const sym = (try self.resolveScopedName(sn)) orelse return null;
+        if (sym.tag == .except_dcl) {
+            try self.addDiag(.exception_as_type, sn.span, "'{s}' is an exception, which may appear only in a raises clause, not as a type", .{sym.name});
+            return null;
+        }
+        return sym;
     }
 
     /// Whether a member is annotated `@external`: bare, or with a value that
@@ -339,7 +351,7 @@ pub const Analyzer = struct {
     /// would contain itself.
     fn resolveMemberType(self: *Analyzer, ts: *const ast.TypeSpec, annotations: []const ast.AnnotationAppl, span: ast.Span) !void {
         if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
-        const named = (try self.resolveScopedName(&ts.scoped_name)) orelse return;
+        const named = (try self.resolveNamedType(&ts.scoped_name)) orelse return;
         if (try self.isExternal(annotations)) return;
         // Through aliases: one of a sequence ends at the sequence, but one of
         // an incomplete type (or an array of it) is still incomplete.
@@ -548,7 +560,7 @@ pub const Analyzer = struct {
 
     fn resolveConstType(self: *Analyzer, ty: *const ast.TypeSpec) !?ConstType {
         return switch (ty.*) {
-            .scoped_name => |*sn| if (try self.resolveScopedName(sn)) |sym| constTypeForSymbol(sym) else null,
+            .scoped_name => |*sn| if (try self.resolveNamedType(sn)) |sym| constTypeForSymbol(sym) else null,
             .base => |bt| .{ .base = bt },
             .template => |*tmpl| blk: {
                 try self.resolveTemplateTypeSpec(tmpl);
@@ -2292,6 +2304,27 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
         try testing.expectEqual(DiagnosticKind.incomplete_member_type, a.diagnostics.items[0].kind);
     }
+}
+
+test "analyzer: an exception is no type, and appears only in a raises clause" {
+    const bad = [_][]const u8{
+        "exception E { long v; }; struct S { E fault; };",
+        "exception E { long v; @external @optional E again; };",
+        "exception E { long v; }; struct S { sequence<E> faults; };",
+        "exception E { long v; }; typedef E Alias;",
+        "exception E { long v; }; union U switch (long) { case 1: E fault; };",
+        "exception E { long v; }; interface I { void op(in E fault); };",
+        "exception E { long v; }; interface I { E op(); };",
+    };
+    for (bad) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.exception_as_type, a.diagnostics.items[0].kind);
+    }
+    var ok = try parseAndAnalyze("struct Leaf { long v; }; exception E { @external Leaf at; @optional string why; }; interface I { void op() raises (E); };", testing.allocator);
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
 }
 
 test "analyzer: octet default requires all 256 distinct values to be unreachable" {

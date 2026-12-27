@@ -242,7 +242,7 @@ ir.Spec
       .bitset    → *ir.Bitset   { name, base?, fields }
       .interface → *ir.Interface { name, bases, operations, attributes, … }
       .native    → *ir.Native
-      .exception → *ir.Exception
+      .exception → *ir.Exception { name, members, as_struct }  (as_struct: the same members as a final struct, `exception` set)
     .const_ → *ir.Const   { name, type_ref, value }
 
 ir.TypeRef (union)
