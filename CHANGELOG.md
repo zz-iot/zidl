@@ -43,8 +43,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   (sequences, arrays, `fixed`, listeners, `out` and `inout`) or a result:
   generation used to panic or emit C that didn't compile. So are `any`,
   `Object` and `ValueBase` on their own, and `out` and `inout` scalars and
-  strings, which Java passes by value. Java round-trips
-  `test/integration/c_abi_mirrors` too.
+  strings, which Java passes by value; and constructors and statics are
+  checked as operations are, before anything is written. A listener call
+  frees its local references whether or not a retirement query is set. A
+  union no interface uses gets converters, as a struct does, for another
+  file's bridge to call. Primitive arrays cross in one JNI call, or one per
+  256 elements where C stores the element narrower (a `char`). Java
+  round-trips `test/integration/c_abi_mirrors` too.
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
   `_free` export; `@optional` structs, unions, sequences and strings get

@@ -81,6 +81,10 @@ public class MirrorsTest {
         m = new Mirrors.Mir.Mixed(); m.set_q(new Float128(0x3FFF800000000000L, 0)); out.add(m);
         m = new Mirrors.Mir.Mixed(); m.set_in_plain(new Mirrors.Mir.Plain(77, (byte) 0xAB)); out.add(m);
         m = new Mirrors.Mir.Mixed(); m.set_empty(new Mirrors.Mir.Nothing()); out.add(m);
+        char[] cs = new char[300];
+        for (int i = 0; i < cs.length; i++) cs[i] = (char) ('a' + i % 26);
+        m = new Mirrors.Mir.Mixed(); m.set_cs(cs); out.add(m);
+        m = new Mirrors.Mir.Mixed(); m.set_ls(new int[] {Integer.MIN_VALUE, -1, Integer.MAX_VALUE}); out.add(m);
         m = new Mirrors.Mir.Mixed(); m.set_h(new byte[] {1, 2, 3}); out.add(withDiscriminator(m, (byte) 200));
         return out;
     }

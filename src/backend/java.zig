@@ -270,7 +270,9 @@ fn checkJavaBareValues(alloc: std.mem.Allocator, opts: interface.Options, items:
 /// operations are written by hand.)
 fn checkJavaBridged(alloc: std.mem.Allocator, opts: interface.Options, iface: *const ir.Interface) !void {
     if (interface.isCallbackInterface(iface)) return checkJavaListener(alloc, opts, iface);
-    for (iface.operations) |*op| {
+    // Constructors and statics are bridged as operations are, and refused
+    // the same way before anything is written.
+    for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| for (ops) |*op| {
         if (isWriteLoanBufferOp(iface.name, op.name) or Generator.isReadLoanBufferOp(iface.qualified_name, op.name)) continue;
         if (opIsJniSupported(op)) continue;
         const owner = try std.fmt.allocPrint(alloc, "{s}::{s}", .{ iface.qualified_name, op.name });
@@ -284,7 +286,7 @@ fn checkJavaBridged(alloc: std.mem.Allocator, opts: interface.Options, iface: *c
             try opts.unsupportedMember("Java", owner, p.name, why, error.UnsupportedJavaInterfaceType);
         }
         try opts.unsupportedMember("Java", owner, "result", "the JNI bridge does not marshal this type here yet", error.UnsupportedJavaInterfaceType);
-    }
+    };
     for (iface.attributes) |*a| {
         if (!attrIsJniSupported(a))
             try opts.unsupportedMember("Java", iface.qualified_name, a.name, "the JNI bridge does not marshal this attribute's type yet", error.UnsupportedJavaInterfaceType);
@@ -6536,14 +6538,14 @@ const JniBridgeGenerator = struct {
         try self.write("    zidl_java_listener_ctx *ctx = (zidl_java_listener_ctx *)listener_data;\n");
         try self.write("    JNIEnv *env = zidl_java_get_env();\n");
         const report = self.opts.listener_failure_report;
-        const framed = self.opts.handle_retire_query.len > 0;
         if (report.len > 0)
             try self.print("    if (env == NULL) {{ (void){s}(2); return; }}\n", .{report})
         else
             try self.write("    if (env == NULL) return;\n");
 
-        if (framed)
-            try self.print("    if ((*env)->PushLocalFrame(env, {d}) < 0) {{ zidl_java_callback_failed(env, 2); return; }}\n", .{16 + op.params.len * 3});
+        // A native thread can call a listener any number of times without
+        // returning to Java: each call frees its own local references.
+        try self.print("    if ((*env)->PushLocalFrame(env, {d}) < 0) {{ zidl_java_callback_failed(env, 2); return; }}\n", .{16 + op.params.len * 3});
 
         var descriptor = std.ArrayList(u8).empty;
         defer descriptor.deinit(self.alloc);
@@ -6613,20 +6615,19 @@ const JniBridgeGenerator = struct {
             // A failed step leaves an exception pending, under which no
             // further JNI call may run: the listener is not called.
             if (classifyTypeRef(p.type_ref) != .scalar or isBareEnum(p.type_ref))
-                try self.print("    if ((*env)->ExceptionCheck(env)) {{ zidl_java_callback_failed(env, 2);{s} return; }}\n", .{if (framed) " (*env)->PopLocalFrame(env, NULL);" else ""});
+                try self.print("    if ((*env)->ExceptionCheck(env)) {{ zidl_java_callback_failed(env, 2); (*env)->PopLocalFrame(env, NULL); return; }}\n", .{});
         }
         try descriptor.appendSlice(self.alloc, ")V");
 
         try self.write("    jclass cls = (*env)->GetObjectClass(env, ctx->ref);\n");
         try self.print("    jmethodID mid = (*env)->GetMethodID(env, cls, \"{s}\", \"{s}\");\n", .{ op.name, descriptor.items });
         // The method lookup failed: the listener is not called.
-        try self.print("    if (mid == NULL) {{ zidl_java_callback_failed(env, 2);{s} return; }}\n", .{if (framed) " (*env)->PopLocalFrame(env, NULL);" else ""});
+        try self.print("    if (mid == NULL) {{ zidl_java_callback_failed(env, 2); (*env)->PopLocalFrame(env, NULL); return; }}\n", .{});
         try self.write("    (*env)->CallVoidMethod(env, ctx->ref, mid");
         for (op.params, 0..) |_, i| try self.print(", _a{d}", .{i});
         try self.write(");\n");
         try self.write("    zidl_java_callback_failed(env, 1);\n");
-        if (framed)
-            try self.write("    (*env)->PopLocalFrame(env, NULL);\n");
+        try self.write("    (*env)->PopLocalFrame(env, NULL);\n");
         try self.write("}\n\n");
     }
 
@@ -8348,21 +8349,31 @@ const StructMarshalGenerator = struct {
             const elem = try std.fmt.allocPrint(self.alloc, "{s}[_i{d}]", .{ dst, n });
             defer self.alloc.free(elem);
             try self.print(
-                "{[i]s}if ((*env)->GetArrayLength(env, (jarray){[j]s}) != {[len]d}) {{ zidl_java_value_throw(env, \"java/lang/IllegalArgumentException\", \"array length is not {[len]d}\"); {[fail]s} }}\n" ++
-                    "{[i]s}for (jsize _i{[n]d} = 0; _i{[n]d} < {[len]d}; _i{[n]d}++) {{\n",
-                .{ .i = ind, .j = j, .len = r.dims[0], .n = n, .fail = fail },
+                "{[i]s}if ((*env)->GetArrayLength(env, (jarray){[j]s}) != {[len]d}) {{ zidl_java_value_throw(env, \"java/lang/IllegalArgumentException\", \"array length is not {[len]d}\"); {[fail]s} }}\n",
+                .{ .i = ind, .j = j, .len = r.dims[0], .fail = fail },
             );
-            const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
-            defer self.alloc.free(ind2);
             const prim = if (inner.dims.len == 0) primitiveInfo(r.kind) else null;
             if (prim) |p| {
+                // One JNI call when C stores the element as Java does; else
+                // (a C `char`) through a buffer, a call per 256 elements.
                 try self.print(
-                    "{[i]s}{[jt]s} _e{[n]d}; (*env)->Get{[acc]s}ArrayRegion(env, ({[jt]s}Array){[j]s}, _i{[n]d}, 1, &_e{[n]d}); {[dst]s} = _e{[n]d};\n" ++
-                        "{[o]s}}}\n",
-                    .{ .i = ind2, .jt = p.jt, .n = n, .acc = p.acc, .j = j, .dst = elem, .o = ind },
+                    "{[i]s}if (sizeof(({[dst]s})[0]) == sizeof({[jt]s})) {{\n" ++
+                        "{[i]s}    (*env)->Get{[acc]s}ArrayRegion(env, ({[jt]s}Array){[j]s}, 0, {[len]d}, ({[jt]s} *)(void *)({[dst]s}));\n" ++
+                        "{[i]s}}} else {{\n" ++
+                        "{[i]s}    {[jt]s} _b{[n]d}[256];\n" ++
+                        "{[i]s}    for (jsize _o{[n]d} = 0; _o{[n]d} < {[len]d}; _o{[n]d} += 256) {{\n" ++
+                        "{[i]s}        jsize _c{[n]d} = {[len]d} - _o{[n]d} < 256 ? {[len]d} - _o{[n]d} : 256;\n" ++
+                        "{[i]s}        (*env)->Get{[acc]s}ArrayRegion(env, ({[jt]s}Array){[j]s}, _o{[n]d}, _c{[n]d}, _b{[n]d});\n" ++
+                        "{[i]s}        for (jsize _i{[n]d} = 0; _i{[n]d} < _c{[n]d}; _i{[n]d}++) ({[dst]s})[_o{[n]d} + _i{[n]d}] = _b{[n]d}[_i{[n]d}];\n" ++
+                        "{[i]s}    }}\n" ++
+                        "{[i]s}}}\n",
+                    .{ .i = ind, .jt = p.jt, .n = n, .acc = p.acc, .j = j, .dst = dst, .len = r.dims[0] },
                 );
                 return;
             }
+            try self.print("{[i]s}for (jsize _i{[n]d} = 0; _i{[n]d} < {[len]d}; _i{[n]d}++) {{\n", .{ .i = ind, .n = n, .len = r.dims[0] });
+            const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
+            defer self.alloc.free(ind2);
             try self.print(
                 "{[i]s}jobject _e{[n]d} = (*env)->GetObjectArrayElement(env, (jobjectArray){[j]s}, _i{[n]d});\n" ++
                     "{[i]s}if (_e{[n]d} == NULL) {{ zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"array element is null\"); {[fail]s} }}\n",
@@ -8484,12 +8495,22 @@ const StructMarshalGenerator = struct {
             defer self.alloc.free(elem);
             const prim = if (inner.dims.len == 0) primitiveInfo(r.kind) else null;
             if (prim) |p| {
+                // As in `emitToC`: one call, or one per 256 elements.
                 try self.print(
                     "{[i]s}{{ {[jt]s}Array _a{[n]d} = (*env)->New{[acc]s}Array(env, {[len]d});\n" ++
                         "{[i]s}  if (_a{[n]d} == NULL) {[fail]s}\n" ++
-                        "{[i]s}  for (jsize _i{[n]d} = 0; _i{[n]d} < {[len]d}; _i{[n]d}++) {{ {[jt]s} _e{[n]d} = ({[jt]s}){[elem]s}; (*env)->Set{[acc]s}ArrayRegion(env, _a{[n]d}, _i{[n]d}, 1, &_e{[n]d}); }}\n" ++
+                        "{[i]s}  if (sizeof(({[src]s})[0]) == sizeof({[jt]s})) {{\n" ++
+                        "{[i]s}    (*env)->Set{[acc]s}ArrayRegion(env, _a{[n]d}, 0, {[len]d}, (const {[jt]s} *)(const void *)({[src]s}));\n" ++
+                        "{[i]s}  }} else {{\n" ++
+                        "{[i]s}    {[jt]s} _b{[n]d}[256];\n" ++
+                        "{[i]s}    for (jsize _o{[n]d} = 0; _o{[n]d} < {[len]d}; _o{[n]d} += 256) {{\n" ++
+                        "{[i]s}      jsize _c{[n]d} = {[len]d} - _o{[n]d} < 256 ? {[len]d} - _o{[n]d} : 256;\n" ++
+                        "{[i]s}      for (jsize _i{[n]d} = 0; _i{[n]d} < _c{[n]d}; _i{[n]d}++) _b{[n]d}[_i{[n]d}] = ({[jt]s})({[src]s})[_o{[n]d} + _i{[n]d}];\n" ++
+                        "{[i]s}      (*env)->Set{[acc]s}ArrayRegion(env, _a{[n]d}, _o{[n]d}, _c{[n]d}, _b{[n]d});\n" ++
+                        "{[i]s}    }}\n" ++
+                        "{[i]s}  }}\n" ++
                         "{[i]s}  {[jv]s} = _a{[n]d}; }}\n",
-                    .{ .i = ind, .jt = p.jt, .n = n, .acc = p.acc, .len = r.dims[0], .fail = fail, .elem = elem, .jv = jv },
+                    .{ .i = ind, .jt = p.jt, .n = n, .acc = p.acc, .len = r.dims[0], .fail = fail, .src = src, .jv = jv },
                 );
                 return;
             }
@@ -8762,9 +8783,10 @@ fn primitiveInfo(k: JKind) ?JPrimitive {
     };
 }
 
-/// The structs and unions a JNI bridge marshals: every module-level struct,
-/// and every struct or union a marshaled struct or an interface operation
-/// holds. Imported ones are left to their own file's bridge.
+/// The structs and unions a JNI bridge marshals: every module-level struct
+/// and union, and every struct or union a marshaled struct or an interface
+/// operation holds. Imported ones are left to their own file's bridge, which
+/// is why the module-level ones are all here: another file may use them.
 const JValueTypes = struct {
     structs: std.ArrayListUnmanaged(*const ir.Struct) = .empty,
     unions: std.ArrayListUnmanaged(*const ir.Union) = .empty,
@@ -8783,12 +8805,12 @@ const JValueTypes = struct {
         try self.items(alloc, spec.items, true);
     }
 
-    /// Module-level structs first, as before; then what interfaces reach.
+    /// Module-level structs and unions first; then what interfaces reach.
     fn items(self: *JValueTypes, alloc: std.mem.Allocator, list: []const ir.ModuleItem, interfaces: bool) anyerror!void {
         for (list) |item| switch (item) {
             .module => |m| try self.items(alloc, m.items, interfaces),
             .type_decl => |td| switch (td) {
-                .struct_ => if (!interfaces) try self.decl(alloc, td),
+                .struct_, .union_ => if (!interfaces) try self.decl(alloc, td),
                 .interface => |iface| if (interfaces) {
                     for (iface.attributes) |a| try self.ref(alloc, a.type_ref);
                     for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| for (ops) |op| {
@@ -12087,10 +12109,10 @@ test "java: a failure report replaces printing, and no step runs with an excepti
     try testing.expect(std.mem.indexOf(u8, src, "jmethodID _ctor1 = _c1 != NULL ? (*env)->GetMethodID(env, _c1, \"<init>\", \"()V\") : NULL;") != null);
     // Checked after each argument, before any later JNI call, and after the
     // method lookup.
-    try testing.expect(std.mem.indexOf(u8, src, "if (_a1 != NULL) M_Status_fill_java(env, p1, _a1);\n    if ((*env)->ExceptionCheck(env)) { zidl_java_callback_failed(env, 2); return; }\n    jclass cls") != null);
-    try testing.expect(std.mem.indexOf(u8, src, "jobject _a0 = zidl_java_box_M_Entity(env, p0);\n    if ((*env)->ExceptionCheck(env)) { zidl_java_callback_failed(env, 2); return; }") != null);
-    try testing.expect(std.mem.indexOf(u8, src, "if (mid == NULL) { zidl_java_callback_failed(env, 2); return; }") != null);
-    try testing.expect(std.mem.indexOf(u8, src, "_a1);\n    zidl_java_callback_failed(env, 1);\n}") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "if (_a1 != NULL) M_Status_fill_java(env, p1, _a1);\n    if ((*env)->ExceptionCheck(env)) { zidl_java_callback_failed(env, 2); (*env)->PopLocalFrame(env, NULL); return; }\n    jclass cls") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "jobject _a0 = zidl_java_box_M_Entity(env, p0);\n    if ((*env)->ExceptionCheck(env)) { zidl_java_callback_failed(env, 2); (*env)->PopLocalFrame(env, NULL); return; }") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "if (mid == NULL) { zidl_java_callback_failed(env, 2); (*env)->PopLocalFrame(env, NULL); return; }") != null);
+    try testing.expect(std.mem.indexOf(u8, src, "_a1);\n    zidl_java_callback_failed(env, 1);\n    (*env)->PopLocalFrame(env, NULL);\n}") != null);
 }
 
 const standalone_java_idl =
@@ -12175,6 +12197,25 @@ test "java: a constructor's JNI bridge is a static native that boxes the new han
     ) != null);
 }
 
+test "java: a union no interface uses gets converters, for another file to call" {
+    const alloc = testing.allocator;
+    const idl = "union U switch (long) { case 1: long a; case 2: string s; }; struct P { long q; }; interface I { void f(in P val); };";
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+    var jni_buf = std.ArrayList(u8).empty;
+    defer jni_buf.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, .{ .input_stem = "u", .generate_interfaces = true, .no_typesupport = true }, &jni_buf);
+    try testing.expect(std.mem.indexOf(u8, jni_buf.items, "void U_from_java(JNIEnv *env, jobject obj, U *out) {") != null);
+    try testing.expect(std.mem.indexOf(u8, jni_buf.items, "void U_fill_java(JNIEnv *env, const U *in, jobject obj) {") != null);
+}
+
 test "java: bitmask parameters and results are their int or long storage; a listener gets enums and bitmasks" {
     const alloc = testing.allocator;
     const idl =
@@ -12207,6 +12248,8 @@ test "java: bitmask parameters and results are their int or long storage; a list
     try testing.expect(std.mem.indexOf(u8, jni, "jint _a1 = (jint)p1;") != null);
     try testing.expect(std.mem.indexOf(u8, jni, "jlong _a2 = (jlong)p2;") != null);
     try testing.expect(std.mem.indexOf(u8, jni, "\"on\", \"(LBm$E;IJ)V\"") != null);
+    // Its local references are freed each call, retirement query or not.
+    try testing.expect(std.mem.indexOf(u8, jni, "PushLocalFrame") != null);
 
     // The impl class declares the same storage types.
     const iface = for (ir_spec.items) |item| {
@@ -12774,6 +12817,7 @@ test "java: --generate-interfaces marshals fixed_pt and rejects unsupported stru
         .{ .idl = "@callback interface L { void on(in fixed<5,2> f1); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.f1: the JNI bridge does not pass a fixed to a listener yet." },
         .{ .idl = "typedef long Pair[2]; @callback interface L { void on(in Pair pr); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.pr: the JNI bridge does not pass an array to a listener yet." },
         .{ .idl = "@callback interface Lb { void on2(); }; @callback interface L { void on(in Lb inner); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.inner: the JNI bridge does not pass a listener to a listener yet." },
+        .{ .idl = "interface I { @static long f(in sequence<long> xs); };", .message = "Java: I::f.xs: the JNI bridge does not marshal this type here yet." },
     };
     for (bad_cases) |case| {
         const idl = case.idl;

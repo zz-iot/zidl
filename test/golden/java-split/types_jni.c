@@ -693,8 +693,15 @@ void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
       if (_v23 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.arr is null"); return; }
       {
         if ((*env)->GetArrayLength(env, (jarray)_v23) != 3) { zidl_java_value_throw(env, "java/lang/IllegalArgumentException", "array length is not 3"); return; }
-        for (jsize _i24 = 0; _i24 < 3; _i24++) {
-            jint _e24; (*env)->GetIntArrayRegion(env, (jintArray)_v23, _i24, 1, &_e24); out->arr[_i24] = _e24;
+        if (sizeof((out->arr)[0]) == sizeof(jint)) {
+            (*env)->GetIntArrayRegion(env, (jintArray)_v23, 0, 3, (jint *)(void *)(out->arr));
+        } else {
+            jint _b24[256];
+            for (jsize _o24 = 0; _o24 < 3; _o24 += 256) {
+                jsize _c24 = 3 - _o24 < 256 ? 3 - _o24 : 256;
+                (*env)->GetIntArrayRegion(env, (jintArray)_v23, _o24, _c24, _b24);
+                for (jsize _i24 = 0; _i24 < _c24; _i24++) (out->arr)[_o24 + _i24] = _b24[_i24];
+            }
         }
         (*env)->DeleteLocalRef(env, _v23);
         if ((*env)->ExceptionCheck(env)) return;
@@ -809,7 +816,16 @@ void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
       jobject _v47 = NULL;
       { jintArray _a48 = (*env)->NewIntArray(env, 3);
         if (_a48 == NULL) return;
-        for (jsize _i48 = 0; _i48 < 3; _i48++) { jint _e48 = (jint)in->arr[_i48]; (*env)->SetIntArrayRegion(env, _a48, _i48, 1, &_e48); }
+        if (sizeof((in->arr)[0]) == sizeof(jint)) {
+          (*env)->SetIntArrayRegion(env, _a48, 0, 3, (const jint *)(const void *)(in->arr));
+        } else {
+          jint _b48[256];
+          for (jsize _o48 = 0; _o48 < 3; _o48 += 256) {
+            jsize _c48 = 3 - _o48 < 256 ? 3 - _o48 : 256;
+            for (jsize _i48 = 0; _i48 < _c48; _i48++) _b48[_i48] = (jint)(in->arr)[_o48 + _i48];
+            (*env)->SetIntArrayRegion(env, _a48, _o48, _c48, _b48);
+          }
+        }
         _v47 = _a48; }
       (*env)->CallVoidMethod(env, obj, _m47, _v47);
       if (_v47 != NULL) (*env)->DeleteLocalRef(env, _v47);
