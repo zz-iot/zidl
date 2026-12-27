@@ -3625,6 +3625,14 @@ test "rust backend: a union on its own and an imported base cross between files"
     defer testing.allocator.free(defining);
     try testing.expect(std.mem.indexOf(u8, defining, "pub struct C_A_U {") != null);
     try testing.expect(std.mem.indexOf(u8, defining, "pub unsafe fn to_c_A_U(") != null);
+    // One no interface uses but the C ABI can't hold gets no mirror, so the
+    // file still compiles.
+    const opaque_only = try parseAndGenerateRust(testing.allocator,
+        \\module A { union O switch (long) { case 1: any a; }; struct H { any a; }; };
+    , .{ .input_stem = "a", .no_typesupport = true, .generate_interfaces = true });
+    defer testing.allocator.free(opaque_only);
+    try testing.expect(std.mem.indexOf(u8, opaque_only, "C_A_O") == null);
+    try testing.expect(std.mem.indexOf(u8, opaque_only, "C_A_H") == null);
 
     // An imported base is built as its own value and converted by its file,
     // into that file's `CSeq` and `CFloat128`.
@@ -3645,6 +3653,9 @@ test "rust backend: C-ABI constructs Rust can't pass yet name what fails" {
         .{ .source = "interface I { long double f(); };", .message = "Rust: I::f.result: the C ABI does not pass a long double on its own yet" },
         .{ .source = "interface I { attribute long double x; };", .message = "Rust: I.x: the C ABI does not pass a long double on its own yet" },
         .{ .source = "struct T { long n; }; union U switch (long) { case 1: @external T ext; }; interface I { void f(in U val); };", .message = "Rust: U.ext: the C ABI does not support @external union cases yet" },
+        .{ .source = "interface I { void f(in any x); };", .message = "Rust: I::f.x: the C ABI does not pass any, Object or ValueBase yet" },
+        .{ .source = "struct S { sequence<Object> xs; }; interface I { S f(); };", .message = "Rust: S.xs: the C ABI does not pass any, Object or ValueBase yet" },
+        .{ .source = "union U switch (long) { case 1: ValueBase v; }; interface I { attribute U u; };", .message = "Rust: U.v: the C ABI does not pass any, Object or ValueBase yet" },
     };
     for (cases) |case| {
         var diag: std.Io.Writer.Allocating = .init(testing.allocator);

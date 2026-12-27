@@ -329,7 +329,7 @@ const FfiGen = struct {
     fn isCAbiTypeSupported(tr: ir.TypeRef, depth: usize) bool {
         if (depth >= 64) return false;
         return switch (tr) {
-            .base => true,
+            .base => |b| !isOpaqueBase(b),
             .string, .wstring => true,
             .fixed_pt, .map => false,
             .sequence => |seq| isCAbiTypeSupported(seq.element.*, depth + 1),
@@ -397,6 +397,7 @@ const FfiGen = struct {
         for (iface.operations) |op| try self.collectOpDeps(iface, op);
         for (iface.attributes) |attr| {
             try self.rejectBareLongDouble(attr.type_ref, iface.qualified_name, attr.name);
+            try self.rejectOpaque(attr.type_ref, iface.qualified_name, attr.name);
             try self.collectTypeRefDeps(attr.type_ref);
         }
         for (iface.bases) |b| {
@@ -409,10 +410,12 @@ const FfiGen = struct {
         defer self.alloc.free(owner);
         if (op.return_type) |rt| {
             try self.rejectBareLongDouble(rt, owner, "result");
+            try self.rejectOpaque(rt, owner, "result");
             try self.collectTypeRefDeps(rt);
         }
         for (op.params) |p| {
             try self.rejectBareLongDouble(p.type_ref, owner, p.name);
+            try self.rejectOpaque(p.type_ref, owner, p.name);
             try self.collectTypeRefDeps(p.type_ref);
         }
     }
@@ -424,6 +427,21 @@ const FfiGen = struct {
         const resolved = cdr_skip.resolveAlias(tr);
         if (resolved != .base or resolved.base != .long_double) return;
         try self.opts.unsupportedMember("Rust", owner, what, "the C ABI does not pass a long double on its own yet; put it in a struct", error.UnsupportedRustCAbiType);
+    }
+
+    /// Rust holds `any`, `Object` and `ValueBase` as `()`, which has nothing
+    /// to put in the C ABI's `void *`.
+    fn isOpaqueBase(b: ast.BaseTypeSpec) bool {
+        return b == .any or b == .object or b == .value_base;
+    }
+
+    fn rejectOpaque(self: *FfiGen, tr: ir.TypeRef, owner: []const u8, what: []const u8) anyerror!void {
+        const resolved = cdr_skip.resolveAlias(tr);
+        switch (resolved) {
+            .base => |b| if (isOpaqueBase(b)) try self.opts.unsupportedMember("Rust", owner, what, "the C ABI does not pass any, Object or ValueBase yet", error.UnsupportedRustCAbiType),
+            .sequence => |seq| try self.rejectOpaque(seq.element.*, owner, what),
+            else => {},
+        }
     }
 
     fn addCallback(self: *FfiGen, cb: *const ir.Interface) anyerror!void {
@@ -442,7 +460,10 @@ const FfiGen = struct {
         if (s.base) |b| {
             if (b == .struct_) try self.addStruct(b.struct_);
         }
-        for (s.members) |m| try self.collectTypeRefDeps(m.type_ref);
+        for (s.members) |m| {
+            try self.rejectOpaque(m.type_ref, s.qualified_name, m.name);
+            try self.collectTypeRefDeps(m.type_ref);
+        }
         try self.structs.append(self.alloc, s);
     }
 
@@ -451,6 +472,7 @@ const FfiGen = struct {
         if (gop.found_existing) return;
         for (u.cases) |cas| {
             if (cas.annotations.is_external) try self.opts.unsupportedMember("Rust", u.qualified_name, cas.name, "the C ABI does not support @external union cases yet", error.UnsupportedRustCAbiType);
+            try self.rejectOpaque(cas.type_ref, u.qualified_name, cas.name);
             try self.collectTypeRefDeps(cas.type_ref);
         }
         try self.unions.append(self.alloc, u);

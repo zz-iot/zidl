@@ -21,7 +21,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   emits C mirrors for a union no interface of its own uses, so another file
   can import it, and a struct deriving from another file's struct converts
   that base through its own file (an imported base holding a sequence failed
-  to compile). Python refuses a bare `long double` in statics, constructors
+  to compile). Rust names `any`, `Object` and `ValueBase` as generation errors
+  wherever an interface reaches them, instead of emitting code that doesn't
+  compile, and gives a standalone type holding one no mirror. Python refuses
+  a bare `long double` in statics, constructors
   and callbacks too, emits its binary128 helpers for a callback's
   `sequence<long double>`, and no longer leaks a reference when converting a
   struct member or union value fails.
