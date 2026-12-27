@@ -370,11 +370,13 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     // Emit C mirrors for supported standalone data structs so downstream
                     // files using `--rust-import-module` can import `C_<Struct>` / helpers.
-                    // Unsupported structs (e.g., containing union/map/bitset) are skipped
+                    // Unsupported structs (e.g., containing a map or bitset) are skipped
                     // here and rejected with error.UnsupportedRustCAbiType if any interface
                     // actually references them.
                     if (!imported and isCAbiStructSupported(s, 0)) try self.addStruct(s);
                 },
+                // Likewise for unions: a downstream file imports `C_<Union>` and its helpers.
+                .union_ => |u| if (!imported and isCAbiUnionSupported(u, 0)) try self.addUnion(u),
                 .interface => |iface| {
                     if (ir.isCallbackInterface(iface)) {
                         if (!imported) try self.addCallback(iface);
@@ -1436,6 +1438,20 @@ const FfiGen = struct {
     }
 
     fn emitToCBase(self: *FfiGen, base: *const ir.Struct, dst_base: []const u8, src_var: []const u8) anyerror!void {
+        if (try self.importedFfiPath(base.qualified_name)) |imp_ffi| {
+            defer self.alloc.free(imp_ffi);
+            // Each file declares its own `CSeq` and `CFloat128`: a base from
+            // another file is built as its own Rust value and converted by
+            // that file, into that file's C types.
+            const path = try self.rustPathFromFfi(base.qualified_name);
+            defer self.alloc.free(path);
+            const cn = try cName(self.alloc, self.opts, base.qualified_name);
+            defer self.alloc.free(cn);
+            try self.print("        {{\n            let _base = {s} {{\n", .{path});
+            try self.emitBaseFieldClones(base, src_var);
+            try self.print("            }};\n            {s} = to_c_{s}(&_base)?;\n        }}\n", .{ dst_base, cn });
+            return;
+        }
         if (base.base) |parent| {
             if (parent == .struct_) {
                 const sub = try std.fmt.allocPrint(self.alloc, "{s}._base", .{dst_base});
@@ -1460,6 +1476,19 @@ const FfiGen = struct {
             } else {
                 try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, src_expr, "        ");
             }
+        }
+    }
+
+    /// The fields of Rust struct `s` (its bases' first, as Rust flattens
+    /// them), each cloned from `src_var`'s.
+    fn emitBaseFieldClones(self: *FfiGen, s: *const ir.Struct, src_var: []const u8) anyerror!void {
+        if (s.base) |parent| {
+            if (parent == .struct_) try self.emitBaseFieldClones(parent.struct_, src_var);
+        }
+        for (s.members) |m| {
+            const fname = try rust.escapeIdentPub(self.alloc, m.name);
+            defer self.alloc.free(fname);
+            try self.print("                {s}: {s}.{s}.clone(),\n", .{ fname, src_var, fname });
         }
     }
 

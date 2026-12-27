@@ -55,6 +55,9 @@ const CGen = struct {
     methods: std.ArrayListUnmanaged(MethodEntry) = .empty,
     seen_structs: std.StringHashMapUnmanaged(void) = .empty,
     seen_seqs: std.StringHashMapUnmanaged(void) = .empty,
+    /// A `long double` held where the generated code converts it in place
+    /// (an operation's anonymous sequence), not through a collected type.
+    direct_long_double: bool = false,
     seen_callbacks: std.StringHashMapUnmanaged(void) = .empty,
     loop_id: usize = 0,
 
@@ -85,6 +88,18 @@ const CGen = struct {
         self.seen_structs.deinit(self.alloc);
         self.seen_seqs.deinit(self.alloc);
         self.seen_callbacks.deinit(self.alloc);
+    }
+
+    /// Makes each failure return in the conversion emitted from `start` on
+    /// release the `_attr` reference its enclosing block holds. Code that
+    /// declares an `_attr` of its own is left as it is.
+    fn releaseAttrOnFailure(self: *CGen, start: usize) !void {
+        const emitted = self.out.items[start..];
+        if (std.mem.indexOf(u8, emitted, "PyObject *_attr") != null) return;
+        const released = try std.mem.replaceOwned(u8, self.alloc, emitted, "return -1;", "{ Py_DECREF(_attr); return -1; }");
+        defer self.alloc.free(released);
+        self.out.shrinkRetainingCapacity(start);
+        try self.out.appendSlice(self.alloc, released);
     }
 
     fn write(self: *CGen, s: []const u8) !void {
@@ -181,6 +196,27 @@ const CGen = struct {
         try self.opts.unsupportedMember("Python", owner, what, "the C ABI does not pass a long double on its own yet; put it in a struct", error.UnsupportedInterfaceType);
     }
 
+    /// An operation's parameter and result types: refuses a bare `long
+    /// double`, notes one held in a sequence, and collects what they name.
+    fn collectOpLongDoubleDeps(self: *CGen, iface: *const ir.Interface, op: *const ir.Operation) anyerror!void {
+        try self.rejectBareLongDoubleOp(iface, op);
+        if (op.return_type) |rt| {
+            self.noteLongDouble(rt);
+            try self.collectTypeRefDeps(rt);
+        }
+        for (op.params) |p| {
+            self.noteLongDouble(p.type_ref);
+            try self.collectTypeRefDeps(p.type_ref);
+        }
+    }
+
+    /// A type converted in place (an anonymous sequence) rather than through
+    /// a collected struct, union or sequence typedef still needs the
+    /// binary128 helpers.
+    fn noteLongDouble(self: *CGen, tr: ir.TypeRef) void {
+        if (holdsLongDouble(tr)) self.direct_long_double = true;
+    }
+
     fn rejectBareLongDoubleOp(self: *CGen, iface: *const ir.Interface, op: *const ir.Operation) anyerror!void {
         const owner = try std.fmt.allocPrint(self.alloc, "{s}::{s}", .{ iface.qualified_name, op.name });
         defer self.alloc.free(owner);
@@ -231,19 +267,13 @@ const CGen = struct {
             var ops = std.ArrayListUnmanaged(*const ir.Operation).empty;
             defer ops.deinit(self.alloc);
             try collectAllInterfaceOps(self.alloc, iface, &ops);
-            for (ops.items) |op| {
-                try self.rejectBareLongDoubleOp(iface, op);
-                if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
+            for (ops.items) |op| try self.collectOpLongDoubleDeps(iface, op);
+            for (iface.attributes) |attr| {
+                try self.rejectBareLongDouble(attr.type_ref, iface.qualified_name, attr.name);
+                self.noteLongDouble(attr.type_ref);
             }
-            for (iface.attributes) |attr| try self.rejectBareLongDouble(attr.type_ref, iface.qualified_name, attr.name);
-            for (iface.constructors) |*op| {
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
-            for (iface.statics) |*op| {
-                if (op.return_type) |rt| try self.collectTypeRefDeps(rt);
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
+            for (iface.constructors) |*op| try self.collectOpLongDoubleDeps(iface, op);
+            for (iface.statics) |*op| try self.collectOpLongDoubleDeps(iface, op);
         }
         var cb_i: usize = 0;
         while (cb_i < self.callbacks.items.len) : (cb_i += 1) {
@@ -251,9 +281,7 @@ const CGen = struct {
             var ops = std.ArrayListUnmanaged(*const ir.Operation).empty;
             defer ops.deinit(self.alloc);
             try collectAllInterfaceOps(self.alloc, cb, &ops);
-            for (ops.items) |op| {
-                for (op.params) |p| try self.collectTypeRefDeps(p.type_ref);
-            }
+            for (ops.items) |op| try self.collectOpLongDoubleDeps(cb, op);
         }
 
         try self.emitPreamble();
@@ -964,6 +992,7 @@ const CGen = struct {
     /// Whether any type this module marshals holds a `long double`. Named
     /// types it holds are collected themselves, so direct members suffice.
     fn usesLongDouble(self: *const CGen) bool {
+        if (self.direct_long_double) return true;
         for (self.structs.items) |s| for (s.members) |m| if (holdsLongDouble(m.type_ref)) return true;
         for (self.unions.items) |u| for (u.cases) |cas| if (holdsLongDouble(cas.type_ref)) return true;
         for (self.seq_typedefs.items) |t| if (holdsLongDouble(t.type_ref)) return true;
@@ -1097,10 +1126,14 @@ const CGen = struct {
                     defer self.alloc.free(pres_path);
                     try self.write("        if (_attr != Py_None) {\n");
                     try self.print("            {s} |= (1ULL << {d});\n", .{ pres_path, opt_idx });
+                    const start = self.out.items.len;
                     try self.emitPyToField(m.type_ref, m.dimensions, "_attr", c_path, "            ");
+                    try self.releaseAttrOnFailure(start);
                     try self.write("        }\n");
                 } else {
+                    const start = self.out.items.len;
                     try self.emitPyToField(m.type_ref, m.dimensions, "_attr", c_path, "        ");
+                    try self.releaseAttrOnFailure(start);
                 }
                 try self.write("        Py_DECREF(_attr);\n    }\n");
             }
@@ -1199,7 +1232,9 @@ const CGen = struct {
             try self.print("    memset(out, 0, sizeof({s}));\n", .{cn});
             try self.write("    if (!py || py == Py_None) return 0;\n");
             try self.write("    {\n        PyObject *_attr = PyObject_GetAttrString(py, \"_d\");\n        if (!_attr) return -1;\n");
+            const d_start = self.out.items.len;
             try self.emitPyToValue(u.discriminant, "_attr", "out->_d", "        ");
+            try self.releaseAttrOnFailure(d_start);
             try self.write("        Py_DECREF(_attr);\n    }\n");
             try self.write("    PyObject *_attr = PyObject_GetAttrString(py, \"_value\");\n    if (!_attr) return -1;\n");
             for (u.cases, 0..) |cas, i| {
@@ -1209,7 +1244,9 @@ const CGen = struct {
                 const target = try std.fmt.allocPrint(self.alloc, "out->_u.{s}", .{fname});
                 defer self.alloc.free(target);
                 try self.print("    {s}if ({s}) {{\n", .{ if (i == 0) "" else "} else ", cond });
+                const start = self.out.items.len;
                 try self.emitPyToField(cas.type_ref, cas.dimensions, "_attr", target, "        ");
+                try self.releaseAttrOnFailure(start);
             }
             if (u.cases.len > 0) try self.write("    }\n");
             try self.write("    Py_DECREF(_attr);\n    return 0;\n}\n\n");
@@ -2797,6 +2834,9 @@ test "python_capi: a long double on its own names what fails" {
         .{ .source = "module M { interface I { void f(in long double x); }; };", .message = "Python: M::I::f.x: the C ABI does not pass a long double on its own yet" },
         .{ .source = "module M { interface I { long double f(); }; };", .message = "Python: M::I::f.result: the C ABI does not pass a long double on its own yet" },
         .{ .source = "module M { interface I { attribute long double x; }; };", .message = "Python: M::I.x: the C ABI does not pass a long double on its own yet" },
+        // Statics and callbacks are refused as ordinary operations are.
+        .{ .source = "module M { interface I { @static void f(in long double x); }; };", .message = "Python: M::I::f.x: the C ABI does not pass a long double on its own yet" },
+        .{ .source = "module M { @callback interface L { void on_v(in long double x); }; interface I { void set_l(in L cb); }; };", .message = "Python: M::L::on_v.x: the C ABI does not pass a long double on its own yet" },
     };
     for (cases) |case| {
         var diag: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -2811,6 +2851,17 @@ test "python_capi: a long double on its own names what fails" {
             return err;
         };
     }
+}
+
+test "python_capi: a callback's sequence of long double gets the binary128 helpers" {
+    const out = try genCExt(testing.allocator,
+        \\module M {
+        \\    @callback interface L { void on_values(in sequence<long double> xs); };
+        \\    interface I { void set_l(in L cb); };
+        \\};
+    , .{ .input_stem = "cb", .generate_interfaces = true });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "static PyObject *_zidl_py_from_f128(") != null);
 }
 
 test "python_capi: unsupported C-ABI field and parameter types fail explicitly" {

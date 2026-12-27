@@ -168,6 +168,19 @@ def main() -> None:
     bag = Mir.Bag(k=7, xs=inners(3))
     assert echo.echo_bag(bag) == bag
 
+    # A value its case can't hold is refused, and the refusal holds no
+    # reference to it.
+    bad = object()
+    before = sys.getrefcount(bad)
+    for _ in range(50):
+        try:
+            echo.echo_flag(Mir.Flag(True, bad))
+        except TypeError:
+            pass
+        else:
+            raise AssertionError("a string case took a non-string")
+    assert sys.getrefcount(bad) == before, (sys.getrefcount(bad), before)
+
     # Bounded strings and sequences, and an array typedef of mirrors.
     for optionals in [True, False]:
         for d in [1, 2, 3]:

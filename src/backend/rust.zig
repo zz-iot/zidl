@@ -3616,6 +3616,28 @@ test "rust backend: unions and long double cross the C ABI in mirrors" {
     try testing.expect(std.mem.indexOf(u8, code, "pub us: CSeq<C_U>,") != null);
 }
 
+test "rust backend: a union on its own and an imported base cross between files" {
+    const testing = std.testing;
+    // The defining file emits C mirrors for a union no interface of its own uses.
+    const defining = try parseAndGenerateRust(testing.allocator,
+        \\module A { union U switch (long) { case 1: long x; case 2: string s; }; };
+    , .{ .input_stem = "a", .no_typesupport = true, .generate_interfaces = true });
+    defer testing.allocator.free(defining);
+    try testing.expect(std.mem.indexOf(u8, defining, "pub struct C_A_U {") != null);
+    try testing.expect(std.mem.indexOf(u8, defining, "pub unsafe fn to_c_A_U(") != null);
+
+    // An imported base is built as its own value and converted by its file,
+    // into that file's `CSeq` and `CFloat128`.
+    const overrides = [_][]const u8{"A=crate::a"};
+    const using = try parseAndGenerateRustWithImports(testing.allocator,
+        \\module A { struct Base { sequence<long> xs; long double q; @optional long o; }; };
+        \\module B { struct Child : A::Base { long n; }; interface I { void f(in Child val); }; };
+    , .{ .input_stem = "b", .no_typesupport = true, .generate_interfaces = true, .rust_import_modules = &overrides }, &.{"A"});
+    defer testing.allocator.free(using);
+    try testing.expect(std.mem.indexOf(u8, using, "let _base = crate::a::Base {\n                xs: src.xs.clone(),\n                q: src.q.clone(),\n                o: src.o.clone(),\n            };\n            dst._base = to_c_A_Base(&_base)?;") != null);
+    try testing.expect(std.mem.indexOf(u8, using, "dst._base.xs = CSeq") == null);
+}
+
 test "rust backend: C-ABI constructs Rust can't pass yet name what fails" {
     const testing = std.testing;
     const cases = [_]struct { source: []const u8, message: []const u8 }{
