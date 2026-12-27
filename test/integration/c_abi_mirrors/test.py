@@ -31,6 +31,9 @@ def echo_handle() -> Mir.Echo:
     # The extension's runtime is exported (ZIDL_PY_EXPORT_RUNTIME): wrap the
     # provider's entity the way a factory operation would.
     lib = ctypes.PyDLL(mirrors._cmod.__file__)
+    # The extension is built with --python-c-api-cdr-allocator: from here
+    # on, the C values it allocates are counted.
+    lib.test_mirrors_count_c_allocations()
     lib.test_mirrors_echo.restype = ctypes.c_void_p
     lib.zidl_py_rt_handle_new.restype = ctypes.py_object
     lib.zidl_py_rt_handle_new.argtypes = [ctypes.c_void_p]
@@ -115,6 +118,28 @@ def bounded(optionals: bool, d: int) -> Mir.Bounded:
     )
 
 
+def ext(optionals: bool, choice: int, depth: int) -> Mir.Ext:
+    """Every @external member set, the @optional ones too with `optionals`
+    (`depth` more links through `next`); `choice` selects Pointed's case."""
+    return Mir.Ext(
+        held=inner("held", 4),
+        name="named",
+        code="four",
+        nums=[-3, -2, 1],
+        trio=[-1, 0, 7],
+        wide=F128.from_bits(0x3FFF << 112),
+        maybe=inner("maybe", 9) if optionals else None,
+        count=12 if optionals else None,
+        choice={
+            1: Mir.Pointed(1, inner("one", 1)),
+            2: Mir.Pointed(2, "text"),
+            3: Mir.Pointed(3, 42),
+        }.get(choice, Mir.Pointed(4, [F128.from_bits(0x4000 << 112), F128.from_bits(0xC001 << 112)])),
+        next=ext(optionals, choice % 4 + 1, depth - 1) if optionals and depth > 0 else None,
+        solo=Mir.Lone(only=inner("only", 2) if optionals else None, tail=3),
+    )
+
+
 def main() -> None:
     echo = echo_handle()
 
@@ -193,6 +218,19 @@ def main() -> None:
             assert io.few[0] == b.few[0] + 1
             io.few[0] = b.few[0]
             same(io, b)
+
+    # @external members and cases: C points at each value.
+    for optionals in [True, False]:
+        for choice in [1, 2, 3, 4]:
+            e = ext(optionals, choice, 2)
+            io = ext(optionals, choice, 2)
+            out = Mir.Ext()
+            same(echo.echo_ext(e, io, out), e)
+            same(out, e)
+            # The provider adds one to what io's held points at.
+            assert io.held.n == e.held.n + 1
+            io.held.n = e.held.n
+            same(io, e)
 
     lib = ctypes.PyDLL(mirrors._cmod.__file__)
     lib.test_mirrors_allocator_is_clean.restype = ctypes.c_bool

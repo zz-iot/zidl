@@ -90,6 +90,49 @@ const CGen = struct {
         self.seen_callbacks.deinit(self.alloc);
     }
 
+    /// Converts Python `_attr` into `@external` C member `c_path`, a pointer
+    /// to its value: NULL for `None`, else a fresh value converted as a
+    /// member of its type would be. `_attr` is released on failure.
+    fn emitPyToExternal(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_path: []const u8) !void {
+        const start = self.out.items.len;
+        try self.write("        if (_attr != Py_None) {\n");
+        try self.print("            {s} = _zidl_py_alloc(sizeof *{s});\n", .{ c_path, c_path });
+        try self.print("            if (!{s}) {{ PyErr_NoMemory(); return -1; }}\n", .{c_path});
+        try self.print("            memset({s}, 0, sizeof *{s});\n", .{ c_path, c_path });
+        const target = try std.fmt.allocPrint(self.alloc, "(*{s})", .{c_path});
+        defer self.alloc.free(target);
+        try self.emitPyToField(tr, dims, "_attr", target, "            ");
+        try self.write("        }\n");
+        try self.releaseAttrOnFailure(start);
+    }
+
+    /// Sets `_val` to the Python value `@external` C member `c_path` points
+    /// at, `None` when it is NULL.
+    fn emitExternalToPy(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_path: []const u8, pad: []const u8) !void {
+        try self.print("{s}if ({s} == NULL) {{\n", .{ pad, c_path });
+        try self.print("{s}    Py_INCREF(Py_None); _val = Py_None;\n", .{pad});
+        try self.print("{s}}} else {{\n", .{pad});
+        const value = try std.fmt.allocPrint(self.alloc, "(*{s})", .{c_path});
+        defer self.alloc.free(value);
+        const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+        defer self.alloc.free(inner);
+        try self.emitFieldToPy(tr, dims, value, "_val", inner);
+        try self.print("{s}}}\n", .{pad});
+    }
+
+    /// Frees what `@external` C member `c_path` points at, and the pointee.
+    fn emitCleanupExternal(self: *CGen, tr: ir.TypeRef, dims: []const u64, c_path: []const u8, pad: []const u8) !void {
+        try self.print("{s}if ({s}) {{\n", .{ pad, c_path });
+        const value = try std.fmt.allocPrint(self.alloc, "(*{s})", .{c_path});
+        defer self.alloc.free(value);
+        const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+        defer self.alloc.free(inner);
+        try self.emitCleanupField(tr, dims, value, inner);
+        try self.print("{s}    _zidl_py_free({s}, sizeof *{s});\n", .{ pad, c_path, c_path });
+        try self.print("{s}    {s} = NULL;\n", .{ pad, c_path });
+        try self.print("{s}}}\n", .{pad});
+    }
+
     /// Makes each failure return in the conversion emitted from `start` on
     /// release the `_attr` reference its enclosing block holds. Code that
     /// declares an `_attr` of its own is left as it is.
@@ -1121,7 +1164,9 @@ const CGen = struct {
                 defer self.alloc.free(py_attr);
                 try self.print("    {{\n        PyObject *_attr = PyObject_GetAttrString(py, \"{s}\");\n", .{py_attr});
                 try self.write("        if (!_attr) return -1;\n");
-                if (m.annotations.is_optional) {
+                if (m.annotations.is_external) {
+                    try self.emitPyToExternal(m.type_ref, m.dimensions, c_path);
+                } else if (m.annotations.is_optional) {
                     const pres_path = try cPresentAccess(self.alloc, f, "out->");
                     defer self.alloc.free(pres_path);
                     try self.write("        if (_attr != Py_None) {\n");
@@ -1151,7 +1196,9 @@ const CGen = struct {
                 const py_attr = try pyIdent(self.alloc, m.name);
                 defer self.alloc.free(py_attr);
                 try self.write("    {\n        PyObject *_val = NULL;\n");
-                if (m.annotations.is_optional) {
+                if (m.annotations.is_external) {
+                    try self.emitExternalToPy(m.type_ref, m.dimensions, c_path, "        ");
+                } else if (m.annotations.is_optional) {
                     const pres_path = try cPresentAccess(self.alloc, f, "in->");
                     defer self.alloc.free(pres_path);
                     try self.print("        if (({s} & (1ULL << {d})) == 0) {{\n", .{ pres_path, fopt_idx });
@@ -1176,7 +1223,11 @@ const CGen = struct {
                 const m = f.member.*;
                 const c_path = try cMemberAccess(self.alloc, f, "v->");
                 defer self.alloc.free(c_path);
-                try self.emitCleanupField(m.type_ref, m.dimensions, c_path, "    ");
+                if (m.annotations.is_external) {
+                    try self.emitCleanupExternal(m.type_ref, m.dimensions, c_path, "    ");
+                } else {
+                    try self.emitCleanupField(m.type_ref, m.dimensions, c_path, "    ");
+                }
             }
             try self.write("}\n\n");
         }
@@ -1213,9 +1264,13 @@ const CGen = struct {
                 const target = try std.fmt.allocPrint(self.alloc, "out->_u.{s}", .{fname});
                 defer self.alloc.free(target);
                 try self.print("    {s}if ({s}) {{\n", .{ if (i == 0) "" else "} else ", cond });
-                const start = self.out.items.len;
-                try self.emitPyToField(cas.type_ref, cas.dimensions, "_attr", target, "        ");
-                try self.releaseAttrOnFailure(start);
+                if (cas.annotations.is_external) {
+                    try self.emitPyToExternal(cas.type_ref, cas.dimensions, target);
+                } else {
+                    const start = self.out.items.len;
+                    try self.emitPyToField(cas.type_ref, cas.dimensions, "_attr", target, "        ");
+                    try self.releaseAttrOnFailure(start);
+                }
             }
             if (u.cases.len > 0) try self.write("    }\n");
             try self.write("    Py_DECREF(_attr);\n    return 0;\n}\n\n");
@@ -1233,7 +1288,11 @@ const CGen = struct {
                 const src = try std.fmt.allocPrint(self.alloc, "in->_u.{s}", .{fname});
                 defer self.alloc.free(src);
                 try self.print("    {s}if ({s}) {{\n", .{ if (i == 0) "" else "} else ", cond });
-                try self.emitFieldToPy(cas.type_ref, cas.dimensions, src, "_val", "        ");
+                if (cas.annotations.is_external) {
+                    try self.emitExternalToPy(cas.type_ref, cas.dimensions, src, "        ");
+                } else {
+                    try self.emitFieldToPy(cas.type_ref, cas.dimensions, src, "_val", "        ");
+                }
             }
             if (u.cases.len > 0) try self.write("    } else {\n        Py_INCREF(Py_None);\n        _val = Py_None;\n    }\n") else try self.write("    Py_INCREF(Py_None);\n    _val = Py_None;\n");
             try self.write("    if (!_val) return -1;\n");
@@ -1241,15 +1300,19 @@ const CGen = struct {
 
             try self.print("static void _zidl_py_cleanup_{s}({s} *v) {{\n    (void)v;\n", .{ cn, cn });
             for (u.cases) |cas| {
-                if (cas.dimensions.len == 0 and !elemNeedsCleanup(cas.type_ref)) continue;
-                if (cas.dimensions.len > 0 and !elemNeedsCleanup(cas.type_ref)) continue;
+                // An `@external` case always owns its pointee.
+                if (!cas.annotations.is_external and !elemNeedsCleanup(cas.type_ref)) continue;
                 const cond = try self.unionCaseCondition(u, cas, "v->_d");
                 defer self.alloc.free(cond);
                 const fname = cas.name;
                 const target = try std.fmt.allocPrint(self.alloc, "v->_u.{s}", .{fname});
                 defer self.alloc.free(target);
                 try self.print("    if ({s}) {{\n", .{cond});
-                try self.emitCleanupField(cas.type_ref, cas.dimensions, target, "        ");
+                if (cas.annotations.is_external) {
+                    try self.emitCleanupExternal(cas.type_ref, cas.dimensions, target, "        ");
+                } else {
+                    try self.emitCleanupField(cas.type_ref, cas.dimensions, target, "        ");
+                }
                 try self.write("    }\n");
             }
             try self.write("}\n\n");
@@ -2576,7 +2639,8 @@ fn cMemberAccess(alloc: std.mem.Allocator, field: canonical.Field, prefix: []con
 fn optionalBit(field: canonical.Field) usize {
     var bit: usize = 0;
     for (field.owner.members[0..field.index]) |m| {
-        if (m.annotations.is_optional) bit += 1;
+        // As in C: an `@optional @external` member is absent as NULL.
+        if (m.annotations.is_optional and !m.annotations.is_external) bit += 1;
     }
     return bit;
 }
@@ -2782,6 +2846,29 @@ test "python_capi: unions cross through their _d and _value slots" {
     try testing.expect(std.mem.indexOf(u8, code, "} else if ((out->_d) == 1) {") != null);
     try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_to_f128(_attr, &(out->_u.q))") != null);
     try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_new_struct(\"M::U\")") != null);
+}
+
+test "python_capi: an @external member or case points at its C value, NULL when absent" {
+    // test/integration/c_abi_mirrors round-trips these through a Zig provider.
+    const code = try genCExt(testing.allocator,
+        \\module M {
+        \\    struct Tgt { long n; string s; };
+        \\    struct H { @external Tgt held; @optional @external string os; @optional long n; };
+        \\    union U switch (long) { case 1: @external Tgt et; case 2: long v; };
+        \\    interface I { H f(in H hv, in U uv); };
+        \\};
+    , .{ .input_stem = "x", .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "out->held = _zidl_py_alloc(sizeof *out->held);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "if (!out->held) { PyErr_NoMemory(); { Py_DECREF(_attr); return -1; } }") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_to_M_Tgt(_attr, &((*out->held)))") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "if (in->os == NULL) {") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_free(v->os, sizeof *v->os);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "out->_u.et = _zidl_py_alloc(sizeof *out->_u.et);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_free(v->_u.et, sizeof *v->_u.et);") != null);
+    // Only the plain @optional member takes a present bit.
+    try testing.expect(std.mem.indexOf(u8, code, "out->_present |= (1ULL << 0);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "(1ULL << 1)") == null);
 }
 
 test "python_capi: a derived struct numbers its own optionals from bit 0" {

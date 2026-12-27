@@ -9,6 +9,16 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **`@external` crosses the Zig, Python and Rust C ABIs**
+  (`--zig-generate-c-api`, `--generate-interfaces`), as struct members and
+  union cases, `@optional` or not: each points at its C value, as the C
+  header lays it out, and NULL is absent, with no `_present` bit. A Zig
+  struct holding one always gets a C-ABI mirror. C++'s C-ABI bindings still
+  refuse `@external` members, naming them. The C-ABI mirrors test now counts
+  every block the Python, Rust and Java bindings allocate on the C side
+  through zidl_cdr, as it did for C's.
+- **Zig C-ABI mirrors compile a union case of `sequence<long double>`**: the
+  case is a `zidl_cdr.Float128Sequence`, as a struct member's is.
 - **Rust and Python C-ABI bindings pass unions** (`--generate-interfaces`),
   as members, sequence elements, parameters and results, and `long double`
   inside structs, unions and sequences. A `long double` parameter, result or

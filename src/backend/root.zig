@@ -96,7 +96,7 @@ test "Rust, whose @external members are never empty, refuses a type whose defaul
     }
 }
 
-test "C ABI bindings over the C layout reject @external members" {
+test "C++'s C ABI bindings reject @external members; Rust's and Python's pass them" {
     const alloc = std.testing.allocator;
     const ir = @import("../ir/root.zig");
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -108,15 +108,22 @@ test "C ABI bindings over the C layout reject @external members" {
     try az.analyze(&spec);
     var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
-    for ([_][]const u8{ "rust", "python", "cpp" }, [_][]const u8{ "Rust", "Python", "C++" }) |id, language| {
-        const be = (try findByLanguageId(alloc, id)).?;
+    {
+        const be = (try findByLanguageId(alloc, "cpp")).?;
         defer be.deinit();
         var buf: [256]u8 = undefined;
         var diag: std.Io.Writer = .fixed(&buf);
         try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "pick", .generate_interfaces = true, .diagnostic = &diag }));
-        const want = try std.fmt.allocPrint(alloc, "{s}: Pick.big: the C ABI bindings (--generate-interfaces) do not support @external members yet.", .{language});
-        defer alloc.free(want);
-        try std.testing.expectEqualStrings(want, diag.buffered());
+        try std.testing.expectEqualStrings("C++: Pick.big: the C ABI bindings (--generate-interfaces) do not support @external members yet.", diag.buffered());
+    }
+    for ([_][]const u8{ "rust", "python" }) |id| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const out_dir = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        defer alloc.free(out_dir);
+        const be = (try findByLanguageId(alloc, id)).?;
+        defer be.deinit();
+        try be.generate(&ir_spec, .{ .input_stem = "pick", .output_dir = out_dir, .generate_interfaces = true });
     }
 }
 

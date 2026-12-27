@@ -481,6 +481,105 @@ static void check_bounded(Mir_Echo echo, bool optionals, int32_t boxed) {
     Mir_Bounded_free(&in);
 }
 
+/* Every @external member set, the @optional ones too with `optionals`
+   (`depth` more links through `next`); `choice` selects Pointed's case. */
+static Mir_Ext make_ext(bool optionals, int32_t choice, int depth) {
+    Mir_Ext v;
+    memset(&v, 0, sizeof v);
+    v.held = alloc_n(1, sizeof *v.held);
+    *v.held = make_inner("held", 4);
+    v.name = alloc_n(1, sizeof *v.name);
+    *v.name = dup_str("named");
+    v.code = alloc_n(1, sizeof *v.code);
+    strcpy(*v.code, "four"); /* at the bound */
+    v.nums = alloc_n(1, sizeof *v.nums);
+    *v.nums = make_nums(3);
+    v.trio = alloc_n(1, sizeof *v.trio);
+    (*v.trio)[0] = -1, (*v.trio)[1] = 0, (*v.trio)[2] = 7;
+    v.wide = alloc_n(1, sizeof *v.wide);
+    *v.wide = f128_bytes(0x3f, 0xff);
+    if (optionals) {
+        v.maybe = alloc_n(1, sizeof *v.maybe);
+        *v.maybe = make_inner("maybe", 9);
+        v.count = 12;
+        v._present |= 1; /* count's: an @optional @external takes no bit */
+        if (depth > 0) {
+            v.next = alloc_n(1, sizeof *v.next);
+            *v.next = make_ext(optionals, choice % 4 + 1, depth - 1);
+        }
+    }
+    v.choice._d = choice;
+    switch (choice) {
+    case 1:
+        v.choice._u.one = alloc_n(1, sizeof *v.choice._u.one);
+        *v.choice._u.one = make_inner("one", 1);
+        break;
+    case 2:
+        v.choice._u.text = alloc_n(1, sizeof *v.choice._u.text);
+        *v.choice._u.text = dup_str("text");
+        break;
+    case 3: v.choice._u.plain = 42; break;
+    default:
+        v.choice._u.wides._maximum = v.choice._u.wides._length = 2;
+        v.choice._u.wides._buffer = alloc_n(2, sizeof(ZidlFloat128));
+        v.choice._u.wides._release = true;
+        v.choice._u.wides._buffer[0] = f128_bytes(0x40, 0x00);
+        v.choice._u.wides._buffer[1] = f128_bytes(0xc0, 0x01);
+        break;
+    }
+    v.solo.tail = 3;
+    if (optionals) {
+        v.solo.only = alloc_n(1, sizeof *v.solo.only);
+        *v.solo.only = make_inner("only", 2);
+    }
+    return v;
+}
+
+static bool eq_pointed(const Mir_Pointed *a, const Mir_Pointed *b) {
+    if (a->_d != b->_d) return false;
+    switch (a->_d) {
+    case 1: return a->_u.one && b->_u.one && eq_inner(a->_u.one, b->_u.one);
+    case 2: return a->_u.text && b->_u.text && strcmp(*a->_u.text, *b->_u.text) == 0;
+    case 3: return a->_u.plain == b->_u.plain;
+    default:
+        return a->_u.wides._length == b->_u.wides._length &&
+               memcmp(a->_u.wides._buffer, b->_u.wides._buffer, a->_u.wides._length * sizeof(ZidlFloat128)) == 0;
+    }
+}
+
+static bool eq_ext(const Mir_Ext *a, const Mir_Ext *b) {
+    if (!a->held || !b->held || !eq_inner(a->held, b->held)) return false;
+    if (!a->name || !b->name || strcmp(*a->name, *b->name) != 0) return false;
+    if (!a->code || !b->code || strcmp(*a->code, *b->code) != 0) return false;
+    if (!a->nums || !b->nums || !eq_nums(a->nums, b->nums)) return false;
+    if (!a->trio || !b->trio || memcmp(*a->trio, *b->trio, sizeof *a->trio) != 0) return false;
+    if (!a->wide || !b->wide || memcmp(a->wide, b->wide, sizeof *a->wide) != 0) return false;
+    if ((a->maybe == NULL) != (b->maybe == NULL) || (a->maybe && !eq_inner(a->maybe, b->maybe))) return false;
+    if (a->_present != b->_present || ((a->_present & 1) && a->count != b->count)) return false;
+    if ((a->next == NULL) != (b->next == NULL) || (a->next && !eq_ext(a->next, b->next))) return false;
+    if ((a->solo.only == NULL) != (b->solo.only == NULL) || (a->solo.only && !eq_inner(a->solo.only, b->solo.only))) return false;
+    if (a->solo.tail != b->solo.tail) return false;
+    return eq_pointed(&a->choice, &b->choice);
+}
+
+static void check_ext(Mir_Echo echo, bool optionals, int32_t choice) {
+    Mir_Ext in = make_ext(optionals, choice, 2);
+    Mir_Ext io = make_ext(optionals, choice, 2);
+    Mir_Ext out;
+    memset(&out, 0, sizeof out);
+    Mir_Ext ret = Mir_Echo_echo_ext(echo, &in, &io, &out);
+    assert(eq_ext(&ret, &in));
+    assert(eq_ext(&out, &in));
+    /* The provider bumped what io's held points at. */
+    assert(io.held->n == in.held->n + 1);
+    io.held->n -= 1;
+    assert(eq_ext(&io, &in));
+    Mir_Ext_free(&ret);
+    Mir_Ext_free(&out);
+    Mir_Ext_free(&io);
+    Mir_Ext_free(&in);
+}
+
 int main(void) {
     zidl_cdr_set_allocator(&counting);
     Mir_Echo echo = test_mirrors_echo();
@@ -496,6 +595,10 @@ int main(void) {
     for (int32_t d = 1; d <= 3; ++d) {
         check_bounded(echo, true, d);
         check_bounded(echo, false, d);
+    }
+    for (int32_t choice = 1; choice <= 4; ++choice) {
+        check_ext(echo, true, choice);
+        check_ext(echo, false, choice);
     }
     assert(test_mirrors_allocator_is_clean());
     assert(live_blocks == 0 && live_bytes == 0);

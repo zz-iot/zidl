@@ -347,7 +347,7 @@ const FfiGen = struct {
     fn isCAbiUnionSupported(u: *const ir.Union, depth: usize) bool {
         if (depth >= 64) return false;
         for (u.cases) |cas| {
-            if (cas.annotations.is_external or !isCAbiTypeSupported(cas.type_ref, depth + 1)) return false;
+            if (!isCAbiTypeSupported(cas.type_ref, depth + 1)) return false;
         }
         return true;
     }
@@ -471,7 +471,6 @@ const FfiGen = struct {
         const gop = try self.seen_unions.getOrPut(self.alloc, u.qualified_name);
         if (gop.found_existing) return;
         for (u.cases) |cas| {
-            if (cas.annotations.is_external) try self.opts.unsupportedMember("Rust", u.qualified_name, cas.name, "the C ABI does not support @external union cases yet", error.UnsupportedRustCAbiType);
             try self.rejectOpaque(cas.type_ref, u.qualified_name, cas.name);
             try self.collectTypeRefDeps(cas.type_ref);
         }
@@ -717,6 +716,12 @@ const FfiGen = struct {
             \\        string_to_c_checked(s).unwrap_or(::core::ptr::null_mut())
             \\    }
             \\
+            \\    /// What an `@external` C member points at, read only; a NULL one,
+            \\    /// which C should not send unless it is `@optional`, reads as a
+            \\    /// zeroed C value.
+            \\    pub unsafe fn ext_or_zeroed<T: Copy>(p: *const T) -> T {
+            \\        if p.is_null() { ::core::mem::zeroed() } else { *p }
+            \\    }
             \\    pub unsafe fn c_to_string(p: *const c_char) -> ::std::string::String {
             \\        if p.is_null() { return ::std::string::String::new(); }
             \\        ::std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
@@ -1225,7 +1230,7 @@ const FfiGen = struct {
         defer self.alloc.free(cn);
         var has_optional = false;
         for (s.members) |m| {
-            if (m.annotations.is_optional) {
+            if (hasPresentBit(m)) {
                 has_optional = true;
                 break;
             }
@@ -1245,9 +1250,76 @@ const FfiGen = struct {
             defer self.alloc.free(fname);
             const cty = try self.cTypeForTypeRef(m.type_ref, m.dimensions);
             defer self.alloc.free(cty);
-            try self.print("        pub {s}: {s},\n", .{ fname, cty });
+            try self.print("        pub {s}: {s}{s},\n", .{ fname, if (m.annotations.is_external) "*mut " else "", cty });
         }
         try self.write("    }\n");
+    }
+
+    /// As in C: an `@optional` member has a `_present` bit, unless it is
+    /// `@external`, which C holds absent as NULL.
+    fn hasPresentBit(m: ir.StructMember) bool {
+        return m.annotations.is_optional and !m.annotations.is_external;
+    }
+
+    /// Points `dst` (a C `*mut`) at a fresh C value converted from Rust
+    /// value `src` (what the `Box` holds); `dst` is set first, so a failed
+    /// conversion is freed with the rest.
+    fn emitExternalToC(self: *FfiGen, tr: ir.TypeRef, dims: []const u64, dst: []const u8, src: []const u8, pad: []const u8) anyerror!void {
+        const cty = try self.cTypeForTypeRef(tr, dims);
+        defer self.alloc.free(cty);
+        const fp = self.ffi_prefix;
+        const id = self.nextId();
+        try self.print("{s}let _xp{d} = {s}c_alloc(::core::mem::size_of::<{s}>()) as *mut {s};\n", .{ pad, id, fp, cty, cty });
+        try self.print("{s}if _xp{d}.is_null() {{ return Err(()); }}\n", .{ pad, id });
+        try self.print("{s}::core::ptr::write_bytes(_xp{d}, 0, 1);\n", .{ pad, id });
+        try self.print("{s}{s} = _xp{d};\n", .{ pad, dst, id });
+        const target = try std.fmt.allocPrint(self.alloc, "(*_xp{d})", .{id});
+        defer self.alloc.free(target);
+        try self.emitAssignToC(tr, dims, target, src, pad);
+    }
+
+    /// Frees what C `*mut` `expr` points at, and the pointee; NULL is absent.
+    fn emitFreeExternal(self: *FfiGen, tr: ir.TypeRef, dims: []const u64, expr: []const u8, pad: []const u8) anyerror!void {
+        const cty = try self.cTypeForTypeRef(tr, dims);
+        defer self.alloc.free(cty);
+        const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+        defer self.alloc.free(inner_pad);
+        const value = try std.fmt.allocPrint(self.alloc, "(*{s})", .{expr});
+        defer self.alloc.free(value);
+        try self.print("{s}if !{s}.is_null() {{\n", .{ pad, expr });
+        try self.emitFreeCValue(tr, dims, value, inner_pad);
+        try self.print("{s}{s}c_free({s} as *mut c_void, ::core::mem::size_of::<{s}>());\n", .{ inner_pad, self.ffi_prefix, expr, cty });
+        try self.print("{s}{s} = ::core::ptr::null_mut();\n", .{ inner_pad, expr });
+        try self.print("{s}}}\n", .{pad});
+    }
+
+    /// Sets `dst` to the boxed Rust value of what C `*mut` `src` points at
+    /// (`Some` of it when `optional`; NULL leaves an optional `dst` as it
+    /// is). A NULL, which C should not send for a member that isn't
+    /// `@optional`, reads as a zeroed C value would.
+    fn emitExternalFromC(self: *FfiGen, tr: ir.TypeRef, dims: []const u64, dst: []const u8, src: []const u8, optional: bool, declare_let: bool, pad: []const u8) anyerror!void {
+        const id = self.nextId();
+        const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+        defer self.alloc.free(inner_pad);
+        const v = try std.fmt.allocPrint(self.alloc, "_xv{d}", .{id});
+        defer self.alloc.free(v);
+        if (optional) {
+            const value = try std.fmt.allocPrint(self.alloc, "(*{s})", .{src});
+            defer self.alloc.free(value);
+            try self.print("{s}if !{s}.is_null() {{\n", .{ pad, src });
+            try self.emitAssignFromC(tr, dims, v, value, inner_pad, true);
+            try self.print("{s}{s} = Some(::std::boxed::Box::new({s}));\n", .{ inner_pad, dst, v });
+            try self.print("{s}}}\n", .{pad});
+            return;
+        }
+        // A base from another file has that file's C types: not named here.
+        const value = try std.fmt.allocPrint(self.alloc, "_xs{d}", .{id});
+        defer self.alloc.free(value);
+        try self.print("{s}{s}{s} = {{\n", .{ pad, if (declare_let) "let " else "", dst });
+        try self.print("{s}let _xs{d} = {s}ext_or_zeroed({s});\n", .{ inner_pad, id, self.ffi_prefix, src });
+        try self.emitAssignFromC(tr, dims, v, value, inner_pad, true);
+        try self.print("{s}::std::boxed::Box::new({s})\n", .{ inner_pad, v });
+        try self.print("{s}}};\n", .{pad});
     }
 
     fn emitCStructMarshalers(self: *FfiGen, s: *const ir.Struct) !void {
@@ -1271,7 +1343,21 @@ const FfiGen = struct {
         for (s.members) |m| {
             const fname = try rust.escapeIdentPub(self.alloc, m.name);
             defer self.alloc.free(fname);
-            if (m.annotations.is_optional) {
+            if (m.annotations.is_external) {
+                const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
+                defer self.alloc.free(dst_expr);
+                if (m.annotations.is_optional) {
+                    try self.print("            if let Some(ref _opt) = src.{s} {{\n", .{fname});
+                    try self.emitExternalToC(m.type_ref, m.dimensions, dst_expr, "(**_opt)", "                ");
+                    try self.write("            }\n");
+                } else {
+                    const src_expr = try std.fmt.allocPrint(self.alloc, "(*src.{s})", .{fname});
+                    defer self.alloc.free(src_expr);
+                    try self.write("            {\n");
+                    try self.emitExternalToC(m.type_ref, m.dimensions, dst_expr, src_expr, "                ");
+                    try self.write("            }\n");
+                }
+            } else if (m.annotations.is_optional) {
                 try self.print("            if let Some(ref _opt) = src.{s} {{\n", .{fname});
                 try self.print("                dst._present |= 1u64 << {d};\n", .{opt_bit});
                 const dst_expr = try std.fmt.allocPrint(self.alloc, "dst.{s}", .{fname});
@@ -1315,7 +1401,9 @@ const FfiGen = struct {
             defer self.alloc.free(fname);
             const expr = try std.fmt.allocPrint(self.alloc, "val.{s}", .{fname});
             defer self.alloc.free(expr);
-            if (m.annotations.is_optional) {
+            if (m.annotations.is_external) {
+                try self.emitFreeExternal(m.type_ref, m.dimensions, expr, "        ");
+            } else if (m.annotations.is_optional) {
                 try self.print("        if (val._present & (1u64 << {d})) != 0 {{\n", .{f_opt_bit});
                 try self.emitFreeCValue(m.type_ref, m.dimensions, expr, "            ");
                 try self.write("        }\n");
@@ -1339,7 +1427,7 @@ const FfiGen = struct {
             defer self.alloc.free(fname);
             const cty = try self.cTypeForTypeRef(cas.type_ref, cas.dimensions);
             defer self.alloc.free(cty);
-            try self.print("        pub {s}: {s},\n", .{ fname, cty });
+            try self.print("        pub {s}: {s}{s},\n", .{ fname, if (cas.annotations.is_external) "*mut " else "", cty });
         }
         try self.write("    }\n");
         try self.write("\n    #[repr(C)]\n    #[derive(Copy, Clone)]\n");
@@ -1416,7 +1504,11 @@ const FfiGen = struct {
             defer self.alloc.free(dst_expr);
             try self.print("            {s}if {s} {{\n", .{ if (i == 0) "" else "} else ", cond });
             try self.print("                let {s}Value::{s}(ref _v) = src.value else {{ return Err(()); }};\n", .{ rty, fname });
-            try self.emitAssignToC(cas.type_ref, cas.dimensions, dst_expr, "(*_v)", "                ");
+            if (cas.annotations.is_external) {
+                try self.emitExternalToC(cas.type_ref, cas.dimensions, dst_expr, "(**_v)", "                ");
+            } else {
+                try self.emitAssignToC(cas.type_ref, cas.dimensions, dst_expr, "(*_v)", "                ");
+            }
         }
         if (u.cases.len > 0) try self.write("            }\n");
         try self.write("            Ok(())\n        })();\n");
@@ -1436,7 +1528,11 @@ const FfiGen = struct {
             const src_expr = try std.fmt.allocPrint(self.alloc, "src._u.{s}", .{fname});
             defer self.alloc.free(src_expr);
             try self.print("if {s} {{\n", .{cond});
-            try self.emitAssignFromC(cas.type_ref, cas.dimensions, "_v", src_expr, "            ", true);
+            if (cas.annotations.is_external) {
+                try self.emitExternalFromC(cas.type_ref, cas.dimensions, "_v", src_expr, false, true, "            ");
+            } else {
+                try self.emitAssignFromC(cas.type_ref, cas.dimensions, "_v", src_expr, "            ", true);
+            }
             try self.print("            {s}Value::{s}(_v)\n        }} else ", .{ rty, fname });
         }
         try self.print("{{ {s}Value::None }};\n", .{rty});
@@ -1445,7 +1541,7 @@ const FfiGen = struct {
         // free_c_<cn>
         try self.print("\n    pub unsafe fn free_c_{s}(val: &mut C_{s}) {{\n", .{ cn, cn });
         for (u.cases) |cas| {
-            if (!cValueNeedsFree(cas.type_ref)) continue;
+            if (!cas.annotations.is_external and !cValueNeedsFree(cas.type_ref)) continue;
             const fname = try rust.escapeIdentPub(self.alloc, cas.name);
             defer self.alloc.free(fname);
             const cond = try self.cUnionCaseCondition(u, cas, "val._d");
@@ -1453,7 +1549,11 @@ const FfiGen = struct {
             const expr = try std.fmt.allocPrint(self.alloc, "val._u.{s}", .{fname});
             defer self.alloc.free(expr);
             try self.print("        if {s} {{\n", .{cond});
-            try self.emitFreeCValue(cas.type_ref, cas.dimensions, expr, "            ");
+            if (cas.annotations.is_external) {
+                try self.emitFreeExternal(cas.type_ref, cas.dimensions, expr, "            ");
+            } else {
+                try self.emitFreeCValue(cas.type_ref, cas.dimensions, expr, "            ");
+            }
             try self.write("        }\n");
         }
         try self.write("    }\n");
@@ -1489,7 +1589,19 @@ const FfiGen = struct {
             defer self.alloc.free(dst_expr);
             const src_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ src_var, fname });
             defer self.alloc.free(src_expr);
-            if (m.annotations.is_optional) {
+            if (m.annotations.is_external) {
+                if (m.annotations.is_optional) {
+                    try self.print("        if let Some(ref _opt) = {s} {{\n", .{src_expr});
+                    try self.emitExternalToC(m.type_ref, m.dimensions, dst_expr, "(**_opt)", "            ");
+                    try self.write("        }\n");
+                } else {
+                    const boxed = try std.fmt.allocPrint(self.alloc, "(*{s})", .{src_expr});
+                    defer self.alloc.free(boxed);
+                    try self.write("        {\n");
+                    try self.emitExternalToC(m.type_ref, m.dimensions, dst_expr, boxed, "            ");
+                    try self.write("        }\n");
+                }
+            } else if (m.annotations.is_optional) {
                 try self.print("        if let Some(ref _opt) = {s} {{\n", .{src_expr});
                 try self.print("            {s}._present |= 1u64 << {d};\n", .{ dst_base, opt_bit });
                 try self.emitAssignToC(m.type_ref, m.dimensions, dst_expr, "(*_opt)", "            ");
@@ -1530,7 +1642,10 @@ const FfiGen = struct {
             defer self.alloc.free(s_field);
             const d_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ dst_var, fname });
             defer self.alloc.free(d_field);
-            if (m.annotations.is_optional) {
+            if (m.annotations.is_external) {
+                // An optional `dst` starts as None.
+                try self.emitExternalFromC(m.type_ref, m.dimensions, d_field, s_field, m.annotations.is_optional, false, pad);
+            } else if (m.annotations.is_optional) {
                 try self.print("{s}if ({s}._present & (1u64 << {d})) != 0 {{\n", .{ pad, src_expr, opt_bit });
                 const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
                 defer self.alloc.free(inner_pad);
@@ -1845,11 +1960,11 @@ const FfiGen = struct {
                 .typedef => |t| cValueNeedsFree(t.type_ref),
                 .struct_ => |s| blk: {
                     if (s.base) |b| if (b == .struct_ and cValueNeedsFree(.{ .named = b })) break :blk true;
-                    for (s.members) |m| if (cValueNeedsFree(m.type_ref)) break :blk true;
+                    for (s.members) |m| if (m.annotations.is_external or cValueNeedsFree(m.type_ref)) break :blk true;
                     break :blk false;
                 },
                 .union_ => |u| for (u.cases) |cas| {
-                    if (cValueNeedsFree(cas.type_ref)) break true;
+                    if (cas.annotations.is_external or cValueNeedsFree(cas.type_ref)) break true;
                 } else false,
                 else => false,
             },
