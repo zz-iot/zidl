@@ -1867,7 +1867,8 @@ fn viewsEnabledC(opts: interface.Options) bool {
     return opts.generate_views and !opts.no_typesupport and !opts.c_no_free;
 }
 
-fn typeRefHasSequence(tr: ir.TypeRef) bool {
+/// Whether a value of `tr` owns heap memory, so its C type has a `_free`.
+pub fn typeRefHasSequence(tr: ir.TypeRef) bool {
     return switch (tr) {
         .string => |b| b == null,
         .wstring => |b| b == null,

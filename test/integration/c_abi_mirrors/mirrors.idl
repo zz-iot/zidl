@@ -18,6 +18,9 @@ module Mir {
         case 7: long double q;
         case 8: Plain in_plain;
         case 9: Nothing empty;
+        // C holds a char narrower than Java does; a long as Java does.
+        case 10: char cs[300];
+        case 11: long ls[3];
         default: octet h[3];
     };
 

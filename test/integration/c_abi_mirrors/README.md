@@ -15,9 +15,9 @@
    counting allocator registered through `zidl_cdr_set_allocator`, which the
    Zig side's conversions and frees use too, and checks every block is
    freed; the provider checks its own allocator ends clean.
-3. `test.rs` and `test.py` do the same through the Rust and Python C-ABI
-   bindings (`-b rust` / `-b python --generate-interfaces`), linked to the
-   same provider.
+3. `test.rs`, `test.py` and `MirrorsTest.java` do the same through the
+   Rust, Python and Java C-ABI bindings (`-b rust`, `-b python` and
+   `-b java --generate-interfaces`), linked to the same provider.
 
 ## Readiness matrix
 
@@ -29,31 +29,47 @@ cell is a test to write, and a **gap** a bug to fix.
 
 | Construct | Position | C | Zig | C++ | Java | Python | Rust |
 |---|---|---|---|---|---|---|---|
-| union | member, case, array element | ok | ok | ok | error | ok | ok |
-| union | `in`, `inout`, `out`, result | ok | ok | untested | gap: stub throws `UnsupportedOperationException` | ok | ok |
-| union | sequence element (member) | ok | ok | untested | error | ok | ok |
-| sequence of structs or unions with a mirror | parameter, result | untested | error | untested | untested | untested | untested |
-| `@optional` struct, union, string, sequence | member | ok | ok | untested | untested | ok | ok |
+| union | member, case, array element | ok | ok | ok | ok | ok | ok |
+| union | `in`, `inout`, `out`, result | ok | ok | untested | ok | ok | ok |
+| union | sequence element (member) | ok | ok | untested | ok | ok | ok |
+| union | a case's other labels, a discriminator no case holds | ok | ok | untested | ok | ok | ok |
+| sequence of structs or unions with a mirror | parameter, result | untested | error | untested | error (unions, results) | untested | untested |
+| `@optional` struct, union, string, sequence | member | ok | ok | untested | ok | ok | ok |
 | `@optional` array of non-scalars | member | untested | gap: `@compileError` in the mirror | untested | untested | untested | untested |
-| derived struct whose base differs, optionals in both | member, parameter | ok | ok | untested | untested | ok | ok |
-| recursive struct (sequence of itself) | member, parameter | ok | ok | untested | untested | ok | ok |
-| `long double` | member, case, base, sequence, `@optional` array | ok | ok | untested | error | ok | ok |
+| derived struct whose base differs, optionals in both | member, parameter | ok | ok | untested | ok | ok | ok |
+| recursive struct (sequence of itself) | member, parameter | ok | ok | untested | ok | ok | ok |
+| `long double` | member, case, base, sequence, `@optional` array | ok | ok | untested | ok | ok | ok |
 | `long double` | parameter, result, attribute | untested | error (callback, attribute) | untested | error | error | error |
-| bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | untested | ok | ok |
+| bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | ok | ok | ok |
 | bounded string typedef, bounded sequence | parameter, result | untested | error | untested | untested | untested | untested |
 | bounded sequence of strings | member | untested | error | untested | untested | untested | untested |
-| array typedef of mirrored elements | member, case | ok | ok | untested | untested | ok | ok |
+| array typedef of mirrored elements | member, case | ok | ok | untested | ok | ok | ok |
 | array typedef of mirrored elements | parameter, result | untested | error | untested | untested | untested | untested |
-| empty struct | union case | ok | ok | untested | untested | ok | ok |
+| empty struct | union case | ok | ok | untested | ok | ok | ok |
 | `@external` | member | ok | error | error | ok | error | error |
-| `@external` | union case | untested | error | untested | untested | error | error |
+| `@external` | union case | untested | error | untested | ok | error | error |
+| `wstring`, bounded `string` and `wstring` | member | untested | untested | untested | ok | untested | untested |
+| `wstring` | parameter, result, attribute | untested | untested | untested | error | untested | untested |
+| `any`, `Object`, `ValueBase` | anywhere | untested | untested | untested | error | error | error |
+| bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
+| scalar, string, enum, bitmask | `out`, `inout` | untested | untested | untested | error | untested | untested |
+| enum, bitmask, struct, union, string, scalar | listener `in` parameter | untested | untested | untested | ok | untested | untested |
+| sequence, array, `fixed`, listener | listener parameter | untested | untested | untested | error | untested | untested |
+| any type | listener `out`, `inout`, result | untested | untested | untested | error | untested | untested |
 
-C, Zig, Python and Rust cells marked ok are what this test runs, except
-C's `@external` member. That cell and the C++ and Java cells come from
-generating probe IDL, so their ok means it generates, not that a test
-round-trips it.
+C, Zig, Python, Rust and Java cells marked ok are what this test runs,
+except the `@external` and string rows. Those cells and the C++ ones come
+from generating probe IDL (for Java, also compiling its JNI code), so their
+ok means it generates, not that a test round-trips it.
 
-Planned: Java marshaling this IDL (and refusing at generation what it can't,
-rather than throwing at run time); `@external` in Zig, C++, Python and Rust;
-C++ round-tripping this IDL through the Zig provider; then generated
-permutations of construct and position.
+Java refuses at generation an entity operation or attribute its JNI bridge
+can't marshal, naming it, rather than generating a method that throws, and
+likewise a listener method whose parameters or result its trampoline can't
+pass. Its
+data classes' setters each select a union case's first label, so a Java
+caller can't yet pick another label, or a discriminator no case holds;
+`MirrorsTest.java` sets `_discriminator` reflectively.
+
+Planned: `@external` in Zig, C++, Python and Rust; C++ round-tripping this
+IDL through the Zig provider; a Java setter for a union's discriminator;
+then generated permutations of construct and position.

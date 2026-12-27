@@ -28,6 +28,28 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   and callbacks too, emits its binary128 helpers for a callback's
   `sequence<long double>`, and no longer leaks a reference when converting a
   struct member or union value fails.
+- **Java's JNI bridge marshals values recursively** (`--generate-interfaces`):
+  unions, derived structs, `@optional` members of any type, arrays of any
+  element, `long double`, `@external` members and cases, and structs and
+  unions returned by value. Fixes members it passed wrongly: a `wstring` (C
+  holds UTF-16), a bounded string (C holds it inline), a bitmask (Java holds
+  an `int` or `long`) and a struct reached through a typedef. A `long double`
+  or `wstring` on its own, and an entity operation or attribute the bridge
+  can't marshal, are now named generation errors instead of methods that
+  throw `UnsupportedOperationException`. A bitmask parameter or result is
+  its `int` or `long` storage, as a bitmask member is (the impl class didn't
+  compile). A listener method passes enums and bitmasks, and is refused at
+  generation, by name, where its trampoline can't pass a parameter
+  (sequences, arrays, `fixed`, listeners, `out` and `inout`) or a result:
+  generation used to panic or emit C that didn't compile. So are `any`,
+  `Object` and `ValueBase` on their own, and `out` and `inout` scalars and
+  strings, which Java passes by value; and constructors and statics are
+  checked as operations are, before anything is written. A listener call
+  frees its local references whether or not a retirement query is set. A
+  union no interface uses gets converters, as a struct does, for another
+  file's bridge to call. Primitive arrays cross in one JNI call, or one per
+  256 elements where C stores the element narrower (a `char`). Java
+  round-trips `test/integration/c_abi_mirrors` too.
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
   `_free` export; `@optional` structs, unions, sequences and strings get
