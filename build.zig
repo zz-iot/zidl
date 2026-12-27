@@ -305,6 +305,8 @@ pub fn build(b: *std.Build) void {
     const binary128_step = b.step("test-binary128", "Check generated binary128 bindings against wire vectors");
     test_step.dependOn(binary128_step);
     const binary128_idl = b.path("test/integration/binary128/wide.idl");
+    // Pure-Rust zidl_cdr, for the C-ABI mirror round trip further down.
+    var shared_zidl_cdr_rlib: ?std.Build.LazyPath = null;
     if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
         const rust_exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
         const rust_cdr_tests = b.step("test-rust-cdr", "Test zidl -b rust generated CDR, known-answer vectors, and split files");
@@ -332,6 +334,7 @@ pub fn build(b: *std.Build) void {
             "packages/zidl-cdr-rust/src/key_hash.rs",
         };
         for (rust_rt_srcs) |p| build_zidl_cdr_rlib.addFileInput(b.path(p));
+        shared_zidl_cdr_rlib = zidl_cdr_rlib;
 
         {
             const gen = gens.run();
@@ -2809,6 +2812,34 @@ pub fn build(b: *std.Build) void {
         linkCdr(consumer, cdr_library);
         const round_trip = b.addExecutable(.{ .name = "zidl-c-abi-mirrors-round-trip", .root_module = consumer });
         mirrors_step.dependOn(&b.addRunArtifact(round_trip).step);
+
+        // Rust's C-ABI binding over the same provider.
+        if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const rs_gen = gens.run();
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "-o" });
+            const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-mirrors-rust");
+            rs_gen.addFileArg(source);
+            const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=mirrors", "-Aimproper_ctypes" });
+            rlib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            rlib.addFileArg(rs_dir.path(b, "mirrors.rs"));
+            rlib.addArg("-o");
+            const mirrors_rlib = rlib.addOutputFileArg("libmirrors.rlib");
+            const bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            bin.addPrefixedFileArg("--extern=mirrors=", mirrors_rlib);
+            bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            bin.addPrefixedDirectoryArg("-Lnative=", provider.getEmittedBinDirectory());
+            bin.addArg("-lstatic:+whole-archive=zidl-c-abi-mirrors-provider");
+            bin.addArg("-lc");
+            bin.step.dependOn(&provider.step);
+            bin.addFileArg(b.path(dir ++ "test.rs"));
+            bin.addArg("-o");
+            const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_mirrors");
+            const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_mirrors");
+            run.addFileArg(rust_round_trip);
+            run.expectStdOutEqual("rust c_abi_mirrors: all checks passed\n");
+            mirrors_step.dependOn(&run.step);
+        };
     }
 
     // ── XCDR known-answer checks ──────────────────────────────────────────────
