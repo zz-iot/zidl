@@ -50,6 +50,12 @@ cell is a test to write, and a **gap** a bug to fix.
 | `@external` | union case | untested | error | untested | ok | error | error |
 | `wstring`, bounded `string` and `wstring` | member | untested | untested | untested | ok | untested | untested |
 | `wstring` | parameter, result, attribute | untested | untested | untested | error | untested | untested |
+| `any`, `Object`, `ValueBase` | anywhere | untested | untested | untested | error | error | error |
+| bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
+| scalar, string, enum, bitmask | `out`, `inout` | untested | untested | untested | error | untested | untested |
+| enum, bitmask, struct, union, string, scalar | listener `in` parameter | untested | untested | untested | ok | untested | untested |
+| sequence, array, `fixed`, listener | listener parameter | untested | untested | untested | error | untested | untested |
+| any type | listener `out`, `inout`, result | untested | untested | untested | error | untested | untested |
 
 C, Zig, Python, Rust and Java cells marked ok are what this test runs,
 except the `@external` and string rows. Those cells and the C++ ones come
@@ -57,7 +63,9 @@ from generating probe IDL (for Java, also compiling its JNI code), so their
 ok means it generates, not that a test round-trips it.
 
 Java refuses at generation an entity operation or attribute its JNI bridge
-can't marshal, naming it, rather than generating a method that throws. Its
+can't marshal, naming it, rather than generating a method that throws, and
+likewise a listener method whose parameters or result its trampoline can't
+pass. Its
 data classes' setters each select a union case's first label, so a Java
 caller can't yet pick another label, or a discriminator no case holds;
 `MirrorsTest.java` sets `_discriminator` reflectively.

@@ -36,7 +36,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   an `int` or `long`) and a struct reached through a typedef. A `long double`
   or `wstring` on its own, and an entity operation or attribute the bridge
   can't marshal, are now named generation errors instead of methods that
-  throw `UnsupportedOperationException`. Java round-trips
+  throw `UnsupportedOperationException`. A bitmask parameter or result is
+  its `int` or `long` storage, as a bitmask member is (the impl class didn't
+  compile). A listener method passes enums and bitmasks, and is refused at
+  generation, by name, where its trampoline can't pass a parameter
+  (sequences, arrays, `fixed`, listeners, `out` and `inout`) or a result:
+  generation used to panic or emit C that didn't compile. So are `any`,
+  `Object` and `ValueBase` on their own, and `out` and `inout` scalars and
+  strings, which Java passes by value. Java round-trips
   `test/integration/c_abi_mirrors` too.
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a

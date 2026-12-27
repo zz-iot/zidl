@@ -269,16 +269,21 @@ fn checkJavaBareValues(alloc: std.mem.Allocator, opts: interface.Options, items:
 /// (A listener interface's methods are Java's to implement; the loan
 /// operations are written by hand.)
 fn checkJavaBridged(alloc: std.mem.Allocator, opts: interface.Options, iface: *const ir.Interface) !void {
-    if (interface.isCallbackInterface(iface)) return;
+    if (interface.isCallbackInterface(iface)) return checkJavaListener(alloc, opts, iface);
     for (iface.operations) |*op| {
         if (isWriteLoanBufferOp(iface.name, op.name) or Generator.isReadLoanBufferOp(iface.qualified_name, op.name)) continue;
         if (opIsJniSupported(op)) continue;
         const owner = try std.fmt.allocPrint(alloc, "{s}::{s}", .{ iface.qualified_name, op.name });
         defer alloc.free(owner);
-        const what = for (op.params) |p| {
-            if (!paramIsJniSupported(p)) break p.name;
-        } else "result";
-        try opts.unsupportedMember("Java", owner, what, "the JNI bridge does not marshal this type here yet", error.UnsupportedJavaInterfaceType);
+        for (op.params) |p| {
+            if (paramIsJniSupported(p)) continue;
+            const why = if (p.mode != .in_ and (classifyTypeRef(p.type_ref) == .scalar or classifyTypeRef(p.type_ref) == .string))
+                "the JNI bridge does not return a value through an out or inout parameter of this type yet"
+            else
+                "the JNI bridge does not marshal this type here yet";
+            try opts.unsupportedMember("Java", owner, p.name, why, error.UnsupportedJavaInterfaceType);
+        }
+        try opts.unsupportedMember("Java", owner, "result", "the JNI bridge does not marshal this type here yet", error.UnsupportedJavaInterfaceType);
     }
     for (iface.attributes) |*a| {
         if (!attrIsJniSupported(a))
@@ -286,8 +291,49 @@ fn checkJavaBridged(alloc: std.mem.Allocator, opts: interface.Options, iface: *c
     }
 }
 
+/// What a listener's trampoline passes from C to Java: `in` parameters
+/// that are scalars, enums, bitmasks, strings, entities, structs or unions,
+/// to a method returning nothing. Anything else is refused here by name.
+fn checkJavaListener(alloc: std.mem.Allocator, opts: interface.Options, cb: *const ir.Interface) !void {
+    for (cb.operations) |op| {
+        const owner = try std.fmt.allocPrint(alloc, "{s}::{s}", .{ cb.qualified_name, op.name });
+        defer alloc.free(owner);
+        if (op.return_type != null)
+            try opts.unsupportedMember("Java", owner, "result", "the JNI bridge does not return a value from a listener yet", error.UnsupportedJavaInterfaceType);
+        for (op.params) |p| {
+            if (p.mode != .in_)
+                try opts.unsupportedMember("Java", owner, p.name, "the JNI bridge passes a listener only in parameters yet", error.UnsupportedJavaInterfaceType);
+            if (listenerParamRefusal(p.type_ref)) |why|
+                try opts.unsupportedMember("Java", owner, p.name, why, error.UnsupportedJavaInterfaceType);
+        }
+    }
+}
+
+fn listenerParamRefusal(tr: ir.TypeRef) ?[]const u8 {
+    const r = cdr_skip.resolveAlias(tr);
+    return switch (r) {
+        .base => |b| switch (b) {
+            .any, .object, .value_base => "the C ABI does not pass any, Object or ValueBase yet",
+            else => null,
+        },
+        .string, .wstring => null,
+        .fixed_pt => "the JNI bridge does not pass a fixed to a listener yet",
+        .sequence => "the JNI bridge does not pass a sequence to a listener yet",
+        .map => "the JNI bridge does not pass a map to a listener yet",
+        .named => |td| switch (td) {
+            .interface => |iface| if (interface.isCallbackInterface(iface)) "the JNI bridge does not pass a listener to a listener yet" else null,
+            .struct_, .union_, .enum_, .bitmask => null,
+            // `resolveAlias` stops only at an array typedef.
+            .typedef => "the JNI bridge does not pass an array to a listener yet",
+            .bitset, .exception, .native => "the JNI bridge does not pass this type to a listener yet",
+        },
+    };
+}
+
 fn checkJavaBareValue(opts: interface.Options, tr: ir.TypeRef, owner: []const u8, what: []const u8) !void {
     const r = cdr_skip.resolveAlias(tr);
+    if (r == .base and (r.base == .any or r.base == .object or r.base == .value_base))
+        try opts.unsupportedMember("Java", owner, what, "the C ABI does not pass any, Object or ValueBase yet", error.UnsupportedJavaInterfaceType);
     if (r == .base and r.base == .long_double)
         try opts.unsupportedMember("Java", owner, what, "the C ABI does not pass a long double on its own yet; put it in a struct", error.UnsupportedLongDoubleCdrValue);
     if (r == .wstring)
@@ -4850,6 +4896,7 @@ const ImplFileGenerator = struct {
                 // see the Java data backend's `Generator.typeRefToJava`); resolve
                 // through to whatever the chain ultimately names.
                 .typedef => |t| self.typeRefToJava(t.type_ref),
+                .bitmask => |bm| self.alloc.dupe(u8, bitmaskJavaType(bm.annotations)),
                 else => self.qualifiedJavaPath(ir.typeDeclQualifiedName(td)),
             },
             .string, .wstring => self.alloc.dupe(u8, "String"),
@@ -4871,6 +4918,7 @@ const ImplFileGenerator = struct {
             // the unboxed `int` that plain `typeRefToJava` would give here.
             .named => |td| switch (td) {
                 .typedef => |t| self.typeRefToJavaBoxed(t.type_ref),
+                .bitmask => |bm| self.alloc.dupe(u8, if (std.mem.eql(u8, bitmaskJavaType(bm.annotations), "long")) "Long" else "Integer"),
                 else => self.typeRefToJava(tr),
             },
             else => self.typeRefToJava(tr),
@@ -5048,7 +5096,9 @@ fn paramIsJniSupported(p: ir.Parameter) bool {
         // has no marshaling built for it.
         .callback => if (p.mode != .in_) return false,
         .value_struct => if (!paramIsSupportedValueStruct(p.type_ref)) return false,
-        else => {},
+        // Java passes these by value: there is nothing to write a result into.
+        .scalar, .string => if (p.mode != .in_) return false,
+        .entity => {},
     }
     return true;
 }
@@ -6535,7 +6585,25 @@ const JniBridgeGenerator = struct {
                     try self.print("    jobject _a{d} = zidl_java_from_utf8(env, p{d});\n", .{ i, i });
                     try descriptor.appendSlice(self.alloc, "Ljava/lang/String;");
                 },
-                .scalar => {
+                .scalar => if (isBareEnum(p.type_ref)) {
+                    // A Java enum object, from the C value by `valueOf(int)`.
+                    const ebin = try dataTypeBinaryClassName(self.alloc, self.opts, self.stem_class, self.cross_file, ir.typeDeclQualifiedName(resolveToNamedDecl(p.type_ref)));
+                    defer self.alloc.free(ebin);
+                    try self.print(
+                        "    jclass _c{[i]d} = (*env)->FindClass(env, \"{[bin]s}\");\n" ++
+                            "    jmethodID _vo{[i]d} = _c{[i]d} != NULL ? (*env)->GetStaticMethodID(env, _c{[i]d}, \"valueOf\", \"(I)L{[bin]s};\") : NULL;\n" ++
+                            "    jobject _a{[i]d} = _vo{[i]d} != NULL ? (*env)->CallStaticObjectMethod(env, _c{[i]d}, _vo{[i]d}, (jint)p{[i]d}) : NULL;\n",
+                        .{ .i = i, .bin = ebin },
+                    );
+                    const d = try std.fmt.allocPrint(self.alloc, "L{s};", .{ebin});
+                    defer self.alloc.free(d);
+                    try descriptor.appendSlice(self.alloc, d);
+                } else if (cdr_skip.resolveAlias(p.type_ref) == .named) {
+                    // A bitmask: its `int` or `long` storage.
+                    const jt = jniType(p.type_ref);
+                    try self.print("    {s} _a{d} = ({s})p{d};\n", .{ jt, i, jt, i });
+                    try descriptor.append(self.alloc, if (std.mem.eql(u8, jt, "jlong")) 'J' else 'I');
+                } else {
                     const b = resolveScalarBase(p.type_ref);
                     try self.print("    {s} _a{d} = ({s})p{d};\n", .{ jniTypeForBase(b), i, jniTypeForBase(b), i });
                     try descriptor.append(self.alloc, jniTypeDescriptorChar(b));
@@ -6544,7 +6612,7 @@ const JniBridgeGenerator = struct {
             }
             // A failed step leaves an exception pending, under which no
             // further JNI call may run: the listener is not called.
-            if (classifyTypeRef(p.type_ref) != .scalar)
+            if (classifyTypeRef(p.type_ref) != .scalar or isBareEnum(p.type_ref))
                 try self.print("    if ((*env)->ExceptionCheck(env)) {{ zidl_java_callback_failed(env, 2);{s} return; }}\n", .{if (framed) " (*env)->PopLocalFrame(env, NULL);" else ""});
         }
         try descriptor.appendSlice(self.alloc, ")V");
@@ -7094,7 +7162,7 @@ const JniBridgeGenerator = struct {
                 // had a bare enum-typed *parameter* until now (every other
                 // enum usage is a struct field, handled by a completely
                 // different code path).
-                .scalar => if (resolveMemberShape(p.type_ref) == .enum_) {
+                .scalar => if (isBareEnum(p.type_ref)) {
                     try self.print(
                         "    jclass _ecls_{[name]s} = (*env)->GetObjectClass(env, {[name]s});\n" ++
                             "    jmethodID _gv_{[name]s} = (*env)->GetMethodID(env, _ecls_{[name]s}, \"getValue\", \"()I\");\n" ++
@@ -7168,7 +7236,7 @@ const JniBridgeGenerator = struct {
         const ret_is_string = if (op.return_type) |rt| classifyTypeRef(rt) == .string else false;
         // An enum result is a Java enum object, made from the C value with
         // the enum's `valueOf(int)`, as a struct member's is.
-        const ret_enum_bin: ?[]u8 = if (op.return_type) |rt| (if (!ret_is_entity and !ret_is_callback and resolveMemberShape(rt) == .enum_)
+        const ret_enum_bin: ?[]u8 = if (op.return_type) |rt| (if (!ret_is_entity and !ret_is_callback and isBareEnum(rt))
             try dataTypeBinaryClassName(self.alloc, self.opts, self.stem_class, self.cross_file, ir.typeDeclQualifiedName(resolveToNamedDecl(rt)))
         else
             null) else null;
@@ -7237,7 +7305,7 @@ const JniBridgeGenerator = struct {
                     defer self.alloc.free(ct);
                     // Mirror the prep loop's `.scalar` + enum special case:
                     // pass the unboxed `jint` local, not the raw `jobject`.
-                    if (resolveMemberShape(p.type_ref) == .enum_) {
+                    if (isBareEnum(p.type_ref)) {
                         try self.print("({s})_n_{s}", .{ ct, p.name });
                     } else {
                         try self.print("({s}){s}", .{ ct, p.name });
@@ -7665,6 +7733,13 @@ fn seqElementOf(tr: ir.TypeRef) ir.TypeRef {
         },
         else => unreachable,
     };
+}
+
+/// An enum (through any typedefs): a Java enum object at the JNI boundary.
+/// A bitmask is its `int` or `long` storage there instead.
+fn isBareEnum(tr: ir.TypeRef) bool {
+    const r = cdr_skip.resolveAlias(tr);
+    return r == .named and r.named == .enum_;
 }
 
 /// Follows a (possibly-empty) typedef chain down to the concrete named decl
@@ -9212,6 +9287,8 @@ fn jniType(tr: ir.TypeRef) []const u8 {
         .base => |b| jniTypeForBase(b),
         .named => |td| switch (td) {
             .typedef => |t| jniType(t.type_ref),
+            // Java holds a bitmask as its `int` or `long` storage.
+            .bitmask => |bm| if (std.mem.eql(u8, bitmaskJavaType(bm.annotations), "long")) "jlong" else "jint",
             else => "jobject",
         },
         .string, .wstring => "jstring",
@@ -12098,6 +12175,50 @@ test "java: a constructor's JNI bridge is a static native that boxes the new han
     ) != null);
 }
 
+test "java: bitmask parameters and results are their int or long storage; a listener gets enums and bitmasks" {
+    const alloc = testing.allocator;
+    const idl =
+        \\enum E { EA, EB };
+        \\bitmask B { BA, BB };
+        \\@bit_bound(40) bitmask WM { WA, WB };
+        \\@callback interface L { void on(in E e1, in B b1, in WM w1); };
+        \\interface I { void set_l(in L cb); B k(in B b2); WM w(in WM w2); };
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+    const opts: interface.Options = .{ .input_stem = "bm", .generate_interfaces = true, .no_typesupport = true };
+
+    var jni_buf = std.ArrayList(u8).empty;
+    defer jni_buf.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, opts, &jni_buf);
+    const jni = jni_buf.items;
+    try testing.expect(std.mem.indexOf(u8, jni, "JNICALL Java_IImpl_n_1k(\n    JNIEnv *env, jobject self, jlong ptr, jint b2)") != null);
+    try testing.expect(std.mem.indexOf(u8, jni, "JNICALL Java_IImpl_n_1w(\n    JNIEnv *env, jobject self, jlong ptr, jlong w2)") != null);
+    try testing.expect(std.mem.indexOf(u8, jni, "\"getValue\"") == null);
+    // The listener's enum is made by valueOf; its bitmasks pass as I and J.
+    try testing.expect(std.mem.indexOf(u8, jni, "\"valueOf\", \"(I)LBm$E;\")") != null);
+    try testing.expect(std.mem.indexOf(u8, jni, "jint _a1 = (jint)p1;") != null);
+    try testing.expect(std.mem.indexOf(u8, jni, "jlong _a2 = (jlong)p2;") != null);
+    try testing.expect(std.mem.indexOf(u8, jni, "\"on\", \"(LBm$E;IJ)V\"") != null);
+
+    // The impl class declares the same storage types.
+    const iface = for (ir_spec.items) |item| {
+        if (item == .type_decl and item.type_decl == .interface and std.mem.eql(u8, item.type_decl.interface.name, "I")) break item.type_decl.interface;
+    } else return error.TestUnexpectedResult;
+    var impl_buf = std.ArrayList(u8).empty;
+    defer impl_buf.deinit(alloc);
+    try generateImplFile(alloc, &ir_spec, iface, "Bm", opts, &impl_buf);
+    try testing.expect(std.mem.indexOf(u8, impl_buf.items, "public int k(int b2)") != null);
+    try testing.expect(std.mem.indexOf(u8, impl_buf.items, "public long w(long w2)") != null);
+}
+
 test "java: --java-jni-onload-hook is called from JNI_OnLoad, failing the load when it fails" {
     const alloc = testing.allocator;
     var ir_spec = try buildIrSpec(alloc, "interface Widget { long poke(); };");
@@ -12642,6 +12763,17 @@ test "java: --generate-interfaces marshals fixed_pt and rejects unsupported stru
         .{ .idl = "interface I { void f(in long a, in sequence<long> s); };", .message = "Java: I::f.s: the JNI bridge does not marshal this type here yet." },
         .{ .idl = "struct S { long a; }; interface I { attribute S s; };", .message = "Java: I.s: the JNI bridge does not marshal this attribute's type yet." },
         .{ .idl = "typedef sequence<long> Longs; interface I { Longs f(); };", .message = "Java: I::f.result: the JNI bridge does not marshal this type here yet." },
+        .{ .idl = "interface I { void f(in any val); };", .message = "Java: I::f.val: the C ABI does not pass any, Object or ValueBase yet." },
+        .{ .idl = "interface I { Object f(); };", .message = "Java: I::f.result: the C ABI does not pass any, Object or ValueBase yet." },
+        .{ .idl = "interface I { void m(out long x); };", .message = "Java: I::m.x: the JNI bridge does not return a value through an out or inout parameter of this type yet." },
+        .{ .idl = "enum E { EA, EB }; interface I { void m(inout E e1); };", .message = "Java: I::m.e1: the JNI bridge does not return a value through an out or inout parameter of this type yet." },
+        .{ .idl = "@callback interface L { long on(); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.result: the JNI bridge does not return a value from a listener yet." },
+        .{ .idl = "@callback interface L { void on(out long x); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.x: the JNI bridge passes a listener only in parameters yet." },
+        .{ .idl = "@callback interface L { void on(in sequence<long double> xs); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.xs: the JNI bridge does not pass a sequence to a listener yet." },
+        .{ .idl = "@callback interface L { void on(in ValueBase v); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.v: the C ABI does not pass any, Object or ValueBase yet." },
+        .{ .idl = "@callback interface L { void on(in fixed<5,2> f1); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.f1: the JNI bridge does not pass a fixed to a listener yet." },
+        .{ .idl = "typedef long Pair[2]; @callback interface L { void on(in Pair pr); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.pr: the JNI bridge does not pass an array to a listener yet." },
+        .{ .idl = "@callback interface Lb { void on2(); }; @callback interface L { void on(in Lb inner); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.inner: the JNI bridge does not pass a listener to a listener yet." },
     };
     for (bad_cases) |case| {
         const idl = case.idl;
