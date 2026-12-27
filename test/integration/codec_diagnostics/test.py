@@ -12,15 +12,21 @@ with tempfile.TemporaryDirectory(prefix='zidl-diagnostics-') as root:
    out_decl=Path(tempfile.mkdtemp(dir=root))
    result=subprocess.run([str(exe),'--no-typesupport','-b',lang,'-o',str(out_decl),str(source)]+(['--split-files'] if split else []),capture_output=True,text=True)
    assert result.returncode==0 and list(out_decl.iterdir()),(args,result.stderr)
-  for split in [False,True]:
-   for decl in [False,True]:
-    out=Path(tempfile.mkdtemp(dir=root))
-    args=[str(exe),'--generate-interfaces','-b',lang,'-o',str(out),str(source)]
-    if split:args.insert(1,'--split-files')
-    if decl:args.insert(1,'--no-typesupport')
-    result=subprocess.run(args,capture_output=True,text=True)
-    assert result.returncode and 'UnsupportedLongDoubleCdrValue' in result.stderr,(args,result.stderr)
-    assert not list(out.iterdir()),(args,list(out.iterdir()))
+  # The JNI bridge passes a long double inside a struct, not on its own.
+  for idl,refused in [(source.read_text(),False),('module M { interface Calc { void f(in long double x); }; };',True)]:
+   bare=root/'bare.idl';bare.write_text(idl)
+   for split in [False,True]:
+    for decl in [False,True]:
+     out=Path(tempfile.mkdtemp(dir=root))
+     args=[str(exe),'--generate-interfaces','-b',lang,'-o',str(out),str(bare)]
+     if split:args.insert(1,'--split-files')
+     if decl:args.insert(1,'--no-typesupport')
+     result=subprocess.run(args,capture_output=True,text=True)
+     if refused:
+      assert result.returncode and 'Java: M::Calc::f.x: the C ABI does not pass a long double on its own yet' in result.stderr,(args,result.stderr)
+      assert not list(out.iterdir()),(args,list(out.iterdir()))
+     else:
+      assert result.returncode==0 and list(out.iterdir()),(args,result.stderr)
  for idl in [
   'module M { typedef sequence<long double> Wide; struct S { @optional Wide values[2]; }; };',
   'module M { typedef sequence<long double> WideValues; interface Calc { readonly attribute WideValues samples; }; };',

@@ -1184,40 +1184,9 @@ const CGen = struct {
 
     /// `expr` (the C discriminant) selects `cas`, as C reads the union.
     fn unionCaseCondition(self: *CGen, u: *const ir.Union, cas: ir.UnionCase, expr: []const u8) ![]u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.alloc);
-        const is_default = cas.labels.len == 0 or for (cas.labels) |l| {
-            if (l == .default) break true;
-        } else false;
-        if (is_default) {
-            for (u.cases) |other| {
-                if (std.mem.eql(u8, other.name, cas.name)) continue;
-                for (other.labels) |l| {
-                    if (l == .default) continue;
-                    if (out.items.len > 0) try out.appendSlice(self.alloc, " && ");
-                    try out.print(self.alloc, "({s}) != {d}", .{ expr, try unionLabelValue(u, l) });
-                }
-            }
-            if (out.items.len == 0) try out.appendSlice(self.alloc, "1");
-        } else for (cas.labels) |l| {
-            if (out.items.len > 0) try out.appendSlice(self.alloc, " || ");
-            try out.print(self.alloc, "({s}) == {d}", .{ expr, try unionLabelValue(u, l) });
-        }
-        return out.toOwnedSlice(self.alloc);
-    }
-
-    fn unionLabelValue(u: *const ir.Union, label: ir.UnionLabel) !i128 {
-        return switch (label) {
-            .integer => |v| v,
-            .boolean => |b| @intFromBool(b),
-            .enumerator => |name| blk: {
-                const disc = cdr_skip.resolveAlias(u.discriminant);
-                if (disc == .named and disc.named == .enum_) {
-                    for (disc.named.enum_.enumerators) |e| if (std.mem.eql(u8, e.name, name)) break :blk @intCast(e.value);
-                }
-                return error.UnsupportedInterfaceType;
-            },
-            .default => unreachable,
+        return interface.cUnionCaseCondition(self.alloc, u, cas, expr) catch |err| switch (err) {
+            error.UnsupportedUnionLabel => error.UnsupportedInterfaceType,
+            else => err,
         };
     }
 

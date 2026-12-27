@@ -526,162 +526,432 @@ static void *zidl_java_unbox_as_Greeter(JNIEnv *env, jobject obj) {
     return raw;
 }
 
-/* QoS/status struct marshaling (Java data types <-> C ABI structs). */
+/* Struct and union marshaling (Java data types <-> C ABI values). */
 void Point_from_java(JNIEnv *env, jobject obj, Point *out);
 void Point_fill_java(JNIEnv *env, const Point *in, jobject obj);
+jobject Point_new_java(JNIEnv *env, const Point *in);
 void Sample_from_java(JNIEnv *env, jobject obj, Sample *out);
 void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj);
+jobject Sample_new_java(JNIEnv *env, const Sample *in);
 void Frame_from_java(JNIEnv *env, jobject obj, Frame *out);
 void Frame_fill_java(JNIEnv *env, const Frame *in, jobject obj);
+jobject Frame_new_java(JNIEnv *env, const Frame *in);
 void Beacon_from_java(JNIEnv *env, jobject obj, Beacon *out);
 void Beacon_fill_java(JNIEnv *env, const Beacon *in, jobject obj);
+jobject Beacon_new_java(JNIEnv *env, const Beacon *in);
+
+static void zidl_java_value_throw(JNIEnv *env, const char *cls_name, const char *msg) {
+    if ((*env)->ExceptionCheck(env)) return;
+    jclass cls = (*env)->FindClass(env, cls_name);
+    if (cls != NULL) (*env)->ThrowNew(env, cls, msg);
+}
+
+/* A bounded string: UTF-8 into the C array, which holds `cap - 1` bytes. */
+static void zidl_java_to_utf8_into(JNIEnv *env, jstring s, char *out, size_t cap) {
+    char *t = zidl_java_to_utf8(env, s, malloc);
+    if (t == NULL) return;
+    size_t n = strlen(t);
+    if (n >= cap) zidl_java_value_throw(env, "java/lang/IllegalArgumentException", "string longer than its bound");
+    else memcpy(out, t, n + 1);
+    free(t);
+}
 
 void Point_from_java(JNIEnv *env, jobject obj, Point *out) {
+    (void)out;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_x", "()I"); out->x = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_y", "()I"); out->y = (*env)->CallIntMethod(env, obj, mid); }
+    { jmethodID _m1 = (*env)->GetMethodID(env, cls, "get_x", "()I");
+      if (_m1 == NULL) return;
+      out->x = (*env)->CallIntMethod(env, obj, _m1); }
+    { jmethodID _m2 = (*env)->GetMethodID(env, cls, "get_y", "()I");
+      if (_m2 == NULL) return;
+      out->y = (*env)->CallIntMethod(env, obj, _m2); }
+    (*env)->DeleteLocalRef(env, cls);
 }
 
 void Point_fill_java(JNIEnv *env, const Point *in, jobject obj) {
+    (void)in;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_x", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->x); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_y", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->y); }
+    { jmethodID _m3 = (*env)->GetMethodID(env, cls, "set_x", "(I)V");
+      if (_m3 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m3, (jint)in->x); }
+    { jmethodID _m4 = (*env)->GetMethodID(env, cls, "set_y", "(I)V");
+      if (_m4 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m4, (jint)in->y); }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+jobject Point_new_java(JNIEnv *env, const Point *in) {
+    jclass cls = (*env)->FindClass(env, "Types$Point");
+    if (cls == NULL) return NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, cls, "<init>", "()V");
+    jobject o = ctor != NULL ? (*env)->NewObject(env, cls, ctor) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (o == NULL) return NULL;
+    Point_fill_java(env, in, o);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, o);
+        return NULL;
+    }
+    return o;
 }
 
 void Sample_from_java(JNIEnv *env, jobject obj, Sample *out) {
+    (void)out;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_id", "()I"); out->id = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_b", "()Z"); out->b = (*env)->CallBooleanMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_u8_val", "()B"); out->u8_val = (*env)->CallByteMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_s16_val", "()S"); out->s16_val = (*env)->CallShortMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_u16_val", "()S"); out->u16_val = (*env)->CallShortMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_s32_val", "()I"); out->s32_val = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_u32_val", "()I"); out->u32_val = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_s64_val", "()J"); out->s64_val = (*env)->CallLongMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_u64_val", "()J"); out->u64_val = (*env)->CallLongMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_f32_val", "()F"); out->f32_val = (*env)->CallFloatMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_f64_val", "()D"); out->f64_val = (*env)->CallDoubleMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_str", "()Ljava/lang/String;");
-       jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->str = zidl_java_to_utf8(env, _s, zidl_java_alloc);
-       if ((*env)->ExceptionCheck(env)) return; }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_bstr", "()Ljava/lang/String;");
-       jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->bstr = zidl_java_to_utf8(env, _s, zidl_java_alloc);
-       if ((*env)->ExceptionCheck(env)) return; }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nums", "()Ljava/util/List;");
-       jobject _l = (*env)->CallObjectMethod(env, obj, mid);
-       jclass _lc = (*env)->GetObjectClass(env, _l);
-       jmethodID _sz = (*env)->GetMethodID(env, _lc, "size", "()I");
-       jmethodID _get = (*env)->GetMethodID(env, _lc, "get", "(I)Ljava/lang/Object;");
-       int32_t _n = (*env)->CallIntMethod(env, _l, _sz);
-       out->nums._buffer = _n > 0 ? zidl_java_alloc(_n * sizeof(*out->nums._buffer)) : NULL;
-       out->nums._length = _n; out->nums._maximum = _n; out->nums._release = _n > 0;
-       for (int32_t _i = 0; _i < _n; _i++) {
-           jobject _box = (*env)->CallObjectMethod(env, _l, _get, _i);
-           jclass _bc = (*env)->GetObjectClass(env, _box);
-           jmethodID _uv = (*env)->GetMethodID(env, _bc, "intValue", "()I");
-           out->nums._buffer[_i] = (*env)->CallIntMethod(env, _box, _uv);
-       } }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_arr", "()[I");
-       jintArray _a = (jintArray)(*env)->CallObjectMethod(env, obj, mid);
-       (*env)->GetIntArrayRegion(env, _a, 0, 3, out->arr); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_clr", "()LTypes$Color;");
-       jobject _e = (*env)->CallObjectMethod(env, obj, mid);
-       jclass _ecls = (*env)->GetObjectClass(env, _e);
-       jmethodID _gv = (*env)->GetMethodID(env, _ecls, "getValue", "()I");
-       out->clr = (*env)->CallIntMethod(env, _e, _gv); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_nested", "()LTypes$Point;");
-       jobject _m = (*env)->CallObjectMethod(env, obj, mid);
-       Point_from_java(env, _m, &out->nested);
-       if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m5 = (*env)->GetMethodID(env, cls, "get_id", "()I");
+      if (_m5 == NULL) return;
+      out->id = (*env)->CallIntMethod(env, obj, _m5); }
+    { jmethodID _m6 = (*env)->GetMethodID(env, cls, "get_b", "()Z");
+      if (_m6 == NULL) return;
+      out->b = (*env)->CallBooleanMethod(env, obj, _m6); }
+    { jmethodID _m7 = (*env)->GetMethodID(env, cls, "get_u8_val", "()B");
+      if (_m7 == NULL) return;
+      out->u8_val = (*env)->CallByteMethod(env, obj, _m7); }
+    { jmethodID _m8 = (*env)->GetMethodID(env, cls, "get_s16_val", "()S");
+      if (_m8 == NULL) return;
+      out->s16_val = (*env)->CallShortMethod(env, obj, _m8); }
+    { jmethodID _m9 = (*env)->GetMethodID(env, cls, "get_u16_val", "()S");
+      if (_m9 == NULL) return;
+      out->u16_val = (*env)->CallShortMethod(env, obj, _m9); }
+    { jmethodID _m10 = (*env)->GetMethodID(env, cls, "get_s32_val", "()I");
+      if (_m10 == NULL) return;
+      out->s32_val = (*env)->CallIntMethod(env, obj, _m10); }
+    { jmethodID _m11 = (*env)->GetMethodID(env, cls, "get_u32_val", "()I");
+      if (_m11 == NULL) return;
+      out->u32_val = (*env)->CallIntMethod(env, obj, _m11); }
+    { jmethodID _m12 = (*env)->GetMethodID(env, cls, "get_s64_val", "()J");
+      if (_m12 == NULL) return;
+      out->s64_val = (*env)->CallLongMethod(env, obj, _m12); }
+    { jmethodID _m13 = (*env)->GetMethodID(env, cls, "get_u64_val", "()J");
+      if (_m13 == NULL) return;
+      out->u64_val = (*env)->CallLongMethod(env, obj, _m13); }
+    { jmethodID _m14 = (*env)->GetMethodID(env, cls, "get_f32_val", "()F");
+      if (_m14 == NULL) return;
+      out->f32_val = (*env)->CallFloatMethod(env, obj, _m14); }
+    { jmethodID _m15 = (*env)->GetMethodID(env, cls, "get_f64_val", "()D");
+      if (_m15 == NULL) return;
+      out->f64_val = (*env)->CallDoubleMethod(env, obj, _m15); }
+    { jmethodID _m16 = (*env)->GetMethodID(env, cls, "get_str", "()Ljava/lang/String;");
+      if (_m16 == NULL) return;
+      jobject _v16 = (*env)->CallObjectMethod(env, obj, _m16);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v16 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.str is null"); return; }
+      {
+        out->str = zidl_java_to_utf8(env, (jstring)_v16, zidl_java_alloc);
+        (*env)->DeleteLocalRef(env, _v16);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    { jmethodID _m18 = (*env)->GetMethodID(env, cls, "get_bstr", "()Ljava/lang/String;");
+      if (_m18 == NULL) return;
+      jobject _v18 = (*env)->CallObjectMethod(env, obj, _m18);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v18 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.bstr is null"); return; }
+      {
+        zidl_java_to_utf8_into(env, (jstring)_v18, out->bstr, 33);
+        (*env)->DeleteLocalRef(env, _v18);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    { jmethodID _m20 = (*env)->GetMethodID(env, cls, "get_nums", "()Ljava/util/List;");
+      if (_m20 == NULL) return;
+      jobject _v20 = (*env)->CallObjectMethod(env, obj, _m20);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v20 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.nums is null"); return; }
+      {
+        { jclass _lc21 = (*env)->GetObjectClass(env, _v20);
+          jmethodID _sz21 = (*env)->GetMethodID(env, _lc21, "size", "()I");
+          jmethodID _get21 = _sz21 != NULL ? (*env)->GetMethodID(env, _lc21, "get", "(I)Ljava/lang/Object;") : NULL;
+          (*env)->DeleteLocalRef(env, _lc21);
+          if (_get21 == NULL) return;
+          jint _n21 = (*env)->CallIntMethod(env, _v20, _sz21);
+          if ((*env)->ExceptionCheck(env)) return;
+          if (_n21 > 0) {
+            out->nums._buffer = zidl_java_alloc((size_t)_n21 * sizeof(*out->nums._buffer));
+            if (out->nums._buffer == NULL) { zidl_java_value_throw(env, "java/lang/OutOfMemoryError", "sequence"); return; }
+            memset(out->nums._buffer, 0, (size_t)_n21 * sizeof(*out->nums._buffer));
+          }
+          out->nums._length = out->nums._maximum = (uint32_t)_n21;
+          out->nums._release = _n21 > 0;
+          for (jint _i21 = 0; _i21 < _n21; _i21++) {
+            jobject _e21 = (*env)->CallObjectMethod(env, _v20, _get21, _i21);
+            if ((*env)->ExceptionCheck(env)) return;
+            if (_e21 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "sequence element is null"); return; }
+            { jclass _c22 = (*env)->GetObjectClass(env, _e21);
+              jmethodID _u22 = (*env)->GetMethodID(env, _c22, "intValue", "()I");
+              (*env)->DeleteLocalRef(env, _c22);
+              if (_u22 == NULL) return;
+              out->nums._buffer[_i21] = (*env)->CallIntMethod(env, _e21, _u22); }
+            (*env)->DeleteLocalRef(env, _e21);
+            if ((*env)->ExceptionCheck(env)) return;
+          } }
+        (*env)->DeleteLocalRef(env, _v20);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    { jmethodID _m23 = (*env)->GetMethodID(env, cls, "get_arr", "()[I");
+      if (_m23 == NULL) return;
+      jobject _v23 = (*env)->CallObjectMethod(env, obj, _m23);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v23 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.arr is null"); return; }
+      {
+        if ((*env)->GetArrayLength(env, (jarray)_v23) != 3) { zidl_java_value_throw(env, "java/lang/IllegalArgumentException", "array length is not 3"); return; }
+        for (jsize _i24 = 0; _i24 < 3; _i24++) {
+            jint _e24; (*env)->GetIntArrayRegion(env, (jintArray)_v23, _i24, 1, &_e24); out->arr[_i24] = _e24;
+        }
+        (*env)->DeleteLocalRef(env, _v23);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    { jmethodID _m25 = (*env)->GetMethodID(env, cls, "get_clr", "()LTypes$Color;");
+      if (_m25 == NULL) return;
+      jobject _v25 = (*env)->CallObjectMethod(env, obj, _m25);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v25 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.clr is null"); return; }
+      {
+        { jclass _c26 = (*env)->GetObjectClass(env, _v25);
+          jmethodID _g26 = (*env)->GetMethodID(env, _c26, "getValue", "()I");
+          (*env)->DeleteLocalRef(env, _c26);
+          if (_g26 == NULL) return;
+          out->clr = (*env)->CallIntMethod(env, _v25, _g26); }
+        (*env)->DeleteLocalRef(env, _v25);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    { jmethodID _m27 = (*env)->GetMethodID(env, cls, "get_nested", "()LTypes$Point;");
+      if (_m27 == NULL) return;
+      jobject _v27 = (*env)->CallObjectMethod(env, obj, _m27);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v27 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Sample.nested is null"); return; }
+      {
+        Point_from_java(env, _v27, &(out->nested));
+        (*env)->DeleteLocalRef(env, _v27);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    (*env)->DeleteLocalRef(env, cls);
 }
 
 void Sample_fill_java(JNIEnv *env, const Sample *in, jobject obj) {
+    (void)in;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_id", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->id); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_b", "(Z)V"); (*env)->CallBooleanMethod(env, obj, mid, in->b); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_u8_val", "(B)V"); (*env)->CallByteMethod(env, obj, mid, in->u8_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_s16_val", "(S)V"); (*env)->CallShortMethod(env, obj, mid, in->s16_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_u16_val", "(S)V"); (*env)->CallShortMethod(env, obj, mid, in->u16_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_s32_val", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->s32_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_u32_val", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->u32_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_s64_val", "(J)V"); (*env)->CallLongMethod(env, obj, mid, in->s64_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_u64_val", "(J)V"); (*env)->CallLongMethod(env, obj, mid, in->u64_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f32_val", "(F)V"); (*env)->CallFloatMethod(env, obj, mid, in->f32_val); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_f64_val", "(D)V"); (*env)->CallDoubleMethod(env, obj, mid, in->f64_val); }
-    { jstring _s = zidl_java_from_utf8(env, in->str ? in->str : "");
-       if (_s == NULL) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_str", "(Ljava/lang/String;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _s); }
-    { jstring _s = zidl_java_from_utf8(env, in->bstr ? in->bstr : "");
-       if (_s == NULL) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_bstr", "(Ljava/lang/String;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _s); }
-    { jclass _lc = (*env)->FindClass(env, "java/util/ArrayList");
-       jmethodID _ctor = (*env)->GetMethodID(env, _lc, "<init>", "()V");
-       jobject _l = (*env)->NewObject(env, _lc, _ctor);
-       jmethodID _add = (*env)->GetMethodID(env, _lc, "add", "(Ljava/lang/Object;)Z");
-       jclass _bc = (*env)->FindClass(env, "java/lang/Integer");
-       jmethodID _vo = (*env)->GetStaticMethodID(env, _bc, "valueOf", "(I)Ljava/lang/Integer;");
-       for (int32_t _i = 0; _i < in->nums._length; _i++) {
-           jobject _box = (*env)->CallStaticObjectMethod(env, _bc, _vo, (jint)in->nums._buffer[_i]);
-           (*env)->CallBooleanMethod(env, _l, _add, _box);
-       }
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_nums", "(Ljava/util/List;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _l); }
-    { jintArray _a = (*env)->NewIntArray(env, 3);
-       (*env)->SetIntArrayRegion(env, _a, 0, 3, in->arr);
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_arr", "([I)V");
-       (*env)->CallVoidMethod(env, obj, mid, _a); }
-    { jclass _ecls = (*env)->FindClass(env, "Types$Color");
-       jmethodID _vo = (*env)->GetStaticMethodID(env, _ecls, "valueOf", "(I)LTypes$Color;");
-       jobject _e = (*env)->CallStaticObjectMethod(env, _ecls, _vo, (jint)in->clr);
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_clr", "(LTypes$Color;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _e); }
-    { jclass _mc = (*env)->FindClass(env, "Types$Point");
-       jmethodID _ctor = (*env)->GetMethodID(env, _mc, "<init>", "()V");
-       jobject _m = (*env)->NewObject(env, _mc, _ctor);
-       Point_fill_java(env, &in->nested, _m);
-       if ((*env)->ExceptionCheck(env)) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_nested", "(LTypes$Point;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _m); }
+    { jmethodID _m29 = (*env)->GetMethodID(env, cls, "set_id", "(I)V");
+      if (_m29 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m29, (jint)in->id); }
+    { jmethodID _m30 = (*env)->GetMethodID(env, cls, "set_b", "(Z)V");
+      if (_m30 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m30, (jboolean)in->b); }
+    { jmethodID _m31 = (*env)->GetMethodID(env, cls, "set_u8_val", "(B)V");
+      if (_m31 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m31, (jbyte)in->u8_val); }
+    { jmethodID _m32 = (*env)->GetMethodID(env, cls, "set_s16_val", "(S)V");
+      if (_m32 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m32, (jshort)in->s16_val); }
+    { jmethodID _m33 = (*env)->GetMethodID(env, cls, "set_u16_val", "(S)V");
+      if (_m33 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m33, (jshort)in->u16_val); }
+    { jmethodID _m34 = (*env)->GetMethodID(env, cls, "set_s32_val", "(I)V");
+      if (_m34 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m34, (jint)in->s32_val); }
+    { jmethodID _m35 = (*env)->GetMethodID(env, cls, "set_u32_val", "(I)V");
+      if (_m35 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m35, (jint)in->u32_val); }
+    { jmethodID _m36 = (*env)->GetMethodID(env, cls, "set_s64_val", "(J)V");
+      if (_m36 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m36, (jlong)in->s64_val); }
+    { jmethodID _m37 = (*env)->GetMethodID(env, cls, "set_u64_val", "(J)V");
+      if (_m37 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m37, (jlong)in->u64_val); }
+    { jmethodID _m38 = (*env)->GetMethodID(env, cls, "set_f32_val", "(F)V");
+      if (_m38 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m38, (jfloat)in->f32_val); }
+    { jmethodID _m39 = (*env)->GetMethodID(env, cls, "set_f64_val", "(D)V");
+      if (_m39 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m39, (jdouble)in->f64_val); }
+    { jmethodID _m40 = (*env)->GetMethodID(env, cls, "set_str", "(Ljava/lang/String;)V");
+      if (_m40 == NULL) return;
+      jobject _v40 = NULL;
+      _v40 = zidl_java_from_utf8(env, in->str != NULL ? in->str : "");
+      if (_v40 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m40, _v40);
+      if (_v40 != NULL) (*env)->DeleteLocalRef(env, _v40);
+      if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m42 = (*env)->GetMethodID(env, cls, "set_bstr", "(Ljava/lang/String;)V");
+      if (_m42 == NULL) return;
+      jobject _v42 = NULL;
+      _v42 = zidl_java_from_utf8(env, in->bstr);
+      if (_v42 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m42, _v42);
+      if (_v42 != NULL) (*env)->DeleteLocalRef(env, _v42);
+      if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m44 = (*env)->GetMethodID(env, cls, "set_nums", "(Ljava/util/List;)V");
+      if (_m44 == NULL) return;
+      jobject _v44 = NULL;
+      { jclass _lc45 = (*env)->FindClass(env, "java/util/ArrayList");
+        if (_lc45 == NULL) return;
+        jmethodID _ctor45 = (*env)->GetMethodID(env, _lc45, "<init>", "(I)V");
+        jmethodID _add45 = _ctor45 != NULL ? (*env)->GetMethodID(env, _lc45, "add", "(Ljava/lang/Object;)Z") : NULL;
+        jobject _l45 = _add45 != NULL ? (*env)->NewObject(env, _lc45, _ctor45, (jint)in->nums._length) : NULL;
+        (*env)->DeleteLocalRef(env, _lc45);
+        if (_l45 == NULL) return;
+        for (uint32_t _i45 = 0; _i45 < in->nums._length; _i45++) {
+          jobject _e45 = NULL;
+          { jclass _c46 = (*env)->FindClass(env, "java/lang/Integer");
+            if (_c46 == NULL) return;
+            jmethodID _vo46 = (*env)->GetStaticMethodID(env, _c46, "valueOf", "(I)Ljava/lang/Integer;");
+            if (_vo46 != NULL) _e45 = (*env)->CallStaticObjectMethod(env, _c46, _vo46, (jint)in->nums._buffer[_i45]);
+            (*env)->DeleteLocalRef(env, _c46);
+            if ((*env)->ExceptionCheck(env)) return; }
+          (*env)->CallBooleanMethod(env, _l45, _add45, _e45);
+          (*env)->DeleteLocalRef(env, _e45);
+          if ((*env)->ExceptionCheck(env)) return;
+        }
+        _v44 = _l45; }
+      (*env)->CallVoidMethod(env, obj, _m44, _v44);
+      if (_v44 != NULL) (*env)->DeleteLocalRef(env, _v44);
+      if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m47 = (*env)->GetMethodID(env, cls, "set_arr", "([I)V");
+      if (_m47 == NULL) return;
+      jobject _v47 = NULL;
+      { jintArray _a48 = (*env)->NewIntArray(env, 3);
+        if (_a48 == NULL) return;
+        for (jsize _i48 = 0; _i48 < 3; _i48++) { jint _e48 = (jint)in->arr[_i48]; (*env)->SetIntArrayRegion(env, _a48, _i48, 1, &_e48); }
+        _v47 = _a48; }
+      (*env)->CallVoidMethod(env, obj, _m47, _v47);
+      if (_v47 != NULL) (*env)->DeleteLocalRef(env, _v47);
+      if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m49 = (*env)->GetMethodID(env, cls, "set_clr", "(LTypes$Color;)V");
+      if (_m49 == NULL) return;
+      jobject _v49 = NULL;
+      { jclass _c50 = (*env)->FindClass(env, "Types$Color");
+        if (_c50 == NULL) return;
+        jmethodID _vo50 = (*env)->GetStaticMethodID(env, _c50, "valueOf", "(I)LTypes$Color;");
+        if (_vo50 != NULL) _v49 = (*env)->CallStaticObjectMethod(env, _c50, _vo50, (jint)in->clr);
+        (*env)->DeleteLocalRef(env, _c50);
+        if ((*env)->ExceptionCheck(env)) return; }
+      (*env)->CallVoidMethod(env, obj, _m49, _v49);
+      if (_v49 != NULL) (*env)->DeleteLocalRef(env, _v49);
+      if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m51 = (*env)->GetMethodID(env, cls, "set_nested", "(LTypes$Point;)V");
+      if (_m51 == NULL) return;
+      jobject _v51 = NULL;
+      _v51 = Point_new_java(env, &(in->nested));
+      if (_v51 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m51, _v51);
+      if (_v51 != NULL) (*env)->DeleteLocalRef(env, _v51);
+      if ((*env)->ExceptionCheck(env)) return; }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+jobject Sample_new_java(JNIEnv *env, const Sample *in) {
+    jclass cls = (*env)->FindClass(env, "Types$Sample");
+    if (cls == NULL) return NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, cls, "<init>", "()V");
+    jobject o = ctor != NULL ? (*env)->NewObject(env, cls, ctor) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (o == NULL) return NULL;
+    Sample_fill_java(env, in, o);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, o);
+        return NULL;
+    }
+    return o;
 }
 
 void Frame_from_java(JNIEnv *env, jobject obj, Frame *out) {
+    (void)out;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_seq_num", "()I"); out->seq_num = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_topic", "()Ljava/lang/String;");
-       jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->topic = zidl_java_to_utf8(env, _s, zidl_java_alloc);
-       if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m53 = (*env)->GetMethodID(env, cls, "get_seq_num", "()I");
+      if (_m53 == NULL) return;
+      out->seq_num = (*env)->CallIntMethod(env, obj, _m53); }
+    { jmethodID _m54 = (*env)->GetMethodID(env, cls, "get_topic", "()Ljava/lang/String;");
+      if (_m54 == NULL) return;
+      jobject _v54 = (*env)->CallObjectMethod(env, obj, _m54);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v54 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Frame.topic is null"); return; }
+      {
+        out->topic = zidl_java_to_utf8(env, (jstring)_v54, zidl_java_alloc);
+        (*env)->DeleteLocalRef(env, _v54);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    (*env)->DeleteLocalRef(env, cls);
 }
 
 void Frame_fill_java(JNIEnv *env, const Frame *in, jobject obj) {
+    (void)in;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_seq_num", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->seq_num); }
-    { jstring _s = zidl_java_from_utf8(env, in->topic ? in->topic : "");
-       if (_s == NULL) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_topic", "(Ljava/lang/String;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _s); }
+    { jmethodID _m56 = (*env)->GetMethodID(env, cls, "set_seq_num", "(I)V");
+      if (_m56 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m56, (jint)in->seq_num); }
+    { jmethodID _m57 = (*env)->GetMethodID(env, cls, "set_topic", "(Ljava/lang/String;)V");
+      if (_m57 == NULL) return;
+      jobject _v57 = NULL;
+      _v57 = zidl_java_from_utf8(env, in->topic != NULL ? in->topic : "");
+      if (_v57 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m57, _v57);
+      if (_v57 != NULL) (*env)->DeleteLocalRef(env, _v57);
+      if ((*env)->ExceptionCheck(env)) return; }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+jobject Frame_new_java(JNIEnv *env, const Frame *in) {
+    jclass cls = (*env)->FindClass(env, "Types$Frame");
+    if (cls == NULL) return NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, cls, "<init>", "()V");
+    jobject o = ctor != NULL ? (*env)->NewObject(env, cls, ctor) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (o == NULL) return NULL;
+    Frame_fill_java(env, in, o);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, o);
+        return NULL;
+    }
+    return o;
 }
 
 void Beacon_from_java(JNIEnv *env, jobject obj, Beacon *out) {
+    (void)out;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_id", "()I"); out->id = (*env)->CallIntMethod(env, obj, mid); }
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "get_payload", "()Ljava/lang/String;");
-       jstring _s = (jstring)(*env)->CallObjectMethod(env, obj, mid);
-       out->payload = zidl_java_to_utf8(env, _s, zidl_java_alloc);
-       if ((*env)->ExceptionCheck(env)) return; }
+    { jmethodID _m59 = (*env)->GetMethodID(env, cls, "get_id", "()I");
+      if (_m59 == NULL) return;
+      out->id = (*env)->CallIntMethod(env, obj, _m59); }
+    { jmethodID _m60 = (*env)->GetMethodID(env, cls, "get_payload", "()Ljava/lang/String;");
+      if (_m60 == NULL) return;
+      jobject _v60 = (*env)->CallObjectMethod(env, obj, _m60);
+      if ((*env)->ExceptionCheck(env)) return;
+      if (_v60 == NULL) { zidl_java_value_throw(env, "java/lang/NullPointerException", "Beacon.payload is null"); return; }
+      {
+        out->payload = zidl_java_to_utf8(env, (jstring)_v60, zidl_java_alloc);
+        (*env)->DeleteLocalRef(env, _v60);
+        if ((*env)->ExceptionCheck(env)) return;
+      } }
+    (*env)->DeleteLocalRef(env, cls);
 }
 
 void Beacon_fill_java(JNIEnv *env, const Beacon *in, jobject obj) {
+    (void)in;
     jclass cls = (*env)->GetObjectClass(env, obj);
-    { jmethodID mid = (*env)->GetMethodID(env, cls, "set_id", "(I)V"); (*env)->CallIntMethod(env, obj, mid, in->id); }
-    { jstring _s = zidl_java_from_utf8(env, in->payload ? in->payload : "");
-       if (_s == NULL) return;
-       jmethodID mid = (*env)->GetMethodID(env, cls, "set_payload", "(Ljava/lang/String;)V");
-       (*env)->CallVoidMethod(env, obj, mid, _s); }
+    { jmethodID _m62 = (*env)->GetMethodID(env, cls, "set_id", "(I)V");
+      if (_m62 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m62, (jint)in->id); }
+    { jmethodID _m63 = (*env)->GetMethodID(env, cls, "set_payload", "(Ljava/lang/String;)V");
+      if (_m63 == NULL) return;
+      jobject _v63 = NULL;
+      _v63 = zidl_java_from_utf8(env, in->payload != NULL ? in->payload : "");
+      if (_v63 == NULL) return;
+      (*env)->CallVoidMethod(env, obj, _m63, _v63);
+      if (_v63 != NULL) (*env)->DeleteLocalRef(env, _v63);
+      if ((*env)->ExceptionCheck(env)) return; }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+jobject Beacon_new_java(JNIEnv *env, const Beacon *in) {
+    jclass cls = (*env)->FindClass(env, "Types$Beacon");
+    if (cls == NULL) return NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, cls, "<init>", "()V");
+    jobject o = ctor != NULL ? (*env)->NewObject(env, cls, ctor) : NULL;
+    (*env)->DeleteLocalRef(env, cls);
+    if (o == NULL) return NULL;
+    Beacon_fill_java(env, in, o);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, o);
+        return NULL;
+    }
+    return o;
 }
 
 /* ── interface Greeter ── */
@@ -739,7 +1009,7 @@ static jobject Greeter_box_as_most_derived(JNIEnv *env, void *handle) {
 JNIEXPORT jstring JNICALL Java_GreeterImpl_n_1greet(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
-    (void)self;
+    (void)env; (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
     if ((*env)->ExceptionCheck(env)) {
         free(_cs_name);
@@ -753,7 +1023,7 @@ JNIEXPORT jstring JNICALL Java_GreeterImpl_n_1greet(
 JNIEXPORT void JNICALL Java_GreeterImpl_n_1reset(
     JNIEnv *env, jobject self, jlong ptr)
 {
-    (void)self;
+    (void)env; (void)self;
     Greeter_reset((void *)(intptr_t)ptr);
 }
 
@@ -810,7 +1080,7 @@ jobject zidl_java_box_AdvancedGreeter(JNIEnv *env, void *handle) {
 JNIEXPORT jstring JNICALL Java_AdvancedGreeterImpl_n_1greet(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
-    (void)self;
+    (void)env; (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
     if ((*env)->ExceptionCheck(env)) {
         free(_cs_name);
@@ -824,14 +1094,14 @@ JNIEXPORT jstring JNICALL Java_AdvancedGreeterImpl_n_1greet(
 JNIEXPORT void JNICALL Java_AdvancedGreeterImpl_n_1reset(
     JNIEnv *env, jobject self, jlong ptr)
 {
-    (void)self;
+    (void)env; (void)self;
     AdvancedGreeter_reset((void *)(intptr_t)ptr);
 }
 
 JNIEXPORT void JNICALL Java_AdvancedGreeterImpl_n_1greetAdvanced(
     JNIEnv *env, jobject self, jlong ptr, jstring name)
 {
-    (void)self;
+    (void)env; (void)self;
     char *_cs_name = zidl_java_to_utf8(env, name, malloc);
     if ((*env)->ExceptionCheck(env)) {
         free(_cs_name);

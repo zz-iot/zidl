@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const ir = @import("../ir/root.zig");
+const cdr_skip = @import("cdr_skip.zig");
 
 // ── Profile ───────────────────────────────────────────────────────────────────
 
@@ -1129,4 +1130,46 @@ test "retirement query requires a hook and a C function name" {
     for ([_][]const u8{ "2query", "query-name", "query()", "query name" }) |name| {
         try std.testing.expectError(error.InvalidHandleRetireQueryName, (Options{ .input_stem = "test", .handle_retire_hook = "observe", .handle_retire_query = name }).validateHandleRetirement());
     }
+}
+
+/// The C condition under which union case `cas` is the selected one, for the
+/// discriminator C expression `expr`: one of its labels, or, for the default
+/// case, none of the others'. Enumerator labels compare as their values.
+pub fn cUnionCaseCondition(alloc: std.mem.Allocator, u: *const ir.Union, cas: ir.UnionCase, expr: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    const is_default = cas.labels.len == 0 or for (cas.labels) |l| {
+        if (l == .default) break true;
+    } else false;
+    if (is_default) {
+        for (u.cases) |other| {
+            if (std.mem.eql(u8, other.name, cas.name)) continue;
+            for (other.labels) |l| {
+                if (l == .default) continue;
+                if (out.items.len > 0) try out.appendSlice(alloc, " && ");
+                try out.print(alloc, "({s}) != {d}", .{ expr, try unionLabelValue(u, l) });
+            }
+        }
+        if (out.items.len == 0) try out.appendSlice(alloc, "1");
+    } else for (cas.labels) |l| {
+        if (out.items.len > 0) try out.appendSlice(alloc, " || ");
+        try out.print(alloc, "({s}) == {d}", .{ expr, try unionLabelValue(u, l) });
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+/// A non-default union label's integer value.
+pub fn unionLabelValue(u: *const ir.Union, label: ir.UnionLabel) !i128 {
+    return switch (label) {
+        .integer => |v| v,
+        .boolean => |b| @intFromBool(b),
+        .enumerator => |name| blk: {
+            const disc = cdr_skip.resolveAlias(u.discriminant);
+            if (disc == .named and disc.named == .enum_) {
+                for (disc.named.enum_.enumerators) |e| if (std.mem.eql(u8, e.name, name)) break :blk @intCast(e.value);
+            }
+            return error.UnsupportedUnionLabel;
+        },
+        .default => unreachable,
+    };
 }

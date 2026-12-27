@@ -28,6 +28,16 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   and callbacks too, emits its binary128 helpers for a callback's
   `sequence<long double>`, and no longer leaks a reference when converting a
   struct member or union value fails.
+- **Java's JNI bridge marshals values recursively** (`--generate-interfaces`):
+  unions, derived structs, `@optional` members of any type, arrays of any
+  element, `long double`, `@external` members and cases, and structs and
+  unions returned by value. Fixes members it passed wrongly: a `wstring` (C
+  holds UTF-16), a bounded string (C holds it inline), a bitmask (Java holds
+  an `int` or `long`) and a struct reached through a typedef. A `long double`
+  or `wstring` on its own, and an entity operation or attribute the bridge
+  can't marshal, are now named generation errors instead of methods that
+  throw `UnsupportedOperationException`. Java round-trips
+  `test/integration/c_abi_mirrors` too.
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
   `_free` export; `@optional` structs, unions, sequences and strings get
