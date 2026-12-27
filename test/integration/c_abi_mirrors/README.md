@@ -39,10 +39,10 @@ cell is a test to write, and a **gap** a bug to fix.
 | recursive struct (sequence of itself) | member, parameter | ok | ok | untested | untested | ok | ok |
 | `long double` | member, case, base, sequence, `@optional` array | ok | ok | untested | error | ok | ok |
 | `long double` | parameter, result, attribute | untested | error (callback, attribute) | untested | error | error | error |
-| bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | untested | untested | untested |
+| bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | untested | ok | ok |
 | bounded string typedef, bounded sequence | parameter, result | untested | error | untested | untested | untested | untested |
 | bounded sequence of strings | member | untested | error | untested | untested | untested | untested |
-| array typedef of mirrored elements | member, case | ok | ok | untested | untested | untested | untested |
+| array typedef of mirrored elements | member, case | ok | ok | untested | untested | ok | ok |
 | array typedef of mirrored elements | parameter, result | untested | error | untested | untested | untested | untested |
 | empty struct | union case | ok | ok | untested | untested | ok | ok |
 | `@external` | member | ok | error | error | ok | error | error |

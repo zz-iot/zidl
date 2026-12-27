@@ -1601,7 +1601,11 @@ const CGen = struct {
                 .long_double => try self.print("{s}{s} = _zidl_py_from_f128(&({s}));\n", .{ pad, py_out, c_expr }),
                 else => return error.UnsupportedInterfaceType,
             },
-            .string => try self.print("{s}{s} = PyUnicode_FromString(({s}) ? ({s}) : \"\");\n", .{ pad, py_out, c_expr, c_expr }),
+            // C holds a bounded string inline, as `char[N + 1]`: never NULL.
+            .string => |bound| if (bound != null)
+                try self.print("{s}{s} = PyUnicode_FromString({s});\n", .{ pad, py_out, c_expr })
+            else
+                try self.print("{s}{s} = PyUnicode_FromString(({s}) ? ({s}) : \"\");\n", .{ pad, py_out, c_expr, c_expr }),
             .wstring => try self.print("{s}{s} = _zidl_py_from_wstring({s});\n", .{ pad, py_out, c_expr }),
             .named => |td| switch (td) {
                 .enum_ => |e| try self.print("{s}{s} = _zidl_py_wrap_enum(\"{s}\", (long long)({s}));\n", .{ pad, py_out, e.qualified_name, c_expr }),

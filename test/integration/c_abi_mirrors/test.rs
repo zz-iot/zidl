@@ -82,6 +82,23 @@ fn wide_child(optionals: bool) -> WideChild {
     }
 }
 
+fn bounded(optionals: bool, d: i32) -> Bounded {
+    Bounded {
+        code: "full".into(),
+        few: vec![-3, -2, 1],
+        few_inners: inners(2),
+        codes: ["ab".into(), "xyz".into()],
+        maybe_code: optionals.then(|| "maybe".into()),
+        pair: [inner("left", 5), inner("right", 6)],
+        nested: vec![vec![-3, -2], vec![-3]],
+        r#box: match d {
+            1 => Boxed::new_code("abcd".into()),
+            2 => Boxed::new_pair([inner("p0", 1), inner("p1", 2)]),
+            _ => Boxed::new_few(inners(2)),
+        },
+    }
+}
+
 fn main() {
     let echo = unsafe { Echo::from_raw_handle(test_mirrors_echo()) }.expect("provider handle");
 
@@ -140,6 +157,21 @@ fn main() {
     assert_eq!(echo.echo_node(&n), n);
     let b = Bag { k: 7, xs: inners(3) };
     assert_eq!(echo.echo_bag(&b), b);
+
+    // Bounded strings and sequences, and an array typedef of mirrors.
+    for optionals in [true, false] {
+        for d in 1..=3 {
+            let b = bounded(optionals, d);
+            let mut io = b.clone();
+            let mut out = Bounded::default();
+            assert_eq!(echo.echo_bounded(&b, &mut io, &mut out), b);
+            assert_eq!(out, b);
+            // The provider adds one to the first bounded element.
+            assert_eq!(io.few[0], b.few[0] + 1);
+            io.few[0] = b.few[0];
+            assert_eq!(io, b);
+        }
+    }
 
     drop(echo);
     assert!(unsafe { test_mirrors_allocator_is_clean() });

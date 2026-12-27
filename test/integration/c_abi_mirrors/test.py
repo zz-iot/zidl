@@ -101,6 +101,20 @@ def wide_child(optionals: bool) -> Mir.WideChild:
     )
 
 
+def bounded(optionals: bool, d: int) -> Mir.Bounded:
+    box = {1: Mir.Boxed(1, "abcd"), 2: Mir.Boxed(2, [inner("p0", 1), inner("p1", 2)])}.get(d, Mir.Boxed(3, inners(2)))
+    return Mir.Bounded(
+        code="full",
+        few=[-3, -2, 1],
+        few_inners=inners(2),
+        codes=["ab", "xyz"],
+        maybe_code="maybe" if optionals else None,
+        pair=[inner("left", 5), inner("right", 6)],
+        nested=[[-3, -2], [-3]],
+        box=box,
+    )
+
+
 def main() -> None:
     echo = echo_handle()
 
@@ -153,6 +167,19 @@ def main() -> None:
     assert echo.echo_node(n) == n
     bag = Mir.Bag(k=7, xs=inners(3))
     assert echo.echo_bag(bag) == bag
+
+    # Bounded strings and sequences, and an array typedef of mirrors.
+    for optionals in [True, False]:
+        for d in [1, 2, 3]:
+            b = bounded(optionals, d)
+            io = bounded(optionals, d)
+            out = Mir.Bounded()
+            same(echo.echo_bounded(b, io, out), b)
+            same(out, b)
+            # The provider adds one to the first bounded element.
+            assert io.few[0] == b.few[0] + 1
+            io.few[0] = b.few[0]
+            same(io, b)
 
     lib = ctypes.PyDLL(mirrors._cmod.__file__)
     lib.test_mirrors_allocator_is_clean.restype = ctypes.c_bool

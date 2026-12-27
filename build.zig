@@ -2832,8 +2832,12 @@ pub fn build(b: *std.Build) void {
             bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
             bin.addPrefixedDirectoryArg("-Lnative=", provider.getEmittedBinDirectory());
             bin.addArg("-lstatic:+whole-archive=zidl-c-abi-mirrors-provider");
+            // The provider frees through zidl-cdr's registered allocator.
+            bin.addPrefixedDirectoryArg("-Lnative=", cdr_library.getEmittedBinDirectory());
+            bin.addArg("-lstatic=zidl_cdr");
             bin.addArg("-lc");
             bin.step.dependOn(&provider.step);
+            bin.step.dependOn(&cdr_library.step);
             bin.addFileArg(b.path(dir ++ "test.rs"));
             bin.addArg("-o");
             const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_mirrors");
@@ -2855,6 +2859,7 @@ pub fn build(b: *std.Build) void {
             ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
             ext_mod.linkLibrary(provider);
+            linkCdr(ext_mod, cdr_library);
             const ext_lib = b.addLibrary(.{ .name = "_mirrors_py", .linkage = .dynamic, .root_module = ext_mod });
             ext_lib.linker_allow_shlib_undefined = true;
             const stage = b.addWriteFiles();
