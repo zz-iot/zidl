@@ -136,28 +136,28 @@ type_identifier = SHA-256(type_object_CDR_bytes)
 
 ## Generated Constants (Zig backend)
 
-Inside each generated struct body:
+Inside each generated struct body, in its `_xtypes` namespace:
 
 ```zig
-pub const type_information: []const u8 = &[_]u8{ … };
-// XCDR2 LE TypeInformation (no encapsulation header): the PID_TYPE_INFORMATION value
+pub const _xtypes = struct {
+    pub const type_information: []const u8 = &[_]u8{ … };
+    // XCDR2 LE TypeInformation (no encapsulation header): the PID_TYPE_INFORMATION value
 
-pub const type_objects: []const u8 = &[_]u8{ … };
-// XCDR2 LE TypeIdentifierTypeObjectPairSeq: what a TypeLookup server needs to answer
+    pub const type_objects: []const u8 = &[_]u8{ … };
+    // XCDR2 LE TypeIdentifierTypeObjectPairSeq: what a TypeLookup server needs to answer
 
-pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, … };
-// Full XCDR2 LE MinimalTypeObject bytes (encap header + payload)
+    pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, … };
+    // Full XCDR2 LE MinimalTypeObject bytes (encap header + payload)
 
-pub const equivalence_hash: [14]u8 = [14]u8{ … };
-// EquivalenceHash — on-wire DDS type match identifier
+    pub const equivalence_hash: [14]u8 = [14]u8{ … };
+    // EquivalenceHash — on-wire DDS type match identifier
 
-pub const type_identifier: [32]u8 = [32]u8{ … };
-// SHA-256 fingerprint — zidl convention only
+    pub const type_identifier: [32]u8 = [32]u8{ … };
+    // SHA-256 fingerprint — zidl convention only
+};
 ```
 
-A struct that XTypes 1.3 cannot describe gets none of these. A struct with a member of one
-of these names is an error (`TypeObjectGeneratedNameCollision`) unless
-`--no-typeobject-support` is given. A recursive struct gets
+A struct that XTypes 1.3 cannot describe gets none of these. A recursive struct gets
 `type_information` and `type_objects` only: its identifier is its component's, not a hash
 of its own object.
 
@@ -169,21 +169,22 @@ Every backend gives each struct XTypes 1.3 can describe its `type_information` a
 | Backend | Constants |
 |---|---|
 | C | `extern const uint8_t <Type>_type_information[N]` and `<Type>_type_objects[N]`, declared in the header and defined in `_cdr.c` |
-| C++ | `static constexpr std::uint8_t type_information[N]` and `type_objects[N]` in the struct; before C++17 their definitions are in `_cdr.cpp` |
+| C++ | `static constexpr std::uint8_t type_information[N]` and `type_objects[N]` in the struct's nested `struct _xtypes`; before C++17 their definitions are in `_cdr.cpp` |
 | Java | `static byte[] typeInformation()` and `typeObjects()`, a new array each call (Base64 literals: an array initializer would be bytecode, which a method limits to 64 KiB) |
-| Python | `TYPE_INFORMATION` and `TYPE_OBJECTS`, `ClassVar[bytes]` |
+| Python | `TYPE_INFORMATION` and `TYPE_OBJECTS`, `ClassVar[bytes]` of the class's nested `class _xtypes` |
 | Rust | `TYPE_INFORMATION` and `TYPE_OBJECTS`, `&'static [u8]` associated constants |
 
 Outside Zig they come with the type support, so `--no-typesupport` drops them;
-`--no-typeobject-support` drops them in every backend. In C++ and Python, where they are
-emitted (or hidden, below), a member named like one of them is an error
-(`TypeObjectGeneratedNameCollision`); Java methods, C names and Rust associated constants
+`--no-typeobject-support` drops them in every backend. Members may take any of these
+names: in Zig, C++ and Python, where a member and a constant would share the type's scope,
+the constants are in `_xtypes`, which IDL strips an identifier's leading underscore to
+keep from any member (IDL 4.2 §7.2.3); Java methods, C names and Rust associated constants
 do not clash with members.
 
 A derived struct XTypes 1.3 cannot describe would otherwise inherit its base's constants in
-C++, Java and Python, and name the wrong type. When its direct base has them, C++ deletes
-both names (using them does not compile), Java's methods return null and Python's variables
-are None; structs derived from it inherit those.
+C++, Java and Python, and name the wrong type. When its direct base has them, C++ declares
+an incomplete `_xtypes` (using its constants does not compile), Java's methods return null
+and Python's `_xtypes` variables are None; structs derived from it inherit those.
 
 ---
 

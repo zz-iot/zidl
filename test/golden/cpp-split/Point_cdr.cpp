@@ -5,8 +5,8 @@
 #include <cstring>
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Point::type_information[100];
-constexpr std::uint8_t Point::type_objects[172];
+constexpr std::uint8_t Point::_xtypes::type_information[100];
+constexpr std::uint8_t Point::_xtypes::type_objects[172];
 #endif
 
 int Point_serialize_key_holder(ZidlCdrWriter *_w, const ::Point *_v) {

@@ -9,6 +9,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Breaking: Zig, C++ and Python TypeObject constants moved into an
+  `_xtypes` namespace,** so members may take their names: Zig
+  `T._xtypes.type_information` (and `type_objects`, `type_object`,
+  `equivalence_hash`, `type_identifier`), C++ `T::_xtypes::type_information`
+  and `type_objects`, Python `T._xtypes.TYPE_INFORMATION` and `TYPE_OBJECTS`.
+  IDL strips an identifier's leading underscore, so no member can be named
+  `_xtypes`; `TypeObjectGeneratedNameCollision` is gone.
 - **Exceptions are generated as final structs** in C, C++, Zig and Rust, so
   their members take `@optional`, `@external` and `@default` as a struct's do,
   and get the same codecs and free, deinit or clone functions. C++ exceptions

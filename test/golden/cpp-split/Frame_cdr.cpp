@@ -5,8 +5,8 @@
 #include <cstring>
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Frame::type_information[100];
-constexpr std::uint8_t Frame::type_objects[184];
+constexpr std::uint8_t Frame::_xtypes::type_information[100];
+constexpr std::uint8_t Frame::_xtypes::type_objects[184];
 #endif
 
 int Frame_serialize_key_holder(ZidlCdrWriter *_w, const ::Frame *_v) {

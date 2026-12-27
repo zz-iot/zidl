@@ -5,8 +5,8 @@
 #include <cstring>
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Sample::type_information[196];
-constexpr std::uint8_t Sample::type_objects[1304];
+constexpr std::uint8_t Sample::_xtypes::type_information[196];
+constexpr std::uint8_t Sample::_xtypes::type_objects[1304];
 #endif
 
 int Sample_serialize_key_holder(ZidlCdrWriter *_w, const ::Sample *_v) {

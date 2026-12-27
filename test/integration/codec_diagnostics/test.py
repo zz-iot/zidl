@@ -68,7 +68,7 @@ def check_member_collision(root, member, fields, split):
 
 with tempfile.TemporaryDirectory(prefix="zidl-names-") as directory:
     for split in (False, True):
-        for member in ("KEY_FIELD_MASK", "fieldIndex", "deserializeSelected", "serialize", "has_key", "type_object"):
+        for member in ("KEY_FIELD_MASK", "fieldIndex", "deserializeSelected", "serialize", "has_key"):
             check_member_collision(Path(directory), member, "long b;", split)
         # A full-read fallback still declares the selection helpers.
         check_member_collision(Path(directory), "fieldIndex", "".join(f"long f{i};" for i in range(64)), split)

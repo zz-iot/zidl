@@ -7336,7 +7336,9 @@ const Generator = struct {
 
     /// Emit `type_information` and `type_objects`, then (unless the struct is
     /// recursive) `type_object`, `equivalence_hash` and `type_identifier`,
-    /// inside the struct body.  The bytes are computed at code-gen time.
+    /// in the struct's `_xtypes` namespace. IDL strips an identifier's leading
+    /// underscore (IDL 4.2 §7.2.3), so no member can take its name. The bytes
+    /// are computed at code-gen time.
     /// Nothing is emitted for a struct XTypes 1.3 cannot describe; the CLI
     /// warns about those (`xtypes.Registry.diagnostic`).
     fn emitStructTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
@@ -7350,23 +7352,25 @@ const Generator = struct {
         // A recursive type's identifier is its component's, not a hash of
         // its own object; type_information and type_objects describe it.
         const recursive = (try self.xtypes.?.get(.minimal, td)).ident == .scc;
-        const names = [_][]const u8{ "type_information", "type_objects", "type_object", "equivalence_hash", "type_identifier" };
-        try self.opts.checkMemberNames("Zig", s, names[0..if (recursive) @as(usize, 2) else names.len], "TypeObject constant", error.TypeObjectGeneratedNameCollision);
         try self.write("\n");
+        try self.ind();
+        try self.write("    /// XTypes 1.3 type description, XCDR2 little-endian.\n");
+        try self.ind();
+        try self.write("    pub const _xtypes = struct {\n");
 
         // type_information — XCDR2 LE TypeInformation, the PID_TYPE_INFORMATION value
         try self.ind();
-        try self.write("    pub const type_information: []const u8 = &[_]u8{");
+        try self.write("        pub const type_information: []const u8 = &[_]u8{");
         try emitByteSlice(self, md.type_information);
         try self.write(" };\n");
 
         // type_objects — XCDR2 LE TypeIdentifierTypeObjectPairSeq for the type and its dependencies
         try self.ind();
-        try self.write("    pub const type_objects: []const u8 = &[_]u8{");
+        try self.write("        pub const type_objects: []const u8 = &[_]u8{");
         try emitByteSlice(self, md.type_objects);
         try self.write(" };\n");
 
-        if (recursive) return;
+        if (recursive) return self.closeXTypesNamespace();
         const bytes = try zig_to.minimalObject(self.alloc, &self.xtypes.?, td);
         defer self.alloc.free(bytes);
 
@@ -7375,21 +7379,27 @@ const Generator = struct {
 
         // type_object — full XCDR2 LE MinimalTypeObject CDR bytes
         try self.ind();
-        try self.write("    pub const type_object: []const u8 = &[_]u8{");
+        try self.write("        pub const type_object: []const u8 = &[_]u8{");
         try emitByteSlice(self, bytes);
         try self.write(" };\n");
 
         // equivalence_hash — MD5[0..14] of type_object, the on-wire DDS EquivalenceHash
         try self.ind();
-        try self.write("    pub const equivalence_hash: [14]u8 = [14]u8{");
+        try self.write("        pub const equivalence_hash: [14]u8 = [14]u8{");
         try emitByteSlice(self, &eq_hash);
         try self.write(" };\n");
 
         // type_identifier — SHA-256 of type_object, zidl project fingerprint
         try self.ind();
-        try self.write("    pub const type_identifier: [32]u8 = [32]u8{");
+        try self.write("        pub const type_identifier: [32]u8 = [32]u8{");
         try emitByteSlice(self, &type_id);
         try self.write(" };\n");
+        try self.closeXTypesNamespace();
+    }
+
+    fn closeXTypesNamespace(self: *Generator) !void {
+        try self.ind();
+        try self.write("    };\n");
     }
 
     /// Emit comma-separated `0xXX` hex literals for `bytes`.
@@ -10445,13 +10455,11 @@ fn typeObjectLine(s: []const u8) []const u8 {
     return s[start .. std.mem.indexOfScalarPos(u8, s, start, '\n') orelse s.len];
 }
 
-test "zig_backend: a member named like a TypeObject constant is an error" {
-    try testing.expectError(error.TypeObjectGeneratedNameCollision, testGen("struct S { long type_information; };", "s"));
-    var out = try testGenOpts("struct S { long type_information; };", "s", .{ .no_typeobject_support = true });
-    out.deinit(testing.allocator);
-    // A recursive struct gets no type_object, so that name is free.
-    var rec = try testGen("struct R; struct R { sequence<R> kids; long type_object; };", "r");
-    rec.deinit(testing.allocator);
+test "zig_backend: TypeObject constants live in _xtypes, so members may take their names" {
+    var out = try testGen("struct S { long type_information; long type_objects; long type_object; long equivalence_hash; long type_identifier; };", "s");
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "    pub const _xtypes = struct {\n        pub const type_information: []const u8 ="));
+    try testing.expect(has(out.items, "    type_information: i32"));
 }
 
 test "zig_backend: typeobject no_typeobject_support suppresses constants" {

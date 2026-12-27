@@ -984,14 +984,6 @@ pub fn hexByteLines(alloc: std.mem.Allocator, bytes: []const u8, indent: []const
     return out.toOwnedSlice(alloc);
 }
 
-/// `error.TypeObjectGeneratedNameCollision` when a member of `s` has one of
-/// `names`, the generated constants that live in its scope.
-pub fn checkGeneratedNames(s: *const ir.Struct, names: []const []const u8) error{TypeObjectGeneratedNameCollision}!void {
-    for (s.members) |m| for (names) |name| {
-        if (std.mem.eql(u8, m.name, name)) return error.TypeObjectGeneratedNameCollision;
-    };
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;

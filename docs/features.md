@@ -271,7 +271,7 @@ representation from the canonical key holder used for hashing.
 unions, enums, bitmasks, bitsets and aliases, recursive types included. A type XTypes 1.3
 cannot describe gets none, and the CLI warns. For eligible structs, each backend emits TypeInformation
 (the PID_TYPE_INFORMATION value) and a table of TypeObjects including dependencies.
-See [plugin metadata flags](plugins.md) for exclusions. Zig structs also carry their minimal `type_object`, `equivalence_hash` (the
+See [plugin metadata flags](plugins.md) for exclusions. Zig structs' `_xtypes` also carries their minimal `type_object`, `equivalence_hash` (the
 on-wire EquivalenceHash) and `type_identifier` (a SHA-256 fingerprint for out-of-band
 tooling, not transmitted). Names per backend and the encoding are in
 [`xtypes_typeobject.md`](xtypes_typeobject.md).

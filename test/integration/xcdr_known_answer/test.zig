@@ -261,7 +261,7 @@ fn check(comptime T: type, comptime name: []const u8, comptime ext: Ext, sample:
 
     const hash = try vector("hash", name, "");
     defer testing.allocator.free(hash);
-    try testing.expectEqualSlices(u8, hash, &T.equivalence_hash);
+    try testing.expectEqualSlices(u8, hash, &T._xtypes.equivalence_hash);
 }
 
 const both = &[_]zidl_cdr.XcdrVersion{ .xcdr1, .xcdr2 };
@@ -296,6 +296,6 @@ test "minimal TypeObject hashes of element structs" {
     inline for (.{ .{ KA.Named, "Named" }, .{ KA.NamedA, "NamedA" } }) |e| {
         const hash = try vector("hash", e[1], "");
         defer testing.allocator.free(hash);
-        try testing.expectEqualSlices(u8, hash, &e[0].equivalence_hash);
+        try testing.expectEqualSlices(u8, hash, &e[0]._xtypes.equivalence_hash);
     }
 }
