@@ -9083,11 +9083,11 @@ fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra
     return out;
 }
 
-test "cpp_backend: an exception's optional members get helpers of their own, whatever their @id" {
+test "cpp_backend: an exception's optional members get helpers of their own" {
     var out = try testGenCdr("exception E { @id(1) @optional long a; @optional long b; };", "e");
     defer out.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_0(ZidlCdrReader"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_1(ZidlCdrReader"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_2(ZidlCdrReader"));
 }
 
 test "cpp_backend split: an exception's header declares its CDR functions and views" {

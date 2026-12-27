@@ -61,7 +61,8 @@ module X {
   @appendable struct ManyExt { @external Leaf a; @external LeafLonger b; @external wstring<4> w; @external map<long, Leaf> m; @external LeafAlias la; };
   @appendable struct ManyInline { Leaf a; LeafLonger b; wstring<4> w; map<long, Leaf> m; LeafAlias la; };
 
-  // An exception is generated as a final struct with its members.
-  exception Fault { long code; string msg; @optional Leaf detail; @external Leaf at; sequence<long> trail; @default(7) long seven; };
-  @final struct FaultInline { long code; string msg; @optional Leaf detail; Leaf at; sequence<long> trail; @default(7) long seven; };
+  // An exception is generated as a final struct with its members, member IDs
+  // included (XCDR1 writes an optional member's).
+  exception Fault { long code; string msg; @id(7) @optional Leaf detail; @external Leaf at; sequence<long> trail; @default(7) long seven; };
+  @final struct FaultInline { long code; string msg; @id(7) @optional Leaf detail; Leaf at; sequence<long> trail; @default(7) long seven; };
 };

@@ -17,6 +17,9 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   C, C++ and Zig ones ignored those annotations.
 - **An exception used as a type is an error.** It may appear only in a raises
   clause, not as a member's, element's, typedef's, parameter's or return type.
+- **An exception's member IDs are XTypes ones,** as its members are encoded
+  as a final struct's (XCDR1 writes an optional member's ID): `@id` above
+  `0x0fffffff`, or a repeated one, is now an error there too.
 - **Rust holds `@external` members in a `Box`,** `Option<Box<T>>` when
   optional, so the XTypes TypeObject IDL now generates and compiles in Rust,
   split files included. A type whose default value would hold itself through
