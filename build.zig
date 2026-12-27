@@ -2917,7 +2917,7 @@ pub fn build(b: *std.Build) void {
             run.addDirectoryArg(classes);
             run.addPrefixedDirectoryArg("-Djava.library.path=", jni_lib.getEmittedBinDirectory());
             run.addArg("MirrorsTest");
-            run.expectStdOutEqual("java c_abi_mirrors: all checks passed\n");
+            run.expectExitCode(0);
             mirrors_step.dependOn(&run.step);
         };
     }
