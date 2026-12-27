@@ -11,8 +11,10 @@
 2. `test.c` builds values with every union case, optionals set and not, and
    recursive and nested sequences; passes them `in`, `inout` and `out` and
    gets them back as results from `provider.zig`; compares them deeply; and
-   frees them with the header's `_free` functions. The provider checks its
-   allocator ends clean.
+   frees them with the header's `_free` functions. It builds them with a
+   counting allocator registered through `zidl_cdr_set_allocator`, which the
+   Zig side's conversions and frees use too, and checks every block is
+   freed; the provider checks its own allocator ends clean.
 
 ## Readiness matrix
 
@@ -34,6 +36,11 @@ cell is a test to write, and a **gap** a bug to fix.
 | recursive struct (sequence of itself) | member, parameter | ok | ok | untested | untested | untested | untested |
 | `long double` | member, case, base, sequence, `@optional` array | ok | ok | untested | untested | untested | untested |
 | `long double` | callback parameter, attribute | untested | error | untested | untested | untested | untested |
+| bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | untested | untested | untested |
+| bounded string typedef, bounded sequence | parameter, result | untested | error | untested | untested | untested | untested |
+| bounded sequence of strings | member | untested | error | untested | untested | untested | untested |
+| array typedef of mirrored elements | member, case | ok | ok | untested | untested | untested | untested |
+| array typedef of mirrored elements | parameter, result | untested | error | untested | untested | untested | untested |
 | empty struct | union case | ok | ok | untested | error | error | error |
 | `@external` | member | ok | error | error | ok | error | error |
 | `@external` | union case | untested | error | untested | untested | untested | untested |

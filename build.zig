@@ -2756,7 +2756,7 @@ pub fn build(b: *std.Build) void {
         const dir = "test/integration/c_abi_mirrors/";
         const source = b.path(dir ++ "mirrors.idl");
         const zig_gen = gens.run();
-        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--no-typesupport", "--no-typeobject-support", "-o" });
+        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
         const zig_dir = zig_gen.addOutputDirectoryArg("c-abi-mirrors-zig");
         zig_gen.addFileArg(source);
         const zig_module = b.createModule(.{
@@ -2786,6 +2786,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "mirrors_c", .module = header.createModule() },
             },
         }) });
+        linkCdr(layout_test.root_module, cdr_library);
         mirrors_step.dependOn(&b.addRunArtifact(layout_test).step);
 
         const provider = b.addLibrary(.{
@@ -2804,6 +2805,8 @@ pub fn build(b: *std.Build) void {
         consumer.addIncludePath(c_dir);
         consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
         consumer.linkLibrary(provider);
+        // The Zig side frees through the allocator test.c registers here.
+        linkCdr(consumer, cdr_library);
         const round_trip = b.addExecutable(.{ .name = "zidl-c-abi-mirrors-round-trip", .root_module = consumer });
         mirrors_step.dependOn(&b.addRunArtifact(round_trip).step);
     }

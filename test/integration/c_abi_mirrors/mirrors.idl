@@ -65,6 +65,26 @@ module Mir {
     struct Wide { long double v; string tag; };
     struct WideChild : Wide { sequence<Wide> wides; @optional long double qs[2]; };
 
+    // C holds a bounded string inline, as char[N + 1], and a bounded
+    // sequence as an unbounded one; an array typedef of mirrors is mirrored
+    // element by element.
+    typedef Inner InnerPair[2];
+    union Boxed switch (long) {
+        case 1: string<4> code;
+        case 2: InnerPair pair;
+        case 3: sequence<Inner, 2> few;
+    };
+    struct Bounded {
+        string<4> code;
+        sequence<long, 3> few;
+        sequence<Inner, 2> few_inners;
+        string<3> codes[2];
+        @optional string<5> maybe_code;
+        InnerPair pair;
+        sequence<sequence<long>, 2> nested;
+        Boxed box;
+    };
+
     interface Echo {
         Holder echo_holder(in Holder h, inout Holder io, out Holder o);
         Mixed echo_mixed(in Mixed m, inout Mixed io, out Mixed o);
@@ -74,5 +94,6 @@ module Mir {
         Node echo_node(in Node n);
         Bag echo_bag(in Bag b);
         WideChild echo_wide(in WideChild w, inout WideChild io, out WideChild o);
+        Bounded echo_bounded(in Bounded b, inout Bounded io, out Bounded o);
     };
 };

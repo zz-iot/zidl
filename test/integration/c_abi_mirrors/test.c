@@ -1,26 +1,57 @@
 /* Round-trips mirrors.idl's types through the Zig provider's exported C API
  * (provider.zig), in every parameter direction, and compares deeply. Values
- * are built with malloc, as the Zig side frees them with the C allocator. */
+ * are built with the allocator registered through zidl_cdr_set_allocator,
+ * which the Zig side frees them with: it counts every block, so a conversion
+ * that leaks (or frees what it didn't allocate) fails the final check. */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "mirrors.h"
+#include "zidl_cdr.h"
 
 extern Mir_Echo test_mirrors_echo(void);
 extern bool test_mirrors_allocator_is_clean(void);
 
+/* ── Counting allocator ───────────────────────────────────────────────────── */
+
+static size_t live_blocks, live_bytes;
+
+static void *count_alloc(void *ctx, size_t len, size_t alignment) {
+    (void)ctx;
+    (void)alignment;
+    void *p = malloc(len ? len : 1);
+    if (p) ++live_blocks, live_bytes += len;
+    return p;
+}
+
+static bool count_resize(void *ctx, void *p, size_t old_len, size_t new_len, size_t alignment) {
+    (void)ctx, (void)p, (void)old_len, (void)new_len, (void)alignment;
+    return false;
+}
+
+static void count_free(void *ctx, void *p, size_t len, size_t alignment) {
+    (void)ctx;
+    (void)alignment;
+    if (!p) return;
+    assert(live_blocks > 0 && live_bytes >= len);
+    --live_blocks, live_bytes -= len;
+    free(p);
+}
+
+static const ZidlAllocator counting = {NULL, count_alloc, count_resize, count_free};
+
 static char *dup_str(const char *s) {
-    char *out = malloc(strlen(s) + 1);
+    char *out = zidl_cdr_strdup(s);
     assert(out != NULL);
-    strcpy(out, s);
     return out;
 }
 
 static void *alloc_n(size_t n, size_t size) {
-    void *out = calloc(n, size);
+    void *out = zidl_cdr_alloc(n * size);
     assert(out != NULL);
+    memset(out, 0, n * size);
     return out;
 }
 
@@ -376,7 +407,82 @@ static void check_wide(Mir_Echo echo, bool optionals) {
     Mir_WideChild_free(&in);
 }
 
+/* Each case of Boxed, by its discriminant. */
+static Mir_Boxed make_boxed(int32_t d) {
+    Mir_Boxed v;
+    memset(&v, 0, sizeof v);
+    v._d = d;
+    switch (d) {
+    case 1: strcpy(v._u.code, "abcd"); break;
+    case 2: v._u.pair[0] = make_inner("p0", 1); v._u.pair[1] = make_inner("p1", 2); break;
+    default: v._u.few = make_inners(2); break;
+    }
+    return v;
+}
+
+static Mir_Bounded make_bounded(bool optionals, int32_t boxed) {
+    Mir_Bounded v;
+    memset(&v, 0, sizeof v);
+    strcpy(v.code, "full"); /* at the bound */
+    v.few = make_nums(3);
+    v.few_inners = make_inners(2);
+    strcpy(v.codes[0], "ab");
+    strcpy(v.codes[1], "xyz");
+    if (optionals) {
+        strcpy(v.maybe_code, "maybe");
+        v._present |= 1;
+    }
+    v.pair[0] = make_inner("left", 5);
+    v.pair[1] = make_inner("right", 6);
+    v.nested._maximum = v.nested._length = 2;
+    v.nested._buffer = alloc_n(2, sizeof(int32_t_seq));
+    v.nested._release = true;
+    v.nested._buffer[0] = make_nums(2);
+    v.nested._buffer[1] = make_nums(1);
+    v.box = make_boxed(boxed);
+    return v;
+}
+
+static bool eq_boxed(const Mir_Boxed *a, const Mir_Boxed *b) {
+    if (a->_d != b->_d) return false;
+    switch (a->_d) {
+    case 1: return strcmp(a->_u.code, b->_u.code) == 0;
+    case 2: return eq_inner(&a->_u.pair[0], &b->_u.pair[0]) && eq_inner(&a->_u.pair[1], &b->_u.pair[1]);
+    default: return eq_inners(&a->_u.few, &b->_u.few);
+    }
+}
+
+static bool eq_bounded(const Mir_Bounded *a, const Mir_Bounded *b) {
+    if (a->_present != b->_present) return false;
+    if (Mir_Bounded_has_maybe_code(a) && strcmp(a->maybe_code, b->maybe_code) != 0) return false;
+    if (a->nested._length != b->nested._length) return false;
+    for (uint32_t i = 0; i < a->nested._length; ++i)
+        if (!eq_nums(&a->nested._buffer[i], &b->nested._buffer[i])) return false;
+    return strcmp(a->code, b->code) == 0 && eq_nums(&a->few, &b->few) && eq_inners(&a->few_inners, &b->few_inners) &&
+           strcmp(a->codes[0], b->codes[0]) == 0 && strcmp(a->codes[1], b->codes[1]) == 0 &&
+           eq_inner(&a->pair[0], &b->pair[0]) && eq_inner(&a->pair[1], &b->pair[1]) && eq_boxed(&a->box, &b->box);
+}
+
+static void check_bounded(Mir_Echo echo, bool optionals, int32_t boxed) {
+    Mir_Bounded in = make_bounded(optionals, boxed);
+    Mir_Bounded io = make_bounded(optionals, boxed);
+    Mir_Bounded out;
+    memset(&out, 0, sizeof out);
+    Mir_Bounded ret = Mir_Echo_echo_bounded(echo, &in, &io, &out);
+    assert(eq_bounded(&ret, &in));
+    assert(eq_bounded(&out, &in));
+    /* The provider bumped io's first bounded element. */
+    assert(io.few._length == 3 && io.few._buffer[0] == in.few._buffer[0] + 1);
+    io.few._buffer[0] -= 1;
+    assert(eq_bounded(&io, &in));
+    Mir_Bounded_free(&ret);
+    Mir_Bounded_free(&out);
+    Mir_Bounded_free(&io);
+    Mir_Bounded_free(&in);
+}
+
 int main(void) {
+    zidl_cdr_set_allocator(&counting);
     Mir_Echo echo = test_mirrors_echo();
     assert(echo != NULL);
     check_mixed(echo);
@@ -387,6 +493,11 @@ int main(void) {
     check_node_and_bag(echo);
     check_wide(echo, true);
     check_wide(echo, false);
+    for (int32_t d = 1; d <= 3; ++d) {
+        check_bounded(echo, true, d);
+        check_bounded(echo, false, d);
+    }
     assert(test_mirrors_allocator_is_clean());
+    assert(live_blocks == 0 && live_bytes == 0);
     return 0;
 }
