@@ -5250,8 +5250,9 @@ fn generateTypeHeader(
     try gen.write("#include <stdbool.h>\n");
     if (!opts.no_typesupport) {
         switch (td) {
-            // Unions declare CDR prototypes too (`emitUnionCdrProtos`).
-            .struct_, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
+            // Unions declare CDR prototypes too (`emitUnionCdrProtos`), and
+            // exceptions as structs do.
+            .struct_, .exception, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
             else => if (interface.typeUsesBinary128(td)) try gen.write("#include \"zidl_cdr.h\"\n"),
         }
     }
@@ -5582,6 +5583,13 @@ test "c_backend split: struct includes deps and has seq guard" {
     try testing.expect(has(s, "} int32_t_seq;"));
     try testing.expect(has(s, "#endif"));
     try testing.expect(has(s, "#include \"zidl_cdr.h\""));
+}
+
+test "c_backend split: an exception's header declares its CDR functions" {
+    var out = try testGenTypeHeader("exception E { long code; };", "e", 0);
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "#include \"zidl_cdr.h\""));
+    try testing.expect(has(out.items, "int E_serialize(ZidlCdrWriter *_w, const E *_v);"));
 }
 
 test "c_backend split: aggregate includes all types" {

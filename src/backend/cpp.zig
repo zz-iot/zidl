@@ -7750,7 +7750,7 @@ fn generateTypeHeader(
             .struct_, .exception, .union_ => try gen.write("#include \"zidl_cdr.h\"\n"),
             else => {},
         }
-        if (td == .struct_ and viewsEnabledCpp(opts)) try gen.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
+        if ((td == .struct_ or td == .exception) and viewsEnabledCpp(opts)) try gen.write("#include <optional>\n#include <string_view>\n#include \"zidl_cdr_view.hpp\"\n");
     }
     var it = deps.keyIterator();
     while (it.next()) |k| {
@@ -9057,6 +9057,7 @@ fn testGenTypeHeader(source: []const u8, stem: []const u8, idx: usize) !std.Arra
 
 fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra: struct {
     no_typesupport: bool = false,
+    generate_views: bool = false,
 }) !std.ArrayList(u8) {
     const alloc = testing.allocator;
     var ast_arena = std.heap.ArenaAllocator.init(alloc);
@@ -9074,11 +9075,29 @@ fn testGenTypeHeaderOpts(source: []const u8, stem: []const u8, idx: usize, extra
     const opts = interface.Options{
         .input_stem = stem,
         .no_typesupport = extra.no_typesupport,
+        .generate_views = extra.generate_views,
     };
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
     try generateTypeHeader(alloc, decls.items[idx], opts, &out);
     return out;
+}
+
+test "cpp_backend: an exception's optional members get helpers of their own, whatever their @id" {
+    var out = try testGenCdr("exception E { @id(1) @optional long a; @optional long b; };", "e");
+    defer out.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_0(ZidlCdrReader"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.items, "static int E_optional_read_1(ZidlCdrReader"));
+}
+
+test "cpp_backend split: an exception's header declares its CDR functions and views" {
+    var out = try testGenTypeHeaderOpts("exception E { @id(1) @optional long a; @optional long b; sequence<long> values; };", "e", 0, .{ .generate_views = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "struct E : std::exception {"));
+    try testing.expect(has(s, "#include \"zidl_cdr.h\""));
+    try testing.expect(has(s, "#include \"zidl_cdr_view.hpp\""));
+    try testing.expect(has(s, "struct EView"));
 }
 
 test "cpp_backend split: enum gets own header with guard" {

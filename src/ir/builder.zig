@@ -714,7 +714,13 @@ const Builder = struct {
         const p = entry.exception;
         p.members = try self.buildStructMembers(e.members, module_qpath, scope);
         p.raw = try self.extractRaw(annotations);
-        p.as_struct.members = p.members;
+        // Final and no topic type, whatever the annotations say. Its members
+        // are numbered by position: a final type's member IDs reach no wire,
+        // and an exception has no XTypes type for `@id` to number, but
+        // generated helpers are named by them, so they must differ.
+        const view_members = try self.alloc.dupe(ir.StructMember, p.members);
+        for (view_members, 0..) |*m, i| m.annotations.resolved_id = @intCast(i);
+        p.as_struct.members = view_members;
         p.as_struct.annotations.raw = p.raw;
         return p;
     }
@@ -2402,6 +2408,22 @@ test "builder: exception" {
     try testing.expectEqualStrings("BadInput", ex.name);
     try testing.expectEqual(@as(usize, 1), ex.members.len);
     try testing.expectEqualStrings("reason", ex.members[0].name);
+}
+
+test "builder: an exception's struct view is final, no topic, and numbers its members by position" {
+    var ir_spec = try testBuild(
+        \\@mutable @topic exception E { @id(1) @optional long a; @optional long b; };
+    );
+    defer ir_spec.deinit();
+    const e = ir_spec.items[0].type_decl.exception;
+    const view = e.as_struct;
+    try testing.expect(view.exception and view.annotations.is_nested and !view.annotations.is_topic);
+    try testing.expectEqual(ir.Extensibility.final, view.annotations.extensibility);
+    try testing.expectEqual(@as(u32, 0), view.members[0].annotations.memberId(99));
+    try testing.expectEqual(@as(u32, 1), view.members[1].annotations.memberId(99));
+    // The exception keeps what its IDL says.
+    try testing.expectEqual(@as(?u32, 1), e.members[0].annotations.id);
+    try testing.expectEqual(@as(?u32, null), e.members[0].annotations.resolved_id);
 }
 
 test "builder: @bound annotation on sequence member" {
