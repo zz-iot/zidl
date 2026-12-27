@@ -145,6 +145,22 @@ public class MirrorsTest {
         return w;
     }
 
+    static Mirrors.Mir.Bounded bounded(boolean optionals, int d) {
+        Mirrors.Mir.Boxed box = new Mirrors.Mir.Boxed();
+        if (d == 1) box.set_code("abcd");
+        else if (d == 2) box.set_pair(new Mirrors.Mir.Inner[] {inner("p0", 1), inner("p1", 2)});
+        else box.set_few(inners(2));
+        return new Mirrors.Mir.Bounded(
+            "full",
+            new ArrayList<>(Arrays.asList(-3, -2, 1)),
+            inners(2),
+            new String[] {"ab", "xyz"},
+            optionals ? "maybe" : null,
+            new Mirrors.Mir.Inner[] {inner("left", 5), inner("right", 6)},
+            new ArrayList<>(Arrays.asList(new ArrayList<>(Arrays.asList(-3, -2)), new ArrayList<>(Arrays.asList(-3)))),
+            box);
+    }
+
     public static void main(String[] args) throws Exception {
         Mirrors.Mir.Echo echo = new EchoImpl(echoHandle());
 
@@ -211,6 +227,22 @@ public class MirrorsTest {
         same(echo.echo_node(n), n, "echo_node");
         Mirrors.Mir.Bag bag = new Mirrors.Mir.Bag(7, inners(3));
         same(echo.echo_bag(bag), bag, "echo_bag");
+
+        // Bounded strings and sequences, and an array typedef of mirrors.
+        for (boolean optionals : new boolean[] {true, false}) {
+            for (int d = 1; d <= 3; d++) {
+                Mirrors.Mir.Bounded b = bounded(optionals, d);
+                Mirrors.Mir.Bounded bio = bounded(optionals, d);
+                Mirrors.Mir.Bounded bout = new Mirrors.Mir.Bounded();
+                same(echo.echo_bounded(b, bio, bout), b, "echo_bounded result");
+                same(bout, b, "echo_bounded out");
+                // The provider adds one to the first bounded element.
+                int first = b.get_few().get(0);
+                if (bio.get_few().get(0) != first + 1) throw new AssertionError("inout Bounded.few[0]");
+                bio.get_few().set(0, first);
+                same(bio, b, "echo_bounded inout");
+            }
+        }
 
         if (!allocatorIsClean()) throw new AssertionError("the provider's allocator is not clean");
         System.out.println("java c_abi_mirrors: all checks passed");

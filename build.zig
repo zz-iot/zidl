@@ -2907,6 +2907,7 @@ pub fn build(b: *std.Build) void {
             jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.base });
             jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.platform });
             jni_mod.linkLibrary(provider);
+            linkCdr(jni_mod, cdr_library);
             const jni_lib = b.addLibrary(.{ .name = "mirrors_jni", .linkage = .dynamic, .root_module = jni_mod });
             const compile = javaCommand(b, &.{ javac, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
             const classes = compile.addOutputDirectoryArg("c-abi-mirrors-java-classes");
