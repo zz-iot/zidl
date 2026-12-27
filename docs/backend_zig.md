@@ -146,9 +146,13 @@ pub const MyStruct = struct {
     pub fn computeKeyHashFromCdrKeyOnly(ctx: *anyopaque, payload: []const u8) [16]u8 { ... }
 
     // TypeObject/TypeIdentifier (unless --no-typeobject-support):
-    pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, ... };
-    pub const equivalence_hash: [14]u8 = [14]u8{ ... };
-    pub const type_identifier: [32]u8 = [32]u8{ ... };
+    pub const _xtypes = struct {
+        pub const type_information: []const u8 = &[_]u8{ ... };
+        pub const type_objects: []const u8 = &[_]u8{ ... };
+        pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, ... };
+        pub const equivalence_hash: [14]u8 = [14]u8{ ... };
+        pub const type_identifier: [32]u8 = [32]u8{ ... };
+    };
 }; // MyStruct
 ```
 
@@ -637,18 +641,24 @@ an absent one reserves nothing) and all extensibilities are supported.
 
 ## TypeObject Constants
 
-Every struct body (unless `--no-typeobject-support`) includes:
+Every struct body XTypes 1.3 can describe (unless `--no-typeobject-support`) includes an
+`_xtypes` namespace. IDL strips an identifier's leading underscore (IDL 4.2 §7.2.3), so no
+member can take its name, and members may take the names of the constants in it:
 
 ```zig
-/// Full XCDR2 LE MinimalTypeObject bytes (encap header + payload).
-pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, … };
+pub const _xtypes = struct {
+    pub const type_information: []const u8 = &[_]u8{ … };
+    pub const type_objects: []const u8 = &[_]u8{ … };
 
-/// EquivalenceHash = MD5(type_object)[0..14]
-/// The on-wire DDS type match identifier used by Cyclone DDS, FastDDS, etc.
-pub const equivalence_hash: [14]u8 = [14]u8{ … };
+    /// Full XCDR2 LE MinimalTypeObject bytes (encap header + payload).
+    pub const type_object: []const u8 = &[_]u8{ 0x00, 0x07, 0x00, 0x00, … };
 
-/// SHA-256 fingerprint — zidl convention only, not transmitted.
-pub const type_identifier: [32]u8 = [32]u8{ … };
+    /// EquivalenceHash = MD5(type_object)[0..14], the on-wire DDS type match identifier.
+    pub const equivalence_hash: [14]u8 = [14]u8{ … };
+
+    /// SHA-256 fingerprint — zidl convention only, not transmitted.
+    pub const type_identifier: [32]u8 = [32]u8{ … };
+};
 ```
 
 See `docs/xtypes_typeobject.md` for the full encoding format.

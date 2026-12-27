@@ -146,8 +146,8 @@ static void external_members(int version) {
 
 int main() {
   float128_equality();
-  CHECK(nonzero(CXX11::Record::type_information, sizeof CXX11::Record::type_information));
-  CHECK(nonzero(CXX11::Record::type_objects, sizeof CXX11::Record::type_objects));
+  CHECK(nonzero(CXX11::Record::_xtypes::type_information, sizeof CXX11::Record::_xtypes::type_information));
+  CHECK(nonzero(CXX11::Record::_xtypes::type_objects, sizeof CXX11::Record::_xtypes::type_objects));
   for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version)
     for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) round_trip(version, order);
   for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) mutable_union(order);

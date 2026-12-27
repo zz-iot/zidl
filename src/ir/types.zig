@@ -358,7 +358,7 @@ pub const Exception = struct {
     raw: []const RawAnnotation,
     /// The exception as a final struct with the same name and members, which
     /// backends generate as they would that struct: an exception's members
-    /// are a struct's `member` productions (IDL 4.2 rule 72).
+    /// are declared as a struct's are (IDL 4.2 §7.4.3.4.2).
     as_struct: *Struct,
 };
 

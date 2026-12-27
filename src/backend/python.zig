@@ -1325,35 +1325,38 @@ const Generator = struct {
         try self.printI("{s}: {s} = {s}\n", .{ fname, base_ty, def_expr });
     }
 
-    /// `TYPE_INFORMATION` and `TYPE_OBJECTS`, class variables; None in a
-    /// derived struct XTypes 1.3 cannot describe.
+    /// `TYPE_INFORMATION` and `TYPE_OBJECTS`, class variables of the class's
+    /// `_xtypes` class; None in a derived struct XTypes 1.3 cannot describe.
+    /// IDL strips an identifier's leading underscore (IDL 4.2 §7.2.3), so no
+    /// member can take its name.
     fn emitTypeObjectConsts(self: *Generator, s: *const ir.Struct) !void {
         if (self.opts.no_typeobject_support) return;
         const md = (try xtypes.structMetadata(self.alloc, s)) orelse {
             // Hide the base type's bytes rather than inherit them.
             if (!try xtypes.baseHasMetadata(self.alloc, s)) return;
-            try interface.checkGeneratedNames(s, &.{ "TYPE_INFORMATION", "TYPE_OBJECTS" });
             try self.writeI("# None: XTypes 1.3 cannot describe this type.\n");
-            try self.writeI("TYPE_INFORMATION: ClassVar[bytes | None] = None  # type: ignore[assignment]\n");
-            try self.writeI("TYPE_OBJECTS: ClassVar[bytes | None] = None  # type: ignore[assignment]\n");
+            try self.writeI("class _xtypes:  # type: ignore[assignment]\n");
+            try self.writeI("    TYPE_INFORMATION: ClassVar[bytes | None] = None\n");
+            try self.writeI("    TYPE_OBJECTS: ClassVar[bytes | None] = None\n");
             return;
         };
         defer md.deinit(self.alloc);
-        try interface.checkGeneratedNames(s, &.{ "TYPE_INFORMATION", "TYPE_OBJECTS" });
+        try self.writeI("class _xtypes:\n");
+        try self.writeI("    \"\"\"XTypes 1.3 type description.\"\"\"\n\n");
         const docs = .{
             "XTypes TypeInformation, the PID_TYPE_INFORMATION value",
             "TypeIdentifierTypeObjectPairSeq of the type and its dependencies",
         };
         inline for (.{ "TYPE_INFORMATION", "TYPE_OBJECTS" }, .{ md.type_information, md.type_objects }, docs) |name, bytes, doc| {
-            try self.writeI("# " ++ doc ++ " (XCDR2 little-endian, no encapsulation).\n");
-            try self.writeI(name ++ ": ClassVar[bytes] = (\n");
+            try self.writeI("    # " ++ doc ++ " (XCDR2 little-endian, no encapsulation).\n");
+            try self.writeI("    " ++ name ++ ": ClassVar[bytes] = (\n");
             var i: usize = 0;
             while (i < bytes.len) : (i += 16) {
-                try self.writeI("    b\"");
+                try self.writeI("        b\"");
                 for (bytes[i..@min(i + 16, bytes.len)]) |b| try self.print("\\x{x:0>2}", .{b});
                 try self.write("\"\n");
             }
-            try self.writeI(")\n");
+            try self.writeI("    )\n");
         }
     }
 
@@ -3533,20 +3536,22 @@ test "python: TypeInformation and TypeObject class variables" {
     // XTypes 1.3 cannot describe F, D or E; D hides T's bytes, and E
     // inherits D's None.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_INFORMATION: ClassVar[bytes] = ("));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_INFORMATION: ClassVar[bytes | None] = None  # type: ignore[assignment]\n"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "TYPE_OBJECTS: ClassVar[bytes | None] = None  # type: ignore[assignment]\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "class _xtypes:  # type: ignore[assignment]\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, code, "    TYPE_INFORMATION: ClassVar[bytes | None] = None\n"));
 
     inline for (.{ interface.Options{ .input_stem = "t", .no_typeobject_support = true }, interface.Options{ .input_stem = "t", .no_typesupport = true } }) |opts| {
         const without = try genPy(alloc, src, opts);
         defer alloc.free(without);
         try std.testing.expect(std.mem.indexOf(u8, without, "TYPE_INFORMATION") == null);
     }
-    try std.testing.expectError(error.TypeObjectGeneratedNameCollision, genPy(alloc, "struct S { long TYPE_INFORMATION; };", .{ .input_stem = "t" }));
-    try std.testing.expectError(error.TypeObjectGeneratedNameCollision, genPy(alloc, "struct T { long x; }; struct D : T { fixed<5,2> f; long TYPE_OBJECTS; };", .{ .input_stem = "t" }));
-    // Nothing is emitted, so nothing collides, when no base has the bytes.
-    const f = try genPy(alloc, "struct F { fixed<5,2> amount; long TYPE_INFORMATION; }; struct G : F { long TYPE_OBJECTS; };", .{ .input_stem = "t" });
+    // Members may take the variables' names.
+    const named = try genPy(alloc, "struct S { long TYPE_INFORMATION; long TYPE_OBJECTS; };", .{ .input_stem = "t" });
+    defer alloc.free(named);
+    try std.testing.expect(std.mem.indexOf(u8, named, "    TYPE_INFORMATION: int") != null);
+    // Nothing is hidden when no base has the bytes.
+    const f = try genPy(alloc, "struct F { fixed<5,2> amount; }; struct G : F { long y; };", .{ .input_stem = "t" });
     defer alloc.free(f);
-    try std.testing.expect(std.mem.indexOf(u8, f, "= None  # type: ignore") == null);
+    try std.testing.expect(std.mem.indexOf(u8, f, "_xtypes") == null);
 }
 
 test "python: --no-typesupport emits clean dataclasses with no zidl_cdr import" {

@@ -5,8 +5,8 @@
 #include <cstring>
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Point::type_information[100];
-constexpr std::uint8_t Point::type_objects[172];
+constexpr std::uint8_t Point::_xtypes::type_information[100];
+constexpr std::uint8_t Point::_xtypes::type_objects[172];
 #endif
 
 int Point_serialize_key_holder(ZidlCdrWriter *_w, const ::Point *_v) {
@@ -206,8 +206,8 @@ static int Point_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _
 }
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Sample::type_information[196];
-constexpr std::uint8_t Sample::type_objects[1304];
+constexpr std::uint8_t Sample::_xtypes::type_information[196];
+constexpr std::uint8_t Sample::_xtypes::type_objects[1304];
 #endif
 
 int Sample_serialize_key_holder(ZidlCdrWriter *_w, const ::Sample *_v) {
@@ -729,8 +729,8 @@ static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
 }
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Frame::type_information[100];
-constexpr std::uint8_t Frame::type_objects[184];
+constexpr std::uint8_t Frame::_xtypes::type_information[100];
+constexpr std::uint8_t Frame::_xtypes::type_objects[184];
 #endif
 
 int Frame_serialize_key_holder(ZidlCdrWriter *_w, const ::Frame *_v) {
@@ -989,8 +989,8 @@ static int Frame_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _
 }
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Beacon::type_information[100];
-constexpr std::uint8_t Beacon::type_objects[182];
+constexpr std::uint8_t Beacon::_xtypes::type_information[100];
+constexpr std::uint8_t Beacon::_xtypes::type_objects[182];
 #endif
 
 int Beacon_serialize_key_holder(ZidlCdrWriter *_w, const ::Beacon *_v) {

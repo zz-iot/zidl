@@ -5,8 +5,8 @@
 #include <cstring>
 
 #if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) < 201703L
-constexpr std::uint8_t Beacon::type_information[100];
-constexpr std::uint8_t Beacon::type_objects[182];
+constexpr std::uint8_t Beacon::_xtypes::type_information[100];
+constexpr std::uint8_t Beacon::_xtypes::type_objects[182];
 #endif
 
 int Beacon_serialize_key_holder(ZidlCdrWriter *_w, const ::Beacon *_v) {

@@ -133,10 +133,10 @@ test "normalized IDs and declaration order match independent MinimalTypeObject b
             if (!std.mem.eql(u8, parts.next().?, entry[1])) continue;
             var expected: [512]u8 = undefined;
             const bytes = try std.fmt.hexToBytes(&expected, parts.next().?);
-            try testing.expectEqualSlices(u8, bytes, entry[0].type_object);
+            try testing.expectEqualSlices(u8, bytes, entry[0]._xtypes.type_object);
             var hash: [14]u8 = undefined;
             _ = try std.fmt.hexToBytes(&hash, parts.next().?);
-            try testing.expectEqualSlices(u8, &hash, &entry[0].equivalence_hash);
+            try testing.expectEqualSlices(u8, &hash, &entry[0]._xtypes.equivalence_hash);
             found = true;
         }
         try testing.expect(found);
