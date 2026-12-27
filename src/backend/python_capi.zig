@@ -137,9 +137,18 @@ const CGen = struct {
     /// release the `_attr` reference its enclosing block holds. Code that
     /// declares an `_attr` of its own is left as it is.
     fn releaseAttrOnFailure(self: *CGen, start: usize) !void {
-        const emitted = self.out.items[start..];
-        if (std.mem.indexOf(u8, emitted, "PyObject *_attr") != null) return;
-        const released = try std.mem.replaceOwned(u8, self.alloc, emitted, "return -1;", "{ Py_DECREF(_attr); return -1; }");
+        if (std.mem.indexOf(u8, self.out.items[start..], "PyObject *_attr") != null) return;
+        try self.releaseOnFailure(start, "Py_DECREF(_attr);");
+    }
+
+    /// Makes each failure in the conversion emitted from `start` on run
+    /// `release` (the references the enclosing code holds) before it
+    /// returns. Enclosing loops apply theirs in turn, so a nested failure
+    /// releases every level.
+    fn releaseOnFailure(self: *CGen, start: usize, release: []const u8) !void {
+        const replacement = try std.fmt.allocPrint(self.alloc, "{{ {s} return -1; }}", .{release});
+        defer self.alloc.free(replacement);
+        const released = try std.mem.replaceOwned(u8, self.alloc, self.out.items[start..], "return -1;", replacement);
         defer self.alloc.free(released);
         self.out.shrinkRetainingCapacity(start);
         try self.out.appendSlice(self.alloc, released);
@@ -1372,9 +1381,12 @@ const CGen = struct {
                 try self.write("        for (Py_ssize_t _i = 0; _i < _n; _i++) {\n");
                 try self.write("            PyObject *_it = PySequence_GetItem(_seq, _i);\n");
                 try self.write("            if (!_it) { out->_length = (uint32_t)_i; Py_DECREF(_seq); return -1; }\n");
-                try self.emitPyToValue(elem, "_it", "out->_buffer[_i]", "            ");
-                try self.write("            Py_DECREF(_it);\n");
+                // Counted first: cleanup frees what a failed element holds.
                 try self.write("            out->_length = (uint32_t)(_i + 1);\n");
+                const elem_start = self.out.items.len;
+                try self.emitPyToValue(elem, "_it", "out->_buffer[_i]", "            ");
+                try self.releaseOnFailure(elem_start, "Py_DECREF(_it); Py_DECREF(_seq);");
+                try self.write("            Py_DECREF(_it);\n");
                 try self.write("        }\n");
                 try self.write("    }\n");
                 try self.write("    Py_DECREF(_seq);\n    return 0;\n}\n\n");
@@ -1475,11 +1487,15 @@ const CGen = struct {
         defer self.alloc.free(elem_py);
         const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
         defer self.alloc.free(sub_pad);
+        const elem_start = self.out.items.len;
         if (dims.len > 1) {
             try self.emitPyToArray(tr, dims[1..], elem_py, elem_target, sub_pad);
         } else {
             try self.emitPyToValue(tr, elem_py, elem_target, sub_pad);
         }
+        const release = try std.fmt.allocPrint(self.alloc, "Py_DECREF(_ael{d}); Py_DECREF(_aseq{d});", .{ lid, lid });
+        defer self.alloc.free(release);
+        try self.releaseOnFailure(elem_start, release);
         try self.print("{s}        Py_DECREF(_ael{d});\n", .{ pad, lid });
         try self.print("{s}    }}\n{s}    Py_DECREF(_aseq{d});\n{s}}}\n", .{ pad, pad, lid, pad });
     }
@@ -1606,8 +1622,14 @@ const CGen = struct {
                     defer self.alloc.free(iel_name);
                     const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}            ", .{pad});
                     defer self.alloc.free(sub_pad);
+                    // Counted first: cleanup frees what a failed element holds.
+                    try self.print("{s}            ({s})._length = (uint32_t)(_ii{d} + 1);\n", .{ pad, c_target, lid });
+                    const elem_start = self.out.items.len;
                     try self.emitPyToValue(elem, iel_name, elem_tgt, sub_pad);
-                    try self.print("{s}            Py_DECREF(_iel{d});\n{s}            ({s})._length = (uint32_t)(_ii{d} + 1);\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq{d});\n{s}}}\n", .{ pad, lid, pad, c_target, lid, pad, pad, pad, lid, pad });
+                    const release = try std.fmt.allocPrint(self.alloc, "Py_DECREF(_iel{d}); Py_DECREF(_iseq{d});", .{ lid, lid });
+                    defer self.alloc.free(release);
+                    try self.releaseOnFailure(elem_start, release);
+                    try self.print("{s}            Py_DECREF(_iel{d});\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq{d});\n{s}}}\n", .{ pad, lid, pad, pad, pad, lid, pad });
                 }
             },
             else => return error.UnsupportedInterfaceType,

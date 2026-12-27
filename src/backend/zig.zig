@@ -3506,13 +3506,15 @@ const Generator = struct {
             defer self.alloc.free(elem);
             return self.makeArrayType(elem, flat.dimensions);
         }
-        if (m.dimensions.len == 0) {
-            if (binary128Sequence(m.type_ref) != null) return self.alloc.dupe(u8, "zidl_cdr.Float128Sequence");
-            return self.cApiMirrorFieldType(m.type_ref);
-        }
+        // An array of binary128, through typedefs or not (which the fold
+        // above leaves alone).
         if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
             defer self.alloc.free(dims);
             return self.makeArrayType("zidl_cdr.Float128", dims);
+        }
+        if (m.dimensions.len == 0) {
+            if (binary128Sequence(m.type_ref) != null) return self.alloc.dupe(u8, "zidl_cdr.Float128Sequence");
+            return self.cApiMirrorFieldType(m.type_ref);
         }
         const elem = if (try self.cApiArrayElemDiffers(m.type_ref)) try self.cApiMirrorFieldType(m.type_ref) else try self.typeRefToZig(m.type_ref);
         defer self.alloc.free(elem);

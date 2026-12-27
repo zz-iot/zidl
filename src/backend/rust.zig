@@ -3645,6 +3645,26 @@ test "rust backend: a union on its own and an imported base cross between files"
     try testing.expect(std.mem.indexOf(u8, using, "dst._base.xs = CSeq") == null);
 }
 
+test "rust backend: a file emits C mirrors for types that recur, for another file to import" {
+    const testing = std.testing;
+    // Through an @external pointer, a union case and a sequence of itself;
+    // a cycle that also holds what the C ABI can't (a map) still has none.
+    const out = try parseAndGenerateRust(testing.allocator,
+        \\module A {
+        \\    struct Node { long v; @optional @external Node next; };
+        \\    union Lst switch (long) { case 1: long last; case 2: @external Lst more; };
+        \\    struct Tree { long v; sequence<Tree> kids; };
+        \\    struct Bad { long v; @optional @external Bad nx; map<long, long> m; };
+        \\};
+    , .{ .input_stem = "a", .no_typesupport = true, .generate_interfaces = true });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "pub struct C_A_Node {") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "pub unsafe fn from_c_A_Node(") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "pub struct C_A_Lst {") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "pub struct C_A_Tree {") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "C_A_Bad") == null);
+}
+
 test "rust backend: an @external member or case points at its C value, NULL when absent" {
     const testing = std.testing;
     // test/integration/c_abi_mirrors round-trips these through a Zig provider.

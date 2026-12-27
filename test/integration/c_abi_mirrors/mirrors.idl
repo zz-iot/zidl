@@ -90,11 +90,13 @@ module Mir {
 
     // C points at an @external value, NULL when absent, @optional or not;
     // only a plain @optional member takes a _present bit.
+    typedef long double WidePair[2];
     union Pointed switch (long) {
         case 1: @external Inner one;
         case 2: @external string text;
         case 3: long plain;
         case 4: sequence<long double> wides;
+        case 5: WidePair halves;
     };
     // No _present word: its only @optional member is @external.
     struct Lone { @optional @external Inner only; long tail; };
@@ -105,6 +107,7 @@ module Mir {
         @external sequence<long> nums;
         @external long trio[3];
         @external long double wide;
+        @external WidePair wpair;
         @optional @external Inner maybe;
         @optional long count;
         Pointed choice;

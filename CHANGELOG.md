@@ -17,8 +17,17 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   refuse `@external` members, naming them. The C-ABI mirrors test now counts
   every block the Python, Rust and Java bindings allocate on the C side
   through zidl_cdr, as it did for C's.
-- **Zig C-ABI mirrors compile a union case of `sequence<long double>`**: the
-  case is a `zidl_cdr.Float128Sequence`, as a struct member's is.
+- **Zig C-ABI mirrors compile `long double` in more places**: a union case
+  of `sequence<long double>` is a `zidl_cdr.Float128Sequence`, as a struct
+  member's is, and a union case of a `long double` array typedef holds
+  `zidl_cdr.Float128` elements.
+- **Rust emits C mirrors for a type that recurs** (through a sequence of
+  itself, or an `@external` member or case) in a file no interface of its
+  own uses, so another file can import it; such types were skipped.
+- **Python's C-ABI conversions release what a failed element holds**: a
+  sequence counts an element before converting it, so cleanup frees what it
+  had converted, and a failing sequence or array element no longer leaks a
+  reference to it and its container.
 - **Rust and Python C-ABI bindings pass unions** (`--generate-interfaces`),
   as members, sequence elements, parameters and results, and `long double`
   inside structs, unions and sequences. A `long double` parameter, result or

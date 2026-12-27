@@ -110,15 +110,17 @@ fn ext(optionals: bool, choice: i32, depth: u32) -> Ext {
         nums: Box::new(vec![-3, -2, 1]),
         trio: Box::new([-1, 0, 7]),
         wide: Box::new(Float128::from_bits(0x3fffu128 << 112)),
+        wpair: Box::new([Float128::from_bits(0x4000u128 << 112), Float128::from_bits(0xc001u128 << 112)]),
         maybe: optionals.then(|| Box::new(inner("maybe", 9))),
         count: optionals.then_some(12),
         choice: match choice {
             1 => Pointed::new_one(inner("one", 1)),
             2 => Pointed::new_text("text".into()),
             3 => Pointed::new_plain(42),
+            5 => Pointed::new_halves([Float128::from_bits(0x3f00u128 << 112), Float128::from_bits(0x3f80u128 << 112)]),
             _ => Pointed::new_wides(vec![Float128::from_bits(0x4000u128 << 112), Float128::from_bits(0xc001u128 << 112)]),
         },
-        next: (optionals && depth > 0).then(|| Box::new(ext(optionals, choice % 4 + 1, depth - 1))),
+        next: (optionals && depth > 0).then(|| Box::new(ext(optionals, choice % 5 + 1, depth - 1))),
         solo: Lone { only: optionals.then(|| Box::new(inner("only", 2))), tail: 3 },
     }
 }
@@ -202,7 +204,7 @@ fn main() {
 
     // @external members and cases: C points at each value.
     for optionals in [true, false] {
-        for choice in 1..=4 {
+        for choice in 1..=5 {
             let e = ext(optionals, choice, 2);
             let mut io = e.clone();
             let mut out = Ext::default();

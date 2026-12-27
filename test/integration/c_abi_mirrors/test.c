@@ -498,6 +498,9 @@ static Mir_Ext make_ext(bool optionals, int32_t choice, int depth) {
     (*v.trio)[0] = -1, (*v.trio)[1] = 0, (*v.trio)[2] = 7;
     v.wide = alloc_n(1, sizeof *v.wide);
     *v.wide = f128_bytes(0x3f, 0xff);
+    v.wpair = alloc_n(1, sizeof *v.wpair);
+    (*v.wpair)[0] = f128_bytes(0x40, 0x00);
+    (*v.wpair)[1] = f128_bytes(0xc0, 0x01);
     if (optionals) {
         v.maybe = alloc_n(1, sizeof *v.maybe);
         *v.maybe = make_inner("maybe", 9);
@@ -505,7 +508,7 @@ static Mir_Ext make_ext(bool optionals, int32_t choice, int depth) {
         v._present |= 1; /* count's: an @optional @external takes no bit */
         if (depth > 0) {
             v.next = alloc_n(1, sizeof *v.next);
-            *v.next = make_ext(optionals, choice % 4 + 1, depth - 1);
+            *v.next = make_ext(optionals, choice % 5 + 1, depth - 1);
         }
     }
     v.choice._d = choice;
@@ -519,6 +522,10 @@ static Mir_Ext make_ext(bool optionals, int32_t choice, int depth) {
         *v.choice._u.text = dup_str("text");
         break;
     case 3: v.choice._u.plain = 42; break;
+    case 5:
+        v.choice._u.halves[0] = f128_bytes(0x3f, 0x00);
+        v.choice._u.halves[1] = f128_bytes(0x3f, 0x80);
+        break;
     default:
         v.choice._u.wides._maximum = v.choice._u.wides._length = 2;
         v.choice._u.wides._buffer = alloc_n(2, sizeof(ZidlFloat128));
@@ -541,6 +548,7 @@ static bool eq_pointed(const Mir_Pointed *a, const Mir_Pointed *b) {
     case 1: return a->_u.one && b->_u.one && eq_inner(a->_u.one, b->_u.one);
     case 2: return a->_u.text && b->_u.text && strcmp(*a->_u.text, *b->_u.text) == 0;
     case 3: return a->_u.plain == b->_u.plain;
+    case 5: return memcmp(a->_u.halves, b->_u.halves, sizeof a->_u.halves) == 0;
     default:
         return a->_u.wides._length == b->_u.wides._length &&
                memcmp(a->_u.wides._buffer, b->_u.wides._buffer, a->_u.wides._length * sizeof(ZidlFloat128)) == 0;
@@ -554,6 +562,7 @@ static bool eq_ext(const Mir_Ext *a, const Mir_Ext *b) {
     if (!a->nums || !b->nums || !eq_nums(a->nums, b->nums)) return false;
     if (!a->trio || !b->trio || memcmp(*a->trio, *b->trio, sizeof *a->trio) != 0) return false;
     if (!a->wide || !b->wide || memcmp(a->wide, b->wide, sizeof *a->wide) != 0) return false;
+    if (!a->wpair || !b->wpair || memcmp(*a->wpair, *b->wpair, sizeof *a->wpair) != 0) return false;
     if ((a->maybe == NULL) != (b->maybe == NULL) || (a->maybe && !eq_inner(a->maybe, b->maybe))) return false;
     if (a->_present != b->_present || ((a->_present & 1) && a->count != b->count)) return false;
     if ((a->next == NULL) != (b->next == NULL) || (a->next && !eq_ext(a->next, b->next))) return false;
@@ -596,7 +605,7 @@ int main(void) {
         check_bounded(echo, true, d);
         check_bounded(echo, false, d);
     }
-    for (int32_t choice = 1; choice <= 4; ++choice) {
+    for (int32_t choice = 1; choice <= 5; ++choice) {
         check_ext(echo, true, choice);
         check_ext(echo, false, choice);
     }

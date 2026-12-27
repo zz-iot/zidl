@@ -128,14 +128,16 @@ def ext(optionals: bool, choice: int, depth: int) -> Mir.Ext:
         nums=[-3, -2, 1],
         trio=[-1, 0, 7],
         wide=F128.from_bits(0x3FFF << 112),
+        wpair=[F128.from_bits(0x4000 << 112), F128.from_bits(0xC001 << 112)],
         maybe=inner("maybe", 9) if optionals else None,
         count=12 if optionals else None,
         choice={
             1: Mir.Pointed(1, inner("one", 1)),
             2: Mir.Pointed(2, "text"),
             3: Mir.Pointed(3, 42),
+            5: Mir.Pointed(5, [F128.from_bits(0x3F00 << 112), F128.from_bits(0x3F80 << 112)]),
         }.get(choice, Mir.Pointed(4, [F128.from_bits(0x4000 << 112), F128.from_bits(0xC001 << 112)])),
-        next=ext(optionals, choice % 4 + 1, depth - 1) if optionals and depth > 0 else None,
+        next=ext(optionals, choice % 5 + 1, depth - 1) if optionals and depth > 0 else None,
         solo=Mir.Lone(only=inner("only", 2) if optionals else None, tail=3),
     )
 
@@ -206,6 +208,19 @@ def main() -> None:
             raise AssertionError("a string case took a non-string")
     assert sys.getrefcount(bad) == before, (sys.getrefcount(bad), before)
 
+    # A sequence element that fails to convert after its string did: the
+    # string is freed (the allocator check below) and no reference is kept.
+    bad_inner = Mir.Inner(s="converted first", n="not a number")
+    before = sys.getrefcount(bad_inner)
+    for _ in range(50):
+        try:
+            echo.echo_bag(Mir.Bag(k=1, xs=[inner("ok", 1), bad_inner]))
+        except (TypeError, ValueError):
+            pass
+        else:
+            raise AssertionError("a long member took a string")
+    assert sys.getrefcount(bad_inner) == before, (sys.getrefcount(bad_inner), before)
+
     # Bounded strings and sequences, and an array typedef of mirrors.
     for optionals in [True, False]:
         for d in [1, 2, 3]:
@@ -221,7 +236,7 @@ def main() -> None:
 
     # @external members and cases: C points at each value.
     for optionals in [True, False]:
-        for choice in [1, 2, 3, 4]:
+        for choice in [1, 2, 3, 4, 5]:
             e = ext(optionals, choice, 2)
             io = ext(optionals, choice, 2)
             out = Mir.Ext()

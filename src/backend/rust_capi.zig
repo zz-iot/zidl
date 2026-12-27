@@ -326,17 +326,29 @@ const FfiGen = struct {
         try self.out.appendSlice(self.alloc, s);
     }
 
-    fn isCAbiTypeSupported(tr: ir.TypeRef, depth: usize) bool {
-        if (depth >= 64) return false;
+    /// The structs and unions a support walk is inside: one reached again
+    /// is a cycle (through a sequence or an `@external` pointer), supported
+    /// if the rest of it is, which the frame that first reached it checks.
+    const SupportPath = struct {
+        items: [64]*const anyopaque = undefined,
+        len: usize = 0,
+
+        fn contains(self: *const SupportPath, p: *const anyopaque) bool {
+            for (self.items[0..self.len]) |q| if (q == p) return true;
+            return false;
+        }
+    };
+
+    fn isCAbiTypeSupported(tr: ir.TypeRef, path: *SupportPath) bool {
         return switch (tr) {
             .base => |b| !isOpaqueBase(b),
             .string, .wstring => true,
             .fixed_pt, .map => false,
-            .sequence => |seq| isCAbiTypeSupported(seq.element.*, depth + 1),
+            .sequence => |seq| isCAbiTypeSupported(seq.element.*, path),
             .named => |td| switch (td) {
-                .struct_ => |s| isCAbiStructSupported(s, depth + 1),
-                .union_ => |u| isCAbiUnionSupported(u, depth + 1),
-                .typedef => |t| isCAbiTypeSupported(t.type_ref, depth + 1),
+                .struct_ => |st| isCAbiStructSupported(st, path),
+                .union_ => |u| isCAbiUnionSupported(u, path),
+                .typedef => |t| isCAbiTypeSupported(t.type_ref, path),
                 .interface => |iface| !ir.isCallbackInterface(iface),
                 .enum_, .bitmask, .native => true,
                 .bitset, .exception => false,
@@ -344,21 +356,29 @@ const FfiGen = struct {
         };
     }
 
-    fn isCAbiUnionSupported(u: *const ir.Union, depth: usize) bool {
-        if (depth >= 64) return false;
+    fn isCAbiUnionSupported(u: *const ir.Union, path: *SupportPath) bool {
+        if (path.contains(u)) return true;
+        if (path.len == path.items.len) return false;
+        path.items[path.len] = u;
+        path.len += 1;
+        defer path.len -= 1;
         for (u.cases) |cas| {
-            if (!isCAbiTypeSupported(cas.type_ref, depth + 1)) return false;
+            if (!isCAbiTypeSupported(cas.type_ref, path)) return false;
         }
         return true;
     }
 
-    fn isCAbiStructSupported(s: *const ir.Struct, depth: usize) bool {
-        if (depth >= 64) return false;
-        if (s.base) |b| {
-            if (b != .struct_ or !isCAbiStructSupported(b.struct_, depth + 1)) return false;
+    fn isCAbiStructSupported(st: *const ir.Struct, path: *SupportPath) bool {
+        if (path.contains(st)) return true;
+        if (path.len == path.items.len) return false;
+        path.items[path.len] = st;
+        path.len += 1;
+        defer path.len -= 1;
+        if (st.base) |b| {
+            if (b != .struct_ or !isCAbiStructSupported(b.struct_, path)) return false;
         }
-        for (s.members) |m| {
-            if (!isCAbiTypeSupported(m.type_ref, depth + 1)) return false;
+        for (st.members) |m| {
+            if (!isCAbiTypeSupported(m.type_ref, path)) return false;
         }
         return true;
     }
@@ -373,10 +393,14 @@ const FfiGen = struct {
                     // Unsupported structs (e.g., containing a map or bitset) are skipped
                     // here and rejected with error.UnsupportedRustCAbiType if any interface
                     // actually references them.
-                    if (!imported and isCAbiStructSupported(s, 0)) try self.addStruct(s);
+                    var path: SupportPath = .{};
+                    if (!imported and isCAbiStructSupported(s, &path)) try self.addStruct(s);
                 },
                 // Likewise for unions: a downstream file imports `C_<Union>` and its helpers.
-                .union_ => |u| if (!imported and isCAbiUnionSupported(u, 0)) try self.addUnion(u),
+                .union_ => |u| {
+                    var path: SupportPath = .{};
+                    if (!imported and isCAbiUnionSupported(u, &path)) try self.addUnion(u);
+                },
                 .interface => |iface| {
                     if (ir.isCallbackInterface(iface)) {
                         if (!imported) try self.addCallback(iface);

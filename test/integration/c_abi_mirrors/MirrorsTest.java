@@ -175,15 +175,17 @@ public class MirrorsTest {
         e.set_nums(new ArrayList<>(Arrays.asList(-3, -2, 1)));
         e.set_trio(new int[] {-1, 0, 7});
         e.set_wide(ONE);
+        e.set_wpair(new Float128[] {TWO, new Float128(0xC001000000000000L, 0)});
         e.set_maybe(optionals ? inner("maybe", 9) : null);
         e.set_count(optionals ? 12 : null);
         Mirrors.Mir.Pointed p = new Mirrors.Mir.Pointed();
         if (choice == 1) p.set_one(inner("one", 1));
         else if (choice == 2) p.set_text("text");
         else if (choice == 3) p.set_plain(42);
+        else if (choice == 5) p.set_halves(new Float128[] {new Float128(0x3F00000000000000L, 0), new Float128(0x3F80000000000000L, 0)});
         else p.set_wides(new ArrayList<>(Arrays.asList(TWO, new Float128(0xC001000000000000L, 0))));
         e.set_choice(p);
-        e.set_next(optionals && depth > 0 ? ext(optionals, choice % 4 + 1, depth - 1) : null);
+        e.set_next(optionals && depth > 0 ? ext(optionals, choice % 5 + 1, depth - 1) : null);
         Mirrors.Mir.Lone solo = new Mirrors.Mir.Lone();
         solo.set_only(optionals ? inner("only", 2) : null);
         solo.set_tail(3);
@@ -276,7 +278,7 @@ public class MirrorsTest {
 
         // @external members and cases: C points at each value.
         for (boolean optionals : new boolean[] {true, false}) {
-            for (int choice = 1; choice <= 4; choice++) {
+            for (int choice = 1; choice <= 5; choice++) {
                 Mirrors.Mir.Ext e = ext(optionals, choice, 2);
                 Mirrors.Mir.Ext eio = ext(optionals, choice, 2);
                 Mirrors.Mir.Ext eout = new Mirrors.Mir.Ext();
