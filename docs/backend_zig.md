@@ -396,6 +396,17 @@ one-line forwarders — no conversion code is emitted. The provider exports them
 each module's `exportCAbi`, which also takes its nils and constructors; NULL is every
 interface's nil at the C ABI. See [`design/c-abi-provider.md`](design/c-abi-provider.md).
 
+A struct or union whose Zig layout differs from the C header's crosses as a
+`{T}CAbi` mirror, laid out as `-b c` lays out `T`, with `{T}FromCAbi`,
+`{T}ToCAbi` and `{T}CAbiFree`; the exports convert at the call. A struct differs
+when it holds an unbounded string, an `@optional` member, a `long double` or a
+union, or holds by value (members, its base, array or sequence elements, union
+cases, typedefs) anything that differs. Every union differs. A sequence of
+mirrored elements becomes a sequence of the mirrors, and its typedef's `_free`
+takes that. Such a sequence can't be a parameter or result yet: generation
+fails naming it. `test/integration/c_abi_mirrors` checks the layouts against
+the translated C header and round-trips every shape from C.
+
 ```zig
 pub const MyInterface = extern struct {
     ptr: *anyopaque,

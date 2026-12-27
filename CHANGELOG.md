@@ -9,6 +9,20 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
+  (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
+  `_free` export; `@optional` structs, unions, sequences and strings get
+  mirror fields; and a struct differs, and gets a mirror, when anything it
+  holds by value does. Fixes three wrong layouts: a sequence of structs with a
+  string crossed with Zig-layout elements, a derived struct with a differing
+  base crossed without a mirror, and a sequence typedef's `_free` took the Zig
+  layout. Bounded strings and sequences cross as C holds them (`char[N + 1]`,
+  and an unbounded sequence) instead of as Zig's `BoundedArray`, and an array
+  typedef of mirrored elements is mirrored element by element. A sequence or
+  array typedef of mirrored elements, or a bounded string typedef or bounded
+  sequence, as a parameter or result is a generation error, not a wrong
+  layout. A copy that runs out of memory frees what it copied rather than
+  handing back a static string to be freed.
 - **Breaking: Zig, C++ and Python TypeObject constants moved into an
   `_xtypes` namespace,** so members may take their names: Zig
   `T._xtypes.type_information` (and `type_objects`, `type_object`,
