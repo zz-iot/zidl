@@ -2792,19 +2792,37 @@ pub fn build(b: *std.Build) void {
         linkCdr(layout_test.root_module, cdr_library);
         mirrors_step.dependOn(&b.addRunArtifact(layout_test).step);
 
-        const provider = b.addLibrary(.{
-            .name = "zidl-c-abi-mirrors-provider",
-            .linkage = .static,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(dir ++ "provider.zig"),
+        const Provider = struct {
+            fn add(owner: *std.Build, mirrors: *std.Build.Module, bindings: *std.Build.Module, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-mirrors-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        // Python links it into an extension module.
+                        .pic = true,
+                        .imports = &.{ .{ .name = "mirrors", .module = mirrors }, .{ .name = "zidl_bindings", .module = bindings } },
+                    }),
+                });
+            }
+        };
+        const provider = Provider.add(b, zig_module, runtimes.bindings, target, sanitize_thread);
+        // Rust, Python and Java link the provider into code their own
+        // toolchains build, without ThreadSanitizer's runtime: under
+        // -Dsanitize-thread they get an uninstrumented provider and zidl-cdr.
+        const foreign_cdr = allocation_cdr_library;
+        const foreign_provider = if (sanitize_thread) blk: {
+            const rt = @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false);
+            const mirrors = b.createModule(.{
+                .root_source_file = zig_dir.path(b, "mirrors.zig"),
                 .target = target,
-                .sanitize_thread = sanitize_thread,
-                .link_libc = true,
-                // Python links it into an extension module.
-                .pic = true,
-                .imports = &.{ .{ .name = "mirrors", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
-            }),
-        });
+                .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+            });
+            break :blk Provider.add(b, mirrors, rt.bindings, target, false);
+        } else provider;
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
         consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
         consumer.addIncludePath(c_dir);
@@ -2830,14 +2848,14 @@ pub fn build(b: *std.Build) void {
             bin.addPrefixedFileArg("--extern=mirrors=", mirrors_rlib);
             bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
             bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
-            bin.addPrefixedDirectoryArg("-Lnative=", provider.getEmittedBinDirectory());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_provider.getEmittedBinDirectory());
             bin.addArg("-lstatic:+whole-archive=zidl-c-abi-mirrors-provider");
             // The provider frees through zidl-cdr's registered allocator.
-            bin.addPrefixedDirectoryArg("-Lnative=", cdr_library.getEmittedBinDirectory());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
             bin.addArg("-lstatic=zidl_cdr");
             bin.addArg("-lc");
-            bin.step.dependOn(&provider.step);
-            bin.step.dependOn(&cdr_library.step);
+            bin.step.dependOn(&foreign_provider.step);
+            bin.step.dependOn(&foreign_cdr.step);
             bin.addFileArg(b.path(dir ++ "test.rs"));
             bin.addArg("-o");
             const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_mirrors");
@@ -2858,8 +2876,8 @@ pub fn build(b: *std.Build) void {
             ext_mod.addIncludePath(c_dir);
             ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
-            ext_mod.linkLibrary(provider);
-            linkCdr(ext_mod, cdr_library);
+            ext_mod.linkLibrary(foreign_provider);
+            linkCdr(ext_mod, foreign_cdr);
             const ext_lib = b.addLibrary(.{ .name = "_mirrors_py", .linkage = .dynamic, .root_module = ext_mod });
             ext_lib.linker_allow_shlib_undefined = true;
             const stage = b.addWriteFiles();
