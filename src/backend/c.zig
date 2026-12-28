@@ -5707,16 +5707,17 @@ test "c_backend: simple struct" {
     try testing.expect(has(s, "} Point;"));
 }
 
-test "c_backend: forward-declared sequence element is not typedef-redeclared" {
+test "c_backend: a sequence's struct element is defined before the sequence, its typedef once" {
     var out = try testGen(
         \\struct SampleInfo { long state; };
         \\typedef sequence<SampleInfo> SampleInfoSeq;
     , "sample");
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "typedef struct SampleInfo_s SampleInfo;"));
-    try testing.expect(has(s, "struct SampleInfo_s {"));
-    try testing.expect(!has(s, "} SampleInfo;"));
+    const defined = std.mem.indexOf(u8, s, "} SampleInfo;") orelse return error.NotFound;
+    const used = std.mem.indexOf(u8, s, "SampleInfo *_buffer;") orelse return error.NotFound;
+    try testing.expect(defined < used);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "typedef struct SampleInfo_s"));
 }
 
 test "c_backend: sequence-of-sequence element's typedef is forward-declared, not duplicated" {
@@ -7475,7 +7476,7 @@ test "c_backend: @default prototype absent when no_typesupport" {
     try testing.expect(!has(h.items, "apply_defaults"));
 }
 
-test "c_backend: union and alias sequence elements are declared before the hoisted _seq struct" {
+test "c_backend: union and alias sequence elements are declared before their _seq struct" {
     var out = try testGen(
         \\struct Point { long x; };
         \\typedef Point PointAlias;
@@ -7493,15 +7494,14 @@ test "c_backend: union and alias sequence elements are declared before the hoist
             return ia < ib;
         }
     }.f;
-    try testing.expect(before(h, "typedef struct Choice_s Choice;", "Choice *_buffer;"));
-    try testing.expect(before(h, "typedef struct Point_s Point;", "typedef Point PointAlias;"));
+    try testing.expect(before(h, "} Choice;", "Choice *_buffer;"));
+    try testing.expect(before(h, "typedef struct Point_s {", "typedef Point PointAlias;"));
     try testing.expect(before(h, "typedef Point PointAlias;", "typedef PointAlias PointAlias2;"));
     try testing.expect(before(h, "typedef PointAlias PointAlias2;", "PointAlias2 *_buffer;"));
     try testing.expect(before(h, "typedef char *Label;", "Label *_buffer;"));
-    // The forward-declared union is completed without repeating the typedef,
-    // and each early alias is not emitted a second time.
-    try testing.expect(has(h, "struct Choice_s {"));
-    try testing.expect(!has(h, "typedef struct Choice_s {"));
+    // Defined before its sequence, so never forward-declared, and each alias
+    // is emitted once.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef struct Choice_s"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef PointAlias PointAlias2;"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef char *Label;"));
 }
