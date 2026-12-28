@@ -58,7 +58,7 @@ the companion source file.
 | `bitmask` | `enum class Foo : uint8/16/32/64_t { ... }` |
 | `bitset` | `struct Foo` with integer storage member |
 | `struct` | `struct Foo` (with `: public Base` for inheritance) |
-| `union` | `class Foo` with `_d()` accessor + anonymous union |
+| `union` | `class Foo` with `_d()` accessor + anonymous union; its special members are `inline` in the header, so it needs no `_cdr.cpp` |
 | IDL module | C++ namespace |
 
 ---
@@ -320,7 +320,6 @@ differently: compile code that includes both with `-Wno-extern-c-compat`.
 | `@verbatim` annotations | Parsed and stored in IR but not yet injected into generated output — see [`@verbatim` Injection](#verbatim-injection-not-yet-implemented) above |
 | Union discriminant: complex types | Emits `/* TODO: unsupported discriminant */` |
 | `--cpp-generate-impl`: maps, `any`, native types | Refused at generation, naming the member |
-| `--no-typesupport` with non-trivial unions | The union's special members are defined in `_cdr.cpp`, which `--no-typesupport` omits: link fails |
 
 ## Decoder allocation failures
 

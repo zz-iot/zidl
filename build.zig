@@ -1377,6 +1377,25 @@ pub fn build(b: *std.Build) void {
             if (!verbose_tests) run_cpp_test.expectStdOutMatch("external C++: all checks passed");
             cpp_external_step.dependOn(&run_cpp_test.step);
         }
+        // Without the codec: a union's special members are in its header.
+        for ([_]bool{ false, true }) |split| {
+            const gen_cpp = gens.run();
+            gen_cpp.addArgs(if (split) &.{ "-b", "cpp", "--no-typesupport", "--split-files", "-o" } else &.{ "-b", "cpp", "--no-typesupport", "-o" });
+            const cpp_dir = gen_cpp.addOutputDirectoryArg(if (split) "cpp-header-only-split" else "cpp-header-only");
+            gen_cpp.addFileArg(b.path("test/integration/external/fixture.idl"));
+            const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+            const flags: []const []const u8 = if (split)
+                &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DSPLIT" }
+            else
+                &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" };
+            cpp_mod.addCSourceFile(.{ .file = b.path("test/integration/external/header_only.cpp"), .flags = flags });
+            cpp_mod.addIncludePath(cpp_dir);
+            cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            const header_only = b.addExecutable(.{ .name = if (split) "zidl-cpp-header-only-split" else "zidl-cpp-header-only", .root_module = cpp_mod });
+            const run_header_only = b.addRunArtifact(header_only);
+            run_header_only.expectExitCode(0);
+            cpp_external_step.dependOn(&run_header_only.step);
+        }
         test_step.dependOn(cpp_external_step);
     }
 
@@ -2014,7 +2033,7 @@ pub fn build(b: *std.Build) void {
         const imports: []const std.Build.Module.Import = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } };
         const plain = b.createModule(.{ .root_source_file = plain_out.path(b, "report.zig"), .target = target, .imports = imports });
         const c_api = b.createModule(.{ .root_source_file = c_api_out.path(b, "report.zig"), .target = target, .link_libc = true, .imports = imports });
-        const tests = b.addTest(.{ .name = "zig-callback-mirrors", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_callback_mirrors/test.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "plain", .module = plain }, .{ .name = "c_api", .module = c_api } } }) });
+        const tests = b.addTest(.{ .name = "zig-callback-mirrors", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_callback_mirrors/test.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "plain", .module = plain }, .{ .name = "c_api", .module = c_api }, .{ .name = "zidl_cdr", .module = runtimes.codec } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
     }
 

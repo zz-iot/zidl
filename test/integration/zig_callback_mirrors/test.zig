@@ -7,6 +7,7 @@ const std = @import("std");
 const t = std.testing;
 const plain = @import("plain").cbm;
 const c_api = @import("c_api").cbm;
+const cdr = @import("zidl_cdr");
 
 fn Seen(comptime M: type) type {
     return struct {
@@ -261,4 +262,22 @@ test "only the structs a callback takes get a mirror without the C API" {
     try t.expect(!@hasDecl(plain, "UnusedCAbi"));
     try t.expect(!@hasDecl(plain, "SettingsCAbi"));
     try t.expect(@hasDecl(c_api, "UnusedCAbi"));
+}
+
+test "long double members no callback takes encode without the C API, and are mirrored with it" {
+    try t.expect(!@hasDecl(plain, "PreciseCAbi"));
+    try t.expect(@hasDecl(c_api, "PreciseCAbi"));
+    const P = plain.Precise;
+    const value: P = .{ .value = 1.5, .chosen = .{ ._d = 2, ._u = .{ .wide = -0.25 } }, .few = .{ 3.0, 1.0e-30 } };
+    var buffer: [256]u8 = undefined;
+    var w = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, .little);
+    try w.writeEncapHeader();
+    try P.serialize(&w, value);
+    var r = try cdr.CdrReader.init(w.bytes());
+    var back: P = .{};
+    try P.deserializeInto(&back, &r, t.allocator);
+    try t.expectEqual(value.value, back.value);
+    try t.expectEqual(@as(u8, 2), back.chosen._d);
+    try t.expectEqual(value.chosen._u.wide, back.chosen._u.wide);
+    try t.expectEqual(value.few, back.few);
 }

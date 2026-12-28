@@ -13856,10 +13856,13 @@ fn booleanLabelsExhaustive(discriminant: ir.TypeRef, cases: []const ir.UnionCase
 fn validateCodecMapping(alloc: std.mem.Allocator, spec: *const ir.Spec, opts: interface.Options) !void {
     const c_abi = opts.zig_generate_c_api or itemsHaveCallbackInterfaceOperations(spec.items);
     // Only the scalar positions with explicit C ABI conversions can cross.
+    // Callback interfaces use the C ABI mirrors without
+    // `--zig-generate-c-api`, binary128 conversions included.
     if (c_abi) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = false,
         .check_interface_types = true,
-        .zig_c_abi_scalar_binary128 = opts.zig_generate_c_api,
+        .zig_c_abi_scalar_binary128 = true,
+        .zig_c_abi_exports = opts.zig_generate_c_api,
     });
     try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{
         .reject_dynamic = !opts.no_typesupport,

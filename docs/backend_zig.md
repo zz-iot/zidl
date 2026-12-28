@@ -476,6 +476,10 @@ callbacks are needed).
 Only `@callback` makes an interface a callback; its name does not. See
 `docs/annotations.md`.
 
+Without `--zig-generate-c-api`, only the structs a callback takes get a C ABI
+mirror. A `long double` in a type no callback takes is no limit then; one in a
+callback's own parameter is refused, with or without the C API.
+
 ### Const
 ```zig
 pub const MAX_SIZE: i32 = 100;
