@@ -1928,7 +1928,7 @@ pub fn build(b: *std.Build) void {
         const wide = gen_wide.addOutputDirectoryArg("c-wide-defaults");
         gen_wide.addFileArg(b.path("test/integration/defaults/wide_defaults.idl"));
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
-        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Wgnu-empty-struct", "-Werror" };
         consumer.addCSourceFile(.{ .file = b.path("test/integration/c_views/test.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = generated.path(b, "views_cdr.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = wide.path(b, "wide_defaults_cdr.c"), .flags = flags });
@@ -1952,7 +1952,7 @@ pub fn build(b: *std.Build) void {
         const generated = gen.addOutputDirectoryArg("c-builders");
         gen.addFileArg(b.path("test/integration/c_builders/builders.idl"));
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
-        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Wgnu-empty-struct", "-Werror" };
         consumer.addCSourceFile(.{ .file = b.path("test/integration/c_builders/test.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = views.path(b, "views_cdr.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = generated.path(b, "builders_cdr.c"), .flags = flags });

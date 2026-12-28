@@ -2206,6 +2206,7 @@ const CdrGenerator = struct {
         try self.print("int {s}(ZidlCdrReader *_r, {s} *_v);\n", .{ frame, view_type });
         try cdr_skip.emitReadFunction(self, frame, view_type, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_r, _v");
         if (mutable) {
             try cdr_skip.openMutableRead(self);
             // As in _deserialize: an omitted optional is disengaged.
@@ -2295,6 +2296,7 @@ const CdrGenerator = struct {
         defer self.wire_key = previous;
         try self.print("int {s}_serialize{s}(ZidlCdrWriter *_w, {s} *_v) {{\n", .{ c_name, suffix, value_type });
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_w, _v");
         if (mutable) {
             try self.emitMutableStructWrite(s, projection);
             try self.writeI("return ZIDL_CDR_OK;\n");
@@ -2354,6 +2356,7 @@ const CdrGenerator = struct {
             defer self.alloc.free(name);
             try cdr_skip.emitReadFunction(self, name, cpp_qname, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         }
+        try cdr_skip.markEmptyParams(self, s, "_r, _v");
         if (mutable) {
             try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
             try cdr_skip.openMutableRead(self);
@@ -2495,6 +2498,7 @@ const CdrGenerator = struct {
         }
         // An empty final struct skips nothing.
         try self.writeI(if (s.members.len == 0) "int _rc; (void)_rc;\n" else "int _rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_r");
         if (mutable) {
             try self.writeI("_rc = zidl_cdr_skip_mutable(_r);\nreturn _rc;\n");
         } else {

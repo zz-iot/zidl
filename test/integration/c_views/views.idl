@@ -100,4 +100,16 @@ module views {
     struct FinalDefaults {
         @optional @default("unused") string maybe;
     };
+
+    // C requires a member: these have a placeholder, as do their view and
+    // builder (built with -Wgnu-empty-struct).
+    struct Blank { };
+    bitset Unnamed { bitfield<3>; };
+
+    @final
+    struct HoldsBlank {
+        long n;
+        Blank gap;
+        Unnamed pad;
+    };
 };

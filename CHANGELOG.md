@@ -10,10 +10,16 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 ## Unreleased
 
 - **C: a struct or exception with no members has a `uint8_t _zidl_empty`
-  member,** since C requires one: MSVC refused the header (an empty struct is a
-  GNU extension). Zig and Rust C ABI mirrors carry the byte too, Zig through a
-  mirror for an empty struct and any struct holding one. C and C++ now agree on
-  its size, so `-Wno-extern-c-compat` is no longer needed.
+  member,** as do its `--generate-views` view and builder and a bitset with no
+  named field, since C requires one: MSVC refused the header (an empty struct
+  is a GNU extension). Zig and Rust C ABI mirrors carry the byte too, Zig
+  through a mirror for an empty struct and any struct holding one. C and C++
+  now agree on its size, so `-Wno-extern-c-compat` is no longer needed.
+- **C and C++: an empty struct's codec compiles with `-Wall -Wextra -Werror`**
+  (its parameters and `_rc` were unused).
+- **Zig C ABI: an `@optional` array of strings or of mirrored structs crosses
+  element by element under its `_present` bit;** it was a compile error in the
+  mirror.
 
 ## v0.6.8-zig.0.17.1 — 2026-12-28
 
