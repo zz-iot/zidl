@@ -15,6 +15,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   a native type failed to compile. A listener's split-file header now holds
   its struct.
 
+- **An operation's parameter or result, or an attribute, may not be of a
+  struct or union that is only forward-declared there** (IDL 4.2
+  §7.4.1.4.4.4.4: until defined, it may only be a sequence's element). zidl
+  now reports this, where the generated code failed to compile.
+
+- **C: a typedef of a struct or union forward-declared in IDL compiles:** the
+  header forward-declares the struct before the alias.
+
 - **Generated Java no longer imports `java.util.List` or `ArrayList`;** it
   names them in full, so split-file output compiles when an IDL type is
   called `List` or `ArrayList`.

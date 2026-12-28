@@ -42,6 +42,11 @@ static void on_longs(const Q_Longs *items, void *data) {
     ++calls;
 }
 
+static void on_later(const Q_LaterAlias *one, void *data) {
+    assert(one->v == 12 && one->w == 13 && data == &calls);
+    ++calls;
+}
+
 int main(void) {
     Q_Listener l;
     memset(&l, 0, sizeof l);
@@ -53,6 +58,7 @@ int main(void) {
     l.on_flags = on_flags;
     l.on_handle = on_handle;
     l.on_longs = on_longs;
+    l.on_later = on_later;
 
     Q_PointPair pair;
     memset(&pair, 0, sizeof pair);
@@ -86,6 +92,8 @@ int main(void) {
     l.on_flags((Q_FlagsAlias)(Q_Flags_FLAG_A | Q_Flags_FLAG_B), l.listener_data);
     l.on_handle(&h, &ha, l.listener_data);
     l.on_longs(&items, l.listener_data);
-    assert(calls == 7);
+    Q_LaterAlias outer = {12, 13};
+    l.on_later(&outer, l.listener_data);
+    assert(calls == 8);
     return 0;
 }

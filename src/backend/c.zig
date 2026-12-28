@@ -586,6 +586,7 @@ const Generator = struct {
         if (was_forward_declared) {
             try self.print("struct {s}_s {{\n", .{c_name});
         } else {
+            try self.markDeclared(c_name);
             try self.print("typedef struct {s}_s {{\n", .{c_name});
         }
         if (s.base) |base| {
@@ -861,6 +862,7 @@ const Generator = struct {
         if (was_forward_declared) {
             try self.print("struct {s}_s {{\n", .{c_name});
         } else {
+            try self.markDeclared(c_name);
             try self.print("typedef struct {s}_s {{\n", .{c_name});
         }
         try self.print("    {s}{s}_d;\n", .{ disc_c, ptrSep(disc_c) });
@@ -980,6 +982,10 @@ const Generator = struct {
 
         // Sequence element aliases may already have been emitted by the pre-scan.
         if (self.forward_decl_emitted.get(c_name) == null) {
+            // An alias of a struct or union forward-declared in IDL and
+            // defined later (IDL 4.2 §7.4.1.4.4.4.4).
+            try self.emitForwardDeclIfStruct(t.type_ref);
+            try self.markDeclared(c_name);
             try self.emitMemberDecl(t.type_ref, c_name, t.dimensions, "typedef ");
             try self.write("\n");
         }
@@ -1202,6 +1208,15 @@ const Generator = struct {
     fn declaredByDependencyHeader(self: *const Generator, c_name: []const u8) bool {
         const own = self.split_self_c_name orelse return false;
         return !std.mem.eql(u8, own, c_name);
+    }
+
+    /// Records that `c_name`'s typedef is written, so a later forward
+    /// declaration of it is skipped (C99 rejects a repeated typedef).
+    fn markDeclared(self: *Generator, c_name: []const u8) !void {
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        const k = try self.alloc.dupe(u8, c_name);
+        errdefer self.alloc.free(k);
+        try self.forward_decl_emitted.put(self.alloc, k, {});
     }
 
     fn emitForwardDeclIfStruct(self: *Generator, tr: ir.TypeRef) !void {

@@ -42,6 +42,8 @@ pub const DiagnosticKind = enum {
     invalid_bitmask,
     /// A member's type is incomplete there and the member is not @external (IDL 4.2 §7.4.1.4.4.4.4).
     incomplete_member_type,
+    /// An operation's parameter or result, or an attribute, takes a struct or union still incomplete there (IDL 4.2 §7.4.1.4.4.4.4).
+    incomplete_type_use,
     /// An exception is used as a type; it may appear only in a raises expression (IDL 4.2 §7.4.3.4.2).
     exception_as_type,
 };

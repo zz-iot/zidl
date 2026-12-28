@@ -19,6 +19,11 @@ module Q {
     native Handle;
     typedef Handle HandleAlias;
     typedef sequence<long> Longs;
+    // Aliased while still only forward-declared (IDL 4.2 §7.4.1.4.4.4.4);
+    // complete before the listener takes it.
+    struct Later;
+    typedef Later LaterAlias;
+    struct Later { long v; long w; };
 
     @callback interface BaseListener { void on_base(in ColorAlias c); };
     @callback interface Listener : BaseListener {
@@ -28,5 +33,6 @@ module Q {
         void on_flags(in FlagsAlias f);
         void on_handle(in Handle h, in HandleAlias ha);
         void on_longs(in Longs items);
+        void on_later(in LaterAlias one);
     };
 };
