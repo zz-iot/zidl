@@ -441,9 +441,8 @@ const Generator = struct {
         if (self.opts.java_package.len > 0) {
             try self.print("package {s};\n", .{self.opts.java_package});
         }
-        try self.write("\n");
-        try self.write("import java.util.List;\n");
-        try self.write("import java.util.ArrayList;\n");
+        // No java.util imports: generated code names them in full, so a
+        // split-file IDL type may be called List or ArrayList.
         try self.write("\n");
 
         try self.print("public class {s} {{\n", .{class_name});
@@ -9452,8 +9451,6 @@ pub fn generateSplitFiles(
             try gen.print("package {s};\n", .{opts.java_package});
         }
         try gen.write("\n");
-        try gen.write("import java.util.List;\n");
-        try gen.write("import java.util.ArrayList;\n");
 
         // Java static imports require helpers in a named package.
         if (needs_cdr) {
