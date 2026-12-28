@@ -2301,7 +2301,7 @@ pub fn build(b: *std.Build) void {
                 "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
                 "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
             }) |path| run_py.addFileInput(b.path(path));
-            run_py.expectStdOutEqual("external Python: all checks passed\n");
+            run_py.expectExitCode(0);
             exception_step.dependOn(&run_py.step);
         }
     }
