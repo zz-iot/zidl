@@ -9,6 +9,16 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Java and Python exceptions are generated as final structs,** as C, C++,
+  Zig and Rust ones are: a Java exception is its struct's class extending
+  `RuntimeException`, a Python one its dataclass deriving from `Exception`.
+  Their members take `@optional`, `@external` and `@default` as a struct's
+  do, and they get the same codecs (`serialize`/`deserializeFrom`, and
+  `to_cdr`/`from_cdr`), encoding as an equivalent final struct does. Java
+  ones ignored `@optional` and `@default`, and neither had codecs.
+- **Python rejects a struct or exception member named after a codec
+  attribute** (`serialize`, `to_cdr`, `HAS_KEY`, ...) with a diagnostic,
+  where it silently replaced the method and broke encoding.
 - **`@external` crosses the Zig, Python and Rust C ABIs**
   (`--zig-generate-c-api`, `--generate-interfaces`), as struct members and
   union cases, `@optional` or not: each points at its C value, as the C
