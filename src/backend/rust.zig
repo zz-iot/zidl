@@ -3595,6 +3595,19 @@ test "rust backend: --generate-interfaces safety, arrays, nested sequences, sequ
     try testing.expect(std.mem.indexOf(u8, code, "copy_nonoverlapping(a[_i].as_ptr()") == null);
 }
 
+test "rust backend: an empty struct's C mirror has C's placeholder byte" {
+    const testing = std.testing;
+    const code = try parseAndGenerateRust(testing.allocator,
+        \\struct E { };
+        \\struct D : E { };
+        \\interface I { E f(in D d); };
+    , .{ .input_stem = "e", .no_typesupport = true, .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "pub struct C_E {\n        pub _zidl_empty: u8,\n    }") != null);
+    // A derived struct holds its base, so needs none.
+    try testing.expect(std.mem.indexOf(u8, code, "pub struct C_D {\n        pub _base: C_E,\n    }") != null);
+}
+
 test "rust backend: unions and long double cross the C ABI in mirrors" {
     // test/integration/c_abi_mirrors round-trips these through a Zig provider.
     const testing = std.testing;

@@ -1276,6 +1276,8 @@ const FfiGen = struct {
             defer self.alloc.free(cty);
             try self.print("        pub {s}: {s}{s},\n", .{ fname, if (m.annotations.is_external) "*mut " else "", cty });
         }
+        // C's placeholder member: C has no empty struct.
+        if (s.base == null and s.members.len == 0) try self.write("        pub _zidl_empty: u8,\n");
         try self.write("    }\n");
     }
 

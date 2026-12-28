@@ -279,6 +279,10 @@ provide the wire functions.
 
 ## `@optional` Members
 
+A struct or exception with no members (and no base) has one, `uint8_t
+_zidl_empty`, since C requires a member (an empty struct is a GNU extension MSVC
+refuses). Every backend's C ABI mirror of it has the byte too.
+
 `@optional` struct members use a `uint64_t _present` bitmask added to the struct.
 Bits are assigned sequentially (0, 1, 2, …) in member declaration order, counting
 only optional members.

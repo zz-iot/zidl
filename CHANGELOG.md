@@ -9,6 +9,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C: a struct or exception with no members has a `uint8_t _zidl_empty`
+  member,** since C requires one: MSVC refused the header (an empty struct is a
+  GNU extension). Zig and Rust C ABI mirrors carry the byte too, Zig through a
+  mirror for an empty struct and any struct holding one. C and C++ now agree on
+  its size, so `-Wno-extern-c-compat` is no longer needed.
+
+## v0.6.8-zig.0.17.1 — 2026-12-28
+
 - **C++: a union's special members are `inline` in its header,** not in
   `_cdr.cpp`: a program that uses the types without the codec, or with
   `--no-typesupport`, links (it failed with undefined constructors and `_d`).

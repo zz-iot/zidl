@@ -611,6 +611,9 @@ const Generator = struct {
                 try self.emitExternalMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
             } else try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
         }
+        // C requires a member (an empty struct is a GNU extension MSVC refuses);
+        // every C ABI mirror of the struct carries this byte too.
+        if (s.base == null and s.members.len == 0) try self.write("    uint8_t _zidl_empty;\n");
         if (was_forward_declared) {
             try self.write("};\n\n");
         } else {
@@ -7812,6 +7815,15 @@ test "c_backend: a constant default too long for its bounded string is refused" 
     try testing.expectError(error.DefaultStringTooLong, testGenCdr(
         \\module M { const string NAME = "toolong"; struct T { @default(NAME) string<3> b; }; };
     , "m"));
+}
+
+test "c_backend: an empty struct or exception has a placeholder member, as C requires one" {
+    var out = try testGen("struct E { }; struct D : E { }; exception X { };", "e");
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "typedef struct E_s {\n    uint8_t _zidl_empty;\n} E;"));
+    try testing.expect(has(out.items, "typedef struct X_s {\n    uint8_t _zidl_empty;\n} X;"));
+    // A derived struct holds its base, so needs none.
+    try testing.expect(has(out.items, "typedef struct D_s {\n    E _base;\n} D;"));
 }
 
 test "c_backend: empty struct deserialize_selected omits invalid zero compound literal" {

@@ -3412,22 +3412,41 @@ const Generator = struct {
             try self.write("    _present: u64 = 0,\n");
         }
         for (s.members) |m| try self.emitCApiMirrorField(m);
+        // C's placeholder member: C has no empty struct.
+        if (s.base == null and s.members.len == 0) {
+            try self.ind();
+            try self.write("    _zidl_empty: u8 = 0,\n");
+        }
         try self.ind();
         try self.write("};\n\n");
 
         try self.ind();
+        const empty = s.base == null and s.members.len == 0;
         try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ name, name, name });
-        try self.ind();
-        try self.print("    var out: {s} = .{{}};\n", .{name});
-        if (base_member) |bm| try self.emitCApiFromValue("out", "c", bm);
-        for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
-        try self.ind();
-        try self.write("    return out;\n");
-        try self.ind();
-        try self.write("}\n\n");
+        if (empty) {
+            try self.ind();
+            try self.write("    _ = c;\n");
+            try self.ind();
+            try self.write("    return .{};\n");
+            try self.ind();
+            try self.write("}\n\n");
+        } else {
+            try self.ind();
+            try self.print("    var out: {s} = .{{}};\n", .{name});
+            if (base_member) |bm| try self.emitCApiFromValue("out", "c", bm);
+            for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
+            try self.ind();
+            try self.write("    return out;\n");
+            try self.ind();
+            try self.write("}\n\n");
+        }
 
         try self.ind();
         try self.print("pub fn {s}ToCAbi(v: *const {s}, out: *{s}CAbi) void {{\n", .{ name, name, name });
+        if (empty) {
+            try self.ind();
+            try self.write("    _ = v;\n");
+        }
         try self.ind();
         try self.print("    {s}CAbiFree(out);\n", .{name});
         if (base_member) |bm| try self.emitCApiToValue("out", "v", bm);
@@ -10123,8 +10142,9 @@ fn structHasUnboundedString(s: *const ir.Struct) bool {
 /// Whether `s`'s Zig layout differs from the C header's, so it crosses the C
 /// ABI through a mirror: an unbounded string (a slice here, `char *` there),
 /// an `@optional` member (`?T` here, a `_present` bit there), a `long double`,
-/// or a union (no Zig union has C's layout), in it, in a member's type, or in
-/// a sequence's elements, transitively.
+/// a union (no Zig union has C's layout), or an empty struct (C's has a
+/// placeholder byte), in it, in a member's type, or in a sequence's elements,
+/// transitively.
 fn structCApiLayoutDiffers(s: *const ir.Struct) bool {
     var walk: CLayoutWalk = .{};
     return walk.structDiffers(s);
@@ -10151,6 +10171,8 @@ const CLayoutWalk = struct {
 
     fn structDiffers(self: *CLayoutWalk, s: *const ir.Struct) bool {
         if (!(self.first(s) catch return true)) return false;
+        // C gives an empty struct a placeholder byte; Zig's is zero-sized.
+        if (s.base == null and s.members.len == 0) return true;
         if (s.base) |base| if (self.typeDiffers(.{ .named = base })) return true;
         for (s.members) |m| {
             // A Zig pointer to the native value: C points at its C value,
@@ -13111,6 +13133,19 @@ test "zig_backend: a toml-config struct without strings gets no C-ABI mirror" {
     try testing.expect(!has(s, "_toml_applied"));
     try testing.expect(!has(s, "CfgCAbi"));
     try testing.expect(has(s, "pub fn applyToml("));
+}
+
+test "zig_backend: an empty struct, and one holding it, cross the C ABI in mirrors with C's placeholder byte" {
+    var out = try testGenOpts(
+        \\struct E { }; struct H { long a; E e; }; struct P { long a; };
+        \\interface I { H f(in E e); };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .generate_interfaces = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "pub const ECAbi = extern struct {\n    _zidl_empty: u8 = 0,\n};"));
+    try testing.expect(has(s, "pub const HCAbi = extern struct {\n    a: i32 = 0,\n    e: ECAbi = .{},\n};"));
+    // One with members has C's layout as it is.
+    try testing.expect(!has(s, "PCAbi"));
 }
 
 test "zig_backend: a toml-config struct with a string gets a mirror for the string alone" {
