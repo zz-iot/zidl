@@ -1249,21 +1249,11 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
+    /// An exception is generated as its final struct, which also derives
+    /// from `Exception`: its members take `@optional`, `@external` and
+    /// `@default` as a struct's do, and it gets the same codecs.
     fn emitException(self: *Generator, ex: *const ir.Exception) !void {
-        const name = try prefixedName(self.alloc, self.opts.type_prefix, ex.name);
-        defer self.alloc.free(name);
-        try self.write("\n");
-        try self.writeI("@dataclass(slots=True)\n");
-        try self.printI("class {s}(Exception):\n", .{name});
-        self.depth += 1;
-        defer self.depth -= 1;
-        if (ex.members.len == 0) {
-            try self.writeI("pass\n");
-            return;
-        }
-        for (ex.members) |m| {
-            try self.emitStructMemberField(m);
-        }
+        try self.emitStruct(ex.as_struct);
     }
 
     // ── Struct ────────────────────────────────────────────────────────────────
@@ -1292,6 +1282,8 @@ const Generator = struct {
             );
             defer self.alloc.free(base_ref);
             try self.printI("class {s}({s}):\n", .{ name, base_ref });
+        } else if (s.exception) {
+            try self.printI("class {s}(Exception):\n", .{name});
         } else {
             try self.printI("class {s}:\n", .{name});
         }
@@ -3813,6 +3805,14 @@ test "python: comprehensive IDL constructs (mutable, defaults, bitset inheritanc
     const out = try genPy(testing.allocator, src, .{ .input_stem = "all" });
     defer testing.allocator.free(out);
     try testing.expect(std.mem.indexOf(u8, out, "class Boom(Exception):") != null);
+    // Generated as its final struct, with its codecs.
+    {
+        const at = std.mem.indexOf(u8, out, "class Boom(Exception):").?;
+        const rest = out[at..];
+        const end = std.mem.indexOf(u8, rest[1..], "\n    class ") orelse rest.len - 1;
+        try testing.expect(std.mem.indexOf(u8, rest[0 .. end + 1], "EXTENSIBILITY: ClassVar[zidl_cdr.Extensibility] = zidl_cdr.Extensibility.FINAL") != null);
+        try testing.expect(std.mem.indexOf(u8, rest[0 .. end + 1], "def to_cdr(self") != null);
+    }
     try testing.expect(std.mem.indexOf(u8, out, "class MutRec:") != null);
     try testing.expect(std.mem.indexOf(u8, out, "class IntUnion:") != null);
     try testing.expect(std.mem.indexOf(u8, out, "class SubBits(BaseBits):") != null);

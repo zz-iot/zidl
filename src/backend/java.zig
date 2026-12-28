@@ -177,7 +177,8 @@ const JavaScope = struct {
                 try opts.checkMemberNames("Java", u, &.{"discriminator"}, "accessor get_discriminator() for", error.GeneratedNameCollision);
             },
             .enum_ => |e| try opts.checkMemberNames("Java", e, &.{"value"}, "enum field", error.GeneratedNameCollision),
-            .exception => |ex| try opts.checkMemberNames("Java", ex, &.{"serialVersionUID"}, "serialization field", error.GeneratedNameCollision),
+            // Generated as its final struct, so its fields are a struct's.
+            .exception => |ex| try checkStructFields(opts, ex.as_struct),
             .interface => |iface| {
                 const name = try std.mem.concat(alloc, u8, &.{ opts.type_prefix, iface.name });
                 defer alloc.free(name);
@@ -636,8 +637,8 @@ const Generator = struct {
             );
         } else {
             try self.print(
-                "{s} {s}{s} implements java.io.Serializable {{\n",
-                .{ cls_kw, pfx, s.name },
+                "{s} {s}{s}{s} implements java.io.Serializable {{\n",
+                .{ cls_kw, pfx, s.name, if (s.exception) " extends RuntimeException" else "" },
             );
         }
         self.depth += 1;
@@ -1514,73 +1515,12 @@ const Generator = struct {
 
     // ── Exception ─────────────────────────────────────────────────────────────
 
+    /// An exception is generated as its final struct, which also extends
+    /// `RuntimeException` (IDL 4.2 §7.4.3.4.2): its members take
+    /// `@optional`, `@external` and `@default` as a struct's do, and it gets
+    /// the same codecs.
     fn emitException(self: *Generator, ex: *ir.Exception) !void {
-        const pfx = self.opts.type_prefix;
-        const cls_kw_ex = if (self.top_level and self.depth == 0) "public class" else "public static class";
-        try self.ind();
-        try self.print(
-            "{s} {s}{s} extends RuntimeException {{\n",
-            .{ cls_kw_ex, pfx, ex.name },
-        );
-        self.depth += 1;
-        if (interface.typeUsesBinary128(.{ .exception = ex })) {
-            try self.ind();
-            try self.write("static { io.zidl.cdr.Cdr.requireApi(3); }\n");
-        }
-
-        try self.ind();
-        try self.write("private static final long serialVersionUID = 1L;\n");
-
-        for (ex.members) |m| {
-            const java_type = try self.typeRefToJava(m.type_ref, m.dimensions);
-            defer self.alloc.free(java_type);
-            try self.ind();
-            try self.print("private {s} {s};\n", .{ java_type, m.name });
-        }
-
-        try self.write("\n");
-        try self.ind();
-        try self.print("public {s}{s}() {{ super(); }}\n", .{ pfx, ex.name });
-
-        if (ex.members.len > 0) {
-            try self.ind();
-            try self.print("public {s}{s}(", .{ pfx, ex.name });
-            for (ex.members, 0..) |m, i| {
-                const java_type = try self.typeRefToJava(m.type_ref, m.dimensions);
-                defer self.alloc.free(java_type);
-                if (i > 0) try self.write(", ");
-                try self.print("{s} {s}", .{ java_type, m.name });
-            }
-            try self.write(") {\n");
-            try self.ind();
-            try self.write("    super();\n");
-            for (ex.members) |m| {
-                try self.ind();
-                try self.print("    this.{s} = {s};\n", .{ m.name, m.name });
-            }
-            try self.ind();
-            try self.write("}\n");
-        }
-
-        for (ex.members) |m| {
-            const java_type = try self.typeRefToJava(m.type_ref, m.dimensions);
-            defer self.alloc.free(java_type);
-            try self.write("\n");
-            try self.ind();
-            try self.print(
-                "public {s} get_{s}() {{ return {s}; }}\n",
-                .{ java_type, m.name, m.name },
-            );
-            try self.ind();
-            try self.print(
-                "public void set_{s}({s} {s}) {{ this.{s} = {s}; }}\n",
-                .{ m.name, java_type, m.name, m.name, m.name },
-            );
-        }
-
-        self.depth -= 1;
-        try self.ind();
-        try self.print("}} // {s}{s}\n\n", .{ pfx, ex.name });
+        try self.emitStruct(ex.as_struct);
     }
 
     // ── Interface ─────────────────────────────────────────────────────────────
@@ -10148,10 +10088,17 @@ test "java: exception" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\exception MyError { long code; string message; };
-    , "test", "public static class MyError extends RuntimeException {");
+    , "test", "public static class MyError extends RuntimeException implements java.io.Serializable {");
     try testGen(alloc,
         \\exception MyError { long code; string message; };
     , "test", "public int get_code()");
+    // Generated as its final struct: its codecs and its members' defaults.
+    try testGen(alloc,
+        \\exception MyError { long code; string message; };
+    , "test", "public void serialize(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {");
+    try testGen(alloc,
+        \\exception MyError { @default(7) long code; @optional string note; };
+    , "test", "this.code = 7;");
     try testGen(alloc,
         \\exception MyError { long code; string message; };
     , "test", "public void set_message(String message)");

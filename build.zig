@@ -2258,6 +2258,54 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Exceptions generated as their final structs in Java and Python, against
+    // their inline twins (test-rust-external and test-zig-external check the
+    // others).
+    {
+        const dir = "test/integration/external/";
+        const exception_step = b.step("test-exceptions-java-python", "Check Java and Python exceptions encode as their final structs");
+        test_step.dependOn(exception_step);
+        const maybe_javac = b.findProgram(.{ .names = &.{"javac"} });
+        const maybe_java = b.findProgram(.{ .names = &.{"java"} });
+        if (maybe_javac != null and maybe_java != null) {
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "java", "-o" });
+            const generated = gen.addOutputDirectoryArg("exceptions-java");
+            gen.addFileArg(b.path(dir ++ "fixture.idl"));
+            const compile_java = javaCommand(b, &.{ maybe_javac.?, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            const classes = compile_java.addOutputDirectoryArg("exceptions-java-classes");
+            compile_java.addFileArg(generated.path(b, "Fixture.java"));
+            compile_java.addFileArg(b.path(dir ++ "ExceptionTest.java"));
+            const run = javaCommand(b, &.{ maybe_java.?, "-cp" }, java_cdr);
+            run.addDirectoryArg(classes);
+            run.addArg("ExceptionTest");
+            run.expectExitCode(0);
+            exception_step.dependOn(&run.step);
+        }
+        if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+            const gen_py = gens.run();
+            gen_py.addArgs(&.{ "-b", "python", "-o" });
+            const py_dir = gen_py.addOutputDirectoryArg("exceptions-python");
+            gen_py.addFileArg(b.path(dir ++ "fixture.idl"));
+            const run_py = b.addSystemCommand(&.{ python, "-B" });
+            run_py.addFileArg(b.path(dir ++ "test.py"));
+            run_py.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_py.addDirectoryArg(py_dir);
+            for ([_][]const u8{
+                "packages/zidl-cdr-python/src/zidl_cdr/__init__.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/float128.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
+            }) |path| run_py.addFileInput(b.path(path));
+            run_py.expectStdOutEqual("external Python: all checks passed\n");
+            exception_step.dependOn(&run_py.step);
+        }
+    }
+
     // Mutable struct and union framing: PL_CDR and PL_CDR2.
     {
         const mutable_step = b.step("test-mutable-wire", "Check mutable struct and union framing in both encoding versions");

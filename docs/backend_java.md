@@ -77,6 +77,7 @@ output for that input. Library callers can capture the diagnostic via
 | `bitset` | Java `class` with integer storage field |
 | `struct` | Java `class` (private fields with `get_*`/`set_*`, default/copy constructors) |
 | `union` | Java `class` with discriminant field + typed case methods |
+| `exception` | the class of its final struct, extending `RuntimeException`: its members take `@optional`, `@external` and `@default` as a struct's do, and it has the same codecs |
 | IDL module | Nested namespace class in single-file output; split types are top-level under `--java-package` |
 
 ---
