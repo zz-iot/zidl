@@ -165,6 +165,25 @@ public class MirrorsTest {
             box);
     }
 
+    // UTF-16 beyond ASCII: a BMP character and a surrogate pair (two units).
+    static final String WIDE_TEXT = "wide \u03a9 \uD834\uDD1E";
+
+    static Mirrors.Mir.Texts texts(boolean optionals, int d) {
+        Mirrors.Mir.WideCase wcase = new Mirrors.Mir.WideCase();
+        if (d == 1) wcase.set_wcode("f\u00fcr");
+        else if (d == 2) wcase.set_wtext(WIDE_TEXT);
+        else wcase.set_plain(42);
+        return new Mirrors.Mir.Texts(
+            "four", // at the bound
+            WIDE_TEXT,
+            new String[] {"left", "\u00e9t\u00e9"},
+            new String[] {"ab", "\uD834\uDD1E"}, // a pair, under the bound of 3
+            optionals ? "maybe" : null,
+            optionals ? "perhaps \u03a9" : null,
+            new ArrayList<>(Arrays.asList("one", "\u4e8c")),
+            wcase);
+    }
+
     // Every @external member set, the @optional ones too with `optionals`
     // (`depth` more links through `next`); `choice` selects Pointed's case.
     static Mirrors.Mir.Ext ext(boolean optionals, int choice, int depth) {
@@ -273,6 +292,28 @@ public class MirrorsTest {
                 if (bio.get_few().get(0) != first + 1) throw new AssertionError("inout Bounded.few[0]");
                 bio.get_few().set(0, first);
                 same(bio, b, "echo_bounded inout");
+            }
+        }
+
+        // Unsigned constants past the signed range keep their bits.
+        if (Byte.toUnsignedInt(Mirrors.Mir.HIGH_OCTET.value) != 0xF1) throw new AssertionError("HIGH_OCTET");
+        if (Byte.toUnsignedInt(Mirrors.Mir.FULL_U8.value) != 255) throw new AssertionError("FULL_U8");
+        if (Short.toUnsignedInt(Mirrors.Mir.HIGH_SHORT.value) != 40000) throw new AssertionError("HIGH_SHORT");
+
+        // Wide strings, bounded and not, in every place a string goes.
+        Mirrors.Mir.Names nm = new Mirrors.Mir.Names("f\u00fcr", WIDE_TEXT, 77);
+        same(echo.echo_names(nm), nm, "echo_names");
+        for (boolean optionals : new boolean[] {true, false}) {
+            for (int d = 1; d <= 3; d++) {
+                Mirrors.Mir.Texts t = texts(optionals, d);
+                Mirrors.Mir.Texts tio = texts(optionals, d);
+                Mirrors.Mir.Texts tout = new Mirrors.Mir.Texts();
+                same(echo.echo_texts(t, tio, tout), t, "echo_texts result");
+                same(tout, t, "echo_texts out");
+                // The provider upper-cases the inout's first unit.
+                if (!tio.get_wcode().equals("Four")) throw new AssertionError("inout Texts.wcode: " + tio.get_wcode());
+                tio.set_wcode(t.get_wcode());
+                same(tio, t, "echo_texts inout");
             }
         }
 

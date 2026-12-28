@@ -291,10 +291,10 @@ const Generator = struct {
             try self.scanItemsForEntityTypedefs(spec.items);
         }
 
-        // Sequence pre-scan: emit sequence struct definitions.
-        // For struct-typed element types, a forward typedef is emitted inline by
-        // ensureSeqTypedef so `DDS_SampleInfo *_buffer` compiles.
-        try self.scanItemsForSeqs(spec.items);
+        // Sequence structs are emitted by the source-order walk, each just
+        // before the first declaration that uses it, once its element type
+        // is (a struct element not yet defined is forward-declared by
+        // ensureSeqTypedef, so `DDS_SampleInfo *_buffer` compiles).
 
         // Pass 1 (interfaces, part b): forward-declare listener callback
         // structs, which entity functions take by pointer; each is defined at
@@ -363,21 +363,15 @@ const Generator = struct {
             // Enums: emit the typedef so enum values are usable in seq buffers.
             .enum_ => |e| try self.emitEnum(e),
             .bitmask => |bm| try self.emitBitmask(bm),
+            // Self-contained, like enums: declared before any sequence or
+            // listener that takes one.
+            .bitset => |bs| try self.emitBitset(bs),
+            .native => |n| try self.emitNative(n),
             else => {},
         }
     }
 
     // ── Sequence pre-scan ─────────────────────────────────────────────────────
-
-    fn scanItemsForSeqs(self: *Generator, items: []const ir.ModuleItem) !void {
-        for (items) |item| {
-            switch (item) {
-                .module => |m| try self.scanItemsForSeqs(m.items),
-                .type_decl => |td| try self.scanTypeDeclForSeqs(td),
-                .const_ => {},
-            }
-        }
-    }
 
     fn scanTypeDeclForSeqs(self: *Generator, td: ir.TypeDecl) !void {
         switch (td) {
@@ -395,12 +389,10 @@ const Generator = struct {
             .typedef => |t| try self.scanTypeRefForSeqs(t.type_ref),
             .exception => |e| try self.scanTypeDeclForSeqs(.{ .struct_ = e.as_struct }),
             .interface => |iface| {
-                for (iface.operations) |op| {
-                    if (op.return_type) |rt| {
-                        try self.scanTypeRefForSeqs(rt);
-                    }
-                    for (op.params) |p| {
-                        try self.scanTypeRefForSeqs(p.type_ref);
+                for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
+                    for (ops) |op| {
+                        if (op.return_type) |rt| try self.scanTypeRefForSeqs(rt);
+                        for (op.params) |p| try self.scanTypeRefForSeqs(p.type_ref);
                     }
                 }
                 for (iface.attributes) |a| {
@@ -511,7 +503,11 @@ const Generator = struct {
         for (items) |item| {
             switch (item) {
                 .module => |m| try self.emitModule(m),
-                .type_decl => |td| try self.emitTypeDecl(td),
+                .type_decl => |td| {
+                    // The sequences it uses, as split output does per header.
+                    try self.scanTypeDeclForSeqs(td);
+                    try self.emitTypeDecl(td);
+                },
                 .const_ => |c| try self.emitConst(c),
             }
         }
@@ -965,6 +961,9 @@ const Generator = struct {
     fn emitBitset(self: *Generator, bs: *const ir.Bitset) !void {
         const c_name = try self.prefixedCName(bs.qualified_name);
         defer self.alloc.free(c_name);
+        // Pass 0 may have emitted it.
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        try self.markDeclared(c_name);
 
         try self.print("typedef struct {s}_s {{\n", .{c_name});
         for (bs.fields) |field| {
@@ -1016,6 +1015,9 @@ const Generator = struct {
         const c_name = try self.prefixedCName(n.qualified_name);
         defer self.alloc.free(c_name);
 
+        // Pass 0 may have emitted it.
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        try self.markDeclared(c_name);
         try self.print("typedef void *{s}; /* @native */\n\n", .{c_name});
     }
 
@@ -5703,16 +5705,17 @@ test "c_backend: simple struct" {
     try testing.expect(has(s, "} Point;"));
 }
 
-test "c_backend: forward-declared sequence element is not typedef-redeclared" {
+test "c_backend: a sequence's struct element is defined before the sequence, its typedef once" {
     var out = try testGen(
         \\struct SampleInfo { long state; };
         \\typedef sequence<SampleInfo> SampleInfoSeq;
     , "sample");
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "typedef struct SampleInfo_s SampleInfo;"));
-    try testing.expect(has(s, "struct SampleInfo_s {"));
-    try testing.expect(!has(s, "} SampleInfo;"));
+    const defined = std.mem.indexOf(u8, s, "} SampleInfo;") orelse return error.NotFound;
+    const used = std.mem.indexOf(u8, s, "SampleInfo *_buffer;") orelse return error.NotFound;
+    try testing.expect(defined < used);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "typedef struct SampleInfo_s"));
 }
 
 test "c_backend: sequence-of-sequence element's typedef is forward-declared, not duplicated" {
@@ -7471,7 +7474,21 @@ test "c_backend: @default prototype absent when no_typesupport" {
     try testing.expect(!has(h.items, "apply_defaults"));
 }
 
-test "c_backend: union and alias sequence elements are declared before the hoisted _seq struct" {
+test "c_backend: a sequence first used by a constructor or static is declared before it" {
+    var out = try testGenFullOpts(
+        \\@standalone interface F { @static void put(in sequence<long> xs); @constructor F make(in sequence<short> ys); @destructor void close(); };
+        \\struct S { sequence<long> xs; sequence<short> ys; };
+    , "st", .{ .generate_interfaces = true });
+    defer out.deinit(testing.allocator);
+    const h = out.items;
+    inline for (.{ .{ "} int32_t_seq;", "F_put(" }, .{ "} int16_t_seq;", "F_make(" } }) |pair| {
+        const declared = std.mem.indexOf(u8, h, pair[0]) orelse return error.NotFound;
+        const used = std.mem.indexOf(u8, h, pair[1]) orelse return error.NotFound;
+        try testing.expect(declared < used);
+    }
+}
+
+test "c_backend: union and alias sequence elements are declared before their _seq struct" {
     var out = try testGen(
         \\struct Point { long x; };
         \\typedef Point PointAlias;
@@ -7489,15 +7506,14 @@ test "c_backend: union and alias sequence elements are declared before the hoist
             return ia < ib;
         }
     }.f;
-    try testing.expect(before(h, "typedef struct Choice_s Choice;", "Choice *_buffer;"));
-    try testing.expect(before(h, "typedef struct Point_s Point;", "typedef Point PointAlias;"));
+    try testing.expect(before(h, "} Choice;", "Choice *_buffer;"));
+    try testing.expect(before(h, "typedef struct Point_s {", "typedef Point PointAlias;"));
     try testing.expect(before(h, "typedef Point PointAlias;", "typedef PointAlias PointAlias2;"));
     try testing.expect(before(h, "typedef PointAlias PointAlias2;", "PointAlias2 *_buffer;"));
     try testing.expect(before(h, "typedef char *Label;", "Label *_buffer;"));
-    // The forward-declared union is completed without repeating the typedef,
-    // and each early alias is not emitted a second time.
-    try testing.expect(has(h, "struct Choice_s {"));
-    try testing.expect(!has(h, "typedef struct Choice_s {"));
+    // Defined before its sequence, so never forward-declared, and each alias
+    // is emitted once.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef struct Choice_s"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef PointAlias PointAlias2;"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, h, "typedef char *Label;"));
 }

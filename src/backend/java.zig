@@ -1790,6 +1790,17 @@ const Generator = struct {
             else => false,
         };
         const is_double = type_ref == .base and type_ref.base == .double;
+        // Java's byte and short are signed: an unsigned constant past their
+        // range is written as its bit pattern, cast (an octet 0xF1 is
+        // `(byte) 0xF1`).
+        const narrow: ?struct { name: []const u8, bits: u5 } = switch (type_ref) {
+            .base => |b| switch (b) {
+                .octet, .uint8, .int8 => .{ .name = "byte", .bits = 8 },
+                .short, .unsigned_short, .int16, .uint16 => .{ .name = "short", .bits = 16 },
+                else => null,
+            },
+            else => null,
+        };
 
         switch (val) {
             .enumerator => |name| {
@@ -1804,6 +1815,14 @@ const Generator = struct {
                     try self.print("0x{X}L", .{@as(u64, @intCast(v))});
                 } else if (is_long) {
                     try self.print("{d}L", .{v});
+                } else if (narrow) |n| {
+                    const max = (@as(i128, 1) << (n.bits - 1)) - 1;
+                    if (v > max) {
+                        const mask = (@as(u128, 1) << n.bits) - 1;
+                        try self.print("({s}) 0x{X}", .{ n.name, @as(u128, @bitCast(v)) & mask });
+                    } else {
+                        try self.print("{d}", .{v});
+                    }
                 } else if (v > std.math.maxInt(i32) or v < std.math.minInt(i32)) {
                     // Doesn't fit as a Java `int` decimal literal — e.g. an IDL
                     // `unsigned long` constant like `0xFFFFFFFF` (4294967295).
@@ -10079,6 +10098,14 @@ test "java: interface" {
         \\    attribute long value;
         \\};
     , "test", "void set_value(int value);");
+}
+
+test "java: an unsigned byte or short constant past the signed range is cast from its bits" {
+    const alloc = testing.allocator;
+    try testGen(alloc, "const octet HI = 0xF1;", "test", "public static final byte value = (byte) 0xF1;");
+    try testGen(alloc, "const octet LO = 0x7F;", "test", "public static final byte value = 127;");
+    try testGen(alloc, "const unsigned short US = 40000;", "test", "public static final short value = (short) 0x9C40;");
+    try testGen(alloc, "typedef octet Kind; const Kind K = 0xF3;", "test", "public static final byte value = (byte) 0xF3;");
 }
 
 test "java: exception" {

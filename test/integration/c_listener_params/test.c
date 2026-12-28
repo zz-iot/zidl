@@ -54,6 +54,14 @@ static void on_far(const Q_SpotAlias *spot, const Q_ChoiceAlias *choice, const Q
     ++calls;
 }
 
+static void on_bag(const Q_Bag *bag, void *data) {
+    assert(bag->pairs._length == 1 && bag->pairs._buffer[0][1].x == 3);
+    assert(bag->picks._length == 1 && bag->picks._buffer[0][1]._u.n == 8);
+    assert(bag->nested._length == 1 && bag->nested._buffer[0]._length == 1);
+    assert(bag->flags_seq._length == 1 && bag->flags_seq._buffer[0].high == 2 && data == &calls);
+    ++calls;
+}
+
 int main(void) {
     Q_Listener l;
     memset(&l, 0, sizeof l);
@@ -67,6 +75,7 @@ int main(void) {
     l.on_longs = on_longs;
     l.on_later = on_later;
     l.on_far = on_far;
+    l.on_bag = on_bag;
 
     Q_PointPair pair;
     memset(&pair, 0, sizeof pair);
@@ -117,6 +126,28 @@ int main(void) {
     choices._maximum = choices._length = 1;
     choices._buffer = &choice;
     l.on_far(&spot, &choice, &spots, &choices, l.listener_data);
-    assert(calls == 9);
+
+    Q_PointPair one_pair;
+    memset(&one_pair, 0, sizeof one_pair);
+    one_pair[1].x = 3;
+    Q_PickTrio trio;
+    memset(&trio, 0, sizeof trio);
+    trio[1]._d = 1;
+    trio[1]._u.n = 8;
+    Q_Bits few;
+    memset(&few, 0, sizeof few);
+    few.high = 2;
+    Q_Bag bag;
+    memset(&bag, 0, sizeof bag);
+    bag.pairs._maximum = bag.pairs._length = 1;
+    bag.pairs._buffer = &one_pair;
+    bag.picks._maximum = bag.picks._length = 1;
+    bag.picks._buffer = &trio;
+    bag.nested._maximum = bag.nested._length = 1;
+    bag.nested._buffer = &bag.picks;
+    bag.flags_seq._maximum = bag.flags_seq._length = 1;
+    bag.flags_seq._buffer = &few;
+    l.on_bag(&bag, l.listener_data);
+    assert(calls == 10);
     return 0;
 }

@@ -26,6 +26,8 @@ const vtable: Mir.Echo.Vtable = .{
     .echo_bag = echoBag,
     .echo_wide = echoWide,
     .echo_bounded = echoBounded,
+    .echo_texts = echoTexts,
+    .echo_names = echoNames,
     .echo_ext = echoExt,
     .deinit = deinit,
     .get_c_abi_handle = getHandle,
@@ -92,6 +94,16 @@ fn echoBounded(_: *anyopaque, b: *const Mir.Bounded, io: *Mir.Bounded, o: *Mir.B
     o.* = b.clone(cAbiAlloc()) catch unreachable;
     if (io.few.len > 0) io.few.buf[0] += 1;
     return b.clone(alloc()) catch unreachable;
+}
+
+fn echoNames(_: *anyopaque, nm: *const Mir.Names) Mir.Names {
+    return nm.clone(alloc()) catch unreachable;
+}
+
+fn echoTexts(_: *anyopaque, t: *const Mir.Texts, io: *Mir.Texts, o: *Mir.Texts) Mir.Texts {
+    o.* = t.clone(cAbiAlloc()) catch unreachable;
+    if (io.wcode.len > 0) io.wcode.buf[0] = std.ascii.toUpper(@intCast(io.wcode.buf[0]));
+    return t.clone(alloc()) catch unreachable;
 }
 
 fn echoExt(_: *anyopaque, e: *const Mir.Ext, io: *Mir.Ext, o: *Mir.Ext) Mir.Ext {

@@ -1,6 +1,7 @@
-// A listener callback struct is defined after the types its callbacks take:
-// each kind of parameter type here broke the header when the struct came
-// first. The listener is forward-declared for the entity that takes it.
+// A listener callback struct is defined after the types its callbacks take,
+// and a sequence struct after its element type: each kind of parameter and
+// element type here broke the header when those structs came first. The
+// listener is forward-declared for the entity that takes it.
 import "imported.idl";
 
 module Q {
@@ -31,6 +32,15 @@ module Q {
     typedef Far::Spot SpotAlias;
     typedef Far::Choice ChoiceAlias;
     typedef sequence<Far::Spot> Spots;
+    // Sequences of an array of structs, of an array of unions (and of
+    // those), and of a bitset.
+    typedef sequence<PointPair> PairList;
+    struct Bag {
+        PairList pairs;
+        sequence<PickTrio> picks;
+        sequence<sequence<PickTrio> > nested;
+        sequence<Bits> flags_seq;
+    };
     // Aliased while still only forward-declared (IDL 4.2 §7.4.1.4.4.4.4);
     // complete before the listener takes it.
     struct Later;
@@ -46,6 +56,7 @@ module Q {
         void on_handle(in Handle h, in HandleAlias ha);
         void on_longs(in Longs items);
         void on_far(in SpotAlias one_spot, in ChoiceAlias one_choice, in Spots spot_list, in sequence<Far::Choice> choice_list);
+        void on_bag(in Bag contents);
         void on_later(in LaterAlias one);
     };
 };
