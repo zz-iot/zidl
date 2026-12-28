@@ -389,12 +389,10 @@ const Generator = struct {
             .typedef => |t| try self.scanTypeRefForSeqs(t.type_ref),
             .exception => |e| try self.scanTypeDeclForSeqs(.{ .struct_ = e.as_struct }),
             .interface => |iface| {
-                for (iface.operations) |op| {
-                    if (op.return_type) |rt| {
-                        try self.scanTypeRefForSeqs(rt);
-                    }
-                    for (op.params) |p| {
-                        try self.scanTypeRefForSeqs(p.type_ref);
+                for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| {
+                    for (ops) |op| {
+                        if (op.return_type) |rt| try self.scanTypeRefForSeqs(rt);
+                        for (op.params) |p| try self.scanTypeRefForSeqs(p.type_ref);
                     }
                 }
                 for (iface.attributes) |a| {
@@ -7474,6 +7472,20 @@ test "c_backend: @default prototype absent when no_typesupport" {
     var h = try testGenFullOpts(idl, "cfg", .{ .no_typesupport = true });
     defer h.deinit(testing.allocator);
     try testing.expect(!has(h.items, "apply_defaults"));
+}
+
+test "c_backend: a sequence first used by a constructor or static is declared before it" {
+    var out = try testGenFullOpts(
+        \\@standalone interface F { @static void put(in sequence<long> xs); @constructor F make(in sequence<short> ys); @destructor void close(); };
+        \\struct S { sequence<long> xs; sequence<short> ys; };
+    , "st", .{ .generate_interfaces = true });
+    defer out.deinit(testing.allocator);
+    const h = out.items;
+    inline for (.{ .{ "} int32_t_seq;", "F_put(" }, .{ "} int16_t_seq;", "F_make(" } }) |pair| {
+        const declared = std.mem.indexOf(u8, h, pair[0]) orelse return error.NotFound;
+        const used = std.mem.indexOf(u8, h, pair[1]) orelse return error.NotFound;
+        try testing.expect(declared < used);
+    }
 }
 
 test "c_backend: union and alias sequence elements are declared before their _seq struct" {
