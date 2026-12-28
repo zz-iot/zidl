@@ -1193,7 +1193,8 @@ const Generator = struct {
     }
 
     /// Pre-scan pass 1b: emit forward struct typedefs for any named struct/exception
-    /// types used as status parameters in listener callback signatures.
+    /// types used as status parameters in listener callback signatures, and the
+    /// typedefs of any aliases among them.
     /// These appear in DDS_*Listener struct definitions before the full struct
     /// definitions are emitted in the main pass.
     fn scanItemsForStatusForwardDecls(self: *Generator, items: []const ir.ModuleItem) !void {
@@ -1205,6 +1206,9 @@ const Generator = struct {
                         for (iface.operations) |op| {
                             for (op.params) |p| {
                                 try self.emitForwardDeclIfStruct(p.type_ref);
+                                // An alias is written out in full, as a
+                                // sequence element's is.
+                                try self.emitForwardDeclIfAlias(p.type_ref);
                             }
                         }
                     },
@@ -6103,6 +6107,29 @@ test "c_backend: listener callback struct references entity types declared above
     const writer_pos = std.mem.indexOf(u8, s, "typedef struct Writer_s *Writer;") orelse return error.NotFound;
     const listener_pos = std.mem.indexOf(u8, s, "typedef struct DataListener {") orelse return error.NotFound;
     try testing.expect(writer_pos < listener_pos);
+}
+
+test "c_backend: a listener callback's typedef'd parameters are declared above its struct, once" {
+    var out = try testGenIfaceHeader(
+        \\module Q {
+        \\  enum E { A, B };
+        \\  typedef E ET;
+        \\  struct S { long v; };
+        \\  typedef S SA;
+        \\  typedef SA SAA;
+        \\  typedef sequence<long> LS;
+        \\  @callback interface L { void on(in ET t1, in SAA s, in LS items); };
+        \\};
+    , "alias_params");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    const listener_pos = std.mem.indexOf(u8, s, "typedef struct Q_L {") orelse return error.NotFound;
+    for ([_][]const u8{ "typedef Q_E Q_ET;", "typedef Q_S Q_SA;", "typedef Q_SA Q_SAA;", "typedef int32_t_seq Q_LS;" }) |decl| {
+        const at = std.mem.indexOf(u8, s, decl) orelse return error.NotFound;
+        try testing.expect(at < listener_pos);
+        // Written once: C99 rejects a repeated typedef.
+        try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, decl));
+    }
 }
 
 test "c_backend: all primitives in struct" {
