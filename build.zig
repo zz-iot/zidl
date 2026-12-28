@@ -2836,7 +2836,7 @@ pub fn build(b: *std.Build) void {
         // Rust's C-ABI binding over the same provider.
         if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
             const rs_gen = gens.run();
-            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "-o" });
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
             const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-mirrors-rust");
             rs_gen.addFileArg(source);
             const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=mirrors", "-Aimproper_ctypes" });
@@ -2868,7 +2868,7 @@ pub fn build(b: *std.Build) void {
         // Python's: an abi3 extension holding the provider.
         if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| if (findPythonIncludeDir(b, python)) |py_inc| {
             const py_gen = gens.run();
-            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "-o" });
+            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "--python-c-api-cdr-allocator", "-o" });
             const py_dir = py_gen.addOutputDirectoryArg("c-abi-mirrors-python");
             py_gen.addFileArg(source);
             const ext_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
@@ -2895,7 +2895,7 @@ pub fn build(b: *std.Build) void {
         // hands Java the provider's handle.
         if (b.findProgram(.{ .names = &.{"javac"} })) |javac| if (b.findProgram(.{ .names = &.{"java"} })) |java| if (findJniIncludeDir(b, java)) |jni_inc| {
             const java_gen = gens.run();
-            java_gen.addArgs(&.{ "-b", "java", "--generate-interfaces", "--no-typesupport", "--java-jni-library", "mirrors_jni", "-o" });
+            java_gen.addArgs(&.{ "-b", "java", "--generate-interfaces", "--no-typesupport", "--java-jni-library", "mirrors_jni", "--java-jni-cdr-allocator", "-o" });
             const java_dir = java_gen.addOutputDirectoryArg("c-abi-mirrors-java");
             java_gen.addFileArg(source);
             const jni_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });

@@ -46,7 +46,6 @@ pub const PythonBackend = struct {
     ) anyerror!void {
         const self: *PythonBackend = @ptrCast(@alignCast(ctx));
         // Before any output is written.
-        if (opts.generate_interfaces) try opts.rejectExternal(spec, "Python", "the C ABI bindings (--generate-interfaces) do not support @external members yet");
         if (!opts.no_typesupport) {
             try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         }

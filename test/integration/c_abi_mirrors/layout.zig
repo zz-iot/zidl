@@ -47,8 +47,9 @@ test "the Zig C ABI lays out every C header type as C does" {
         checked += 1;
     }
     // Inner, Plain, Nothing, Scalar, Mixed, ByKind, Flag, MixedSeq,
-    // InnerAlias, Base, Holder, Node, Bag, Wide, WideChild, Boxed, Bounded.
-    try std.testing.expectEqual(@as(usize, 17), checked);
+    // InnerAlias, Base, Holder, Node, Bag, Wide, WideChild, Boxed, Bounded,
+    // Pointed, Lone, Ext.
+    try std.testing.expectEqual(@as(usize, 20), checked);
 }
 
 fn same(comptime CT: type, comptime ZT: type, comptime path: []const u8, comptime depth: usize) !void {

@@ -88,6 +88,33 @@ module Mir {
         Boxed box;
     };
 
+    // C points at an @external value, NULL when absent, @optional or not;
+    // only a plain @optional member takes a _present bit.
+    typedef long double WidePair[2];
+    union Pointed switch (long) {
+        case 1: @external Inner one;
+        case 2: @external string text;
+        case 3: long plain;
+        case 4: sequence<long double> wides;
+        case 5: WidePair halves;
+    };
+    // No _present word: its only @optional member is @external.
+    struct Lone { @optional @external Inner only; long tail; };
+    struct Ext {
+        @external Inner held;
+        @external string name;
+        @external string<4> code;
+        @external sequence<long> nums;
+        @external long trio[3];
+        @external long double wide;
+        @external WidePair wpair;
+        @optional @external Inner maybe;
+        @optional long count;
+        Pointed choice;
+        Lone solo;
+        @optional @external Ext next;
+    };
+
     interface Echo {
         Holder echo_holder(in Holder h, inout Holder io, out Holder o);
         Mixed echo_mixed(in Mixed m, inout Mixed io, out Mixed o);
@@ -98,5 +125,6 @@ module Mir {
         Bag echo_bag(in Bag b);
         WideChild echo_wide(in WideChild w, inout WideChild io, out WideChild o);
         Bounded echo_bounded(in Bounded b, inout Bounded io, out Bounded o);
+        Ext echo_ext(in Ext e, inout Ext io, out Ext o);
     };
 };

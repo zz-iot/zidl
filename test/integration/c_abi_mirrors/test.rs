@@ -7,6 +7,7 @@ use zidl_cdr::Float128;
 extern "C" {
     fn test_mirrors_echo() -> *mut core::ffi::c_void;
     fn test_mirrors_allocator_is_clean() -> bool;
+    fn test_mirrors_count_c_allocations();
 }
 
 fn inner(s: &str, n: i32) -> Inner {
@@ -99,7 +100,35 @@ fn bounded(optionals: bool, d: i32) -> Bounded {
     }
 }
 
+/// Every @external member set, the @optional ones too with `optionals`
+/// (`depth` more links through `next`); `choice` selects Pointed's case.
+fn ext(optionals: bool, choice: i32, depth: u32) -> Ext {
+    Ext {
+        held: Box::new(inner("held", 4)),
+        name: Box::new("named".into()),
+        code: Box::new("four".into()),
+        nums: Box::new(vec![-3, -2, 1]),
+        trio: Box::new([-1, 0, 7]),
+        wide: Box::new(Float128::from_bits(0x3fffu128 << 112)),
+        wpair: Box::new([Float128::from_bits(0x4000u128 << 112), Float128::from_bits(0xc001u128 << 112)]),
+        maybe: optionals.then(|| Box::new(inner("maybe", 9))),
+        count: optionals.then_some(12),
+        choice: match choice {
+            1 => Pointed::new_one(inner("one", 1)),
+            2 => Pointed::new_text("text".into()),
+            3 => Pointed::new_plain(42),
+            5 => Pointed::new_halves([Float128::from_bits(0x3f00u128 << 112), Float128::from_bits(0x3f80u128 << 112)]),
+            _ => Pointed::new_wides(vec![Float128::from_bits(0x4000u128 << 112), Float128::from_bits(0xc001u128 << 112)]),
+        },
+        next: (optionals && depth > 0).then(|| Box::new(ext(optionals, choice % 5 + 1, depth - 1))),
+        solo: Lone { only: optionals.then(|| Box::new(inner("only", 2))), tail: 3 },
+    }
+}
+
 fn main() {
+    // The bindings are built with --rust-c-api-cdr-allocator: from here on,
+    // the C values they allocate are counted.
+    unsafe { test_mirrors_count_c_allocations() };
     let echo = unsafe { Echo::from_raw_handle(test_mirrors_echo()) }.expect("provider handle");
 
     for m in mixeds() {
@@ -170,6 +199,21 @@ fn main() {
             assert_eq!(io.few[0], b.few[0] + 1);
             io.few[0] = b.few[0];
             assert_eq!(io, b);
+        }
+    }
+
+    // @external members and cases: C points at each value.
+    for optionals in [true, false] {
+        for choice in 1..=5 {
+            let e = ext(optionals, choice, 2);
+            let mut io = e.clone();
+            let mut out = Ext::default();
+            assert_eq!(echo.echo_ext(&e, &mut io, &mut out), e);
+            assert_eq!(out, e);
+            // The provider adds one to what io's held points at.
+            assert_eq!(io.held.n, e.held.n + 1);
+            io.held.n = e.held.n;
+            assert_eq!(io, e);
         }
     }
 

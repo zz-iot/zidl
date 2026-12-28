@@ -389,11 +389,11 @@ const Generator = struct {
                     if ((try self.callback_structs.getOrPut(self.alloc, s)).found_existing) return;
                     if (s.base) |b| try self.collectCallbackStruct(.{ .named = b });
                     // An array member's type is its element's.
-                    for (s.members) |m| if (!m.annotations.is_external) try self.collectCallbackStruct(m.type_ref);
+                    for (s.members) |m| try self.collectCallbackStruct(m.type_ref);
                 },
                 .union_ => |u| {
                     if ((try self.callback_unions.getOrPut(self.alloc, u)).found_existing) return;
-                    for (u.cases) |cas| if (!cas.annotations.is_external) try self.collectCallbackStruct(cas.type_ref);
+                    for (u.cases) |cas| try self.collectCallbackStruct(cas.type_ref);
                 },
                 .typedef => |t| try self.collectCallbackStruct(t.type_ref),
                 else => {},
@@ -778,7 +778,7 @@ const Generator = struct {
 
     fn emitStruct(self: *Generator, s: *const ir.Struct) !void {
         try self.checkNames(s, &.{"default"}, "initializer");
-        try self.checkExternalSupport(s.qualified_name, s.members, self.callback_structs.contains(s));
+        try self.checkExternalSupport(s.qualified_name, s.members);
         if (s.base != null) try self.checkNames(s, &.{"_base"}, "base field");
         if (self.opts.zig_generate_authoring) {
             try self.opts.checkMemberNames("Zig", s, &.{ "toml_fields", "tomlSpec", "decodeToml", "decodeTomlFrom" }, "TOML declaration", error.TomlGeneratedNameCollision);
@@ -878,7 +878,7 @@ const Generator = struct {
     // ── Union ─────────────────────────────────────────────────────────────────
 
     fn emitUnion(self: *Generator, u: *const ir.Union) !void {
-        try self.checkExternalSupport(u.qualified_name, u.cases, false);
+        try self.checkExternalSupport(u.qualified_name, u.cases);
         const disc_zig = try self.typeRefToZig(u.discriminant);
         defer self.alloc.free(disc_zig);
         const disc_default = try self.defaultForTypeRef(u.discriminant);
@@ -2663,16 +2663,22 @@ const Generator = struct {
     fn cApiMirrorOptBitIdx(s: *const ir.Struct, target_idx: usize) u32 {
         var count: u32 = 0;
         for (s.members[0..target_idx]) |m| {
-            if (m.annotations.is_optional) count += 1;
+            if (cApiHasPresentBit(m)) count += 1;
         }
         return count;
     }
 
     fn structHasOptionalMember(s: *const ir.Struct) bool {
         for (s.members) |m| {
-            if (m.annotations.is_optional) return true;
+            if (cApiHasPresentBit(m)) return true;
         }
         return false;
+    }
+
+    /// As in C: an `@optional` member has a `_present` bit, unless it is
+    /// `@external`, which C holds absent as NULL.
+    fn cApiHasPresentBit(m: ir.StructMember) bool {
+        return m.annotations.is_optional and !m.annotations.is_external;
     }
 
     /// If `tr` resolves (directly, or through any number of non-array
@@ -2861,6 +2867,14 @@ const Generator = struct {
             defer self.alloc.free(flat.dimensions);
             return self.emitCApiMirrorField(flat);
         }
+        if (m.annotations.is_external) {
+            // C points at the C value; NULL is absent, `@optional` or not.
+            const pointee = try self.cApiMirrorValueType(m);
+            defer self.alloc.free(pointee);
+            try self.ind();
+            try self.print("    {s}: ?*{s} = null,\n", .{ m.name, pointee });
+            return;
+        }
         if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
             defer self.alloc.free(dims);
             const field_type = try self.makeArrayType("zidl_cdr.Float128", dims);
@@ -2967,6 +2981,7 @@ const Generator = struct {
             defer self.alloc.free(flat.dimensions);
             return self.emitCApiMirrorFromCAbiField(s, flat, idx);
         }
+        if (m.annotations.is_external) return self.emitCApiExternal("out", "c", m, .from);
         if (!m.annotations.is_optional) return self.emitCApiFromValue("out", "c", m);
         const bit = cApiMirrorOptBitIdx(s, idx);
         if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
@@ -3094,6 +3109,7 @@ const Generator = struct {
             defer self.alloc.free(flat.dimensions);
             return self.emitCApiMirrorToCAbiField(s, flat, idx);
         }
+        if (m.annotations.is_external) return self.emitCApiExternal("out", "v", m, .to);
         if (!m.annotations.is_optional) return self.emitCApiToValue("out", "v", m);
         const bit = cApiMirrorOptBitIdx(s, idx);
         if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
@@ -3218,6 +3234,7 @@ const Generator = struct {
             defer self.alloc.free(flat.dimensions);
             return self.emitCApiMirrorFreeField(s, flat, idx);
         }
+        if (m.annotations.is_external) return self.emitCApiExternal("out", null, m, .free);
         if (!m.annotations.is_optional) return self.emitCApiFreeValue("out", m);
         const bit = cApiMirrorOptBitIdx(s, idx);
         if (@import("codec_validation.zig").isBinary128Array(m.type_ref, m.dimensions.len != 0)) return;
@@ -3414,10 +3431,6 @@ const Generator = struct {
         defer self.alloc.free(disc_zig);
         const disc_default = try self.defaultForTypeRef(u.discriminant);
         defer self.alloc.free(disc_default);
-        for (u.cases) |cas| {
-            if (cas.annotations.is_external) return self.opts.unsupportedMember("Zig", u.qualified_name, cas.name, "the C ABI does not support @external members yet", error.UnsupportedExternalMember);
-        }
-
         if (self.opts.zig_generate_c_api) {
             const c_name = try self.cApiQualName(u.qualified_name, self.opts.type_prefix);
             defer self.alloc.free(c_name);
@@ -3474,23 +3487,86 @@ const Generator = struct {
         try self.write("}\n\n");
     }
 
-    /// A union case's C value type, as a member of its mirror's `_u`.
+    /// A union case's C value type, as a member of its mirror's `_u`: an
+    /// `@external` one points at it.
     fn cApiMirrorCaseType(self: *Generator, cas: ir.UnionCase) ![]u8 {
         const member: ir.StructMember = .{ .name = cas.name, .span = cas.span, .type_ref = cas.type_ref, .dimensions = cas.dimensions, .annotations = .{} };
-        if (try self.cApiFoldArrayTypedef(member)) |flat| {
+        const value = try self.cApiMirrorValueType(member);
+        if (!cas.annotations.is_external) return value;
+        defer self.alloc.free(value);
+        return std.fmt.allocPrint(self.alloc, "?*{s}", .{value});
+    }
+
+    /// The C value of member (or case) `m`'s type and dimensions, as the
+    /// mirror holds it: what an `@external` one points at.
+    fn cApiMirrorValueType(self: *Generator, m: ir.StructMember) ![]u8 {
+        if (try self.cApiFoldArrayTypedef(m)) |flat| {
             defer self.alloc.free(flat.dimensions);
             const elem = try self.cApiMirrorFieldType(flat.type_ref);
             defer self.alloc.free(elem);
             return self.makeArrayType(elem, flat.dimensions);
         }
-        if (cas.dimensions.len == 0) return self.cApiMirrorFieldType(cas.type_ref);
-        if (try self.cApiBinary128ArrayDimensions(member)) |dims| {
+        // An array of binary128, through typedefs or not (which the fold
+        // above leaves alone).
+        if (try self.cApiBinary128ArrayDimensions(m)) |dims| {
             defer self.alloc.free(dims);
             return self.makeArrayType("zidl_cdr.Float128", dims);
         }
-        const elem = if (try self.cApiArrayElemDiffers(cas.type_ref)) try self.cApiMirrorFieldType(cas.type_ref) else try self.typeRefToZig(cas.type_ref);
+        if (m.dimensions.len == 0) {
+            if (binary128Sequence(m.type_ref) != null) return self.alloc.dupe(u8, "zidl_cdr.Float128Sequence");
+            return self.cApiMirrorFieldType(m.type_ref);
+        }
+        const elem = if (try self.cApiArrayElemDiffers(m.type_ref)) try self.cApiMirrorFieldType(m.type_ref) else try self.typeRefToZig(m.type_ref);
         defer self.alloc.free(elem);
-        return self.makeArrayType(elem, cas.dimensions);
+        return self.makeArrayType(elem, m.dimensions);
+    }
+
+    /// Converts (or frees) `@external` member or case `m` of `dst`, from or
+    /// to `src`'s: the pointee is allocated and freed with
+    /// `zidlCAbiFreeAllocator()`, as C's `_free` frees it, and converted as
+    /// a member of its type would be. NULL (or a null pointer here) stays
+    /// absent.
+    fn emitCApiExternal(self: *Generator, dst: []const u8, src: ?[]const u8, m: ir.StructMember, kind: CApiConversion) !void {
+        var pointee = m;
+        pointee.name = "*";
+        pointee.annotations = .{};
+        switch (kind) {
+            .from, .to => {
+                try self.ind();
+                try self.print("    {s}.{s} = null;\n", .{ dst, m.name });
+                try self.ind();
+                try self.print("    if ({s}.{s}) |_xs| {{\n", .{ src.?, m.name });
+                try self.ind();
+                try self.print("        if (zidlCAbiFreeAllocator().create(@TypeOf({s}.{s}.?.*))) |_xp| {{\n", .{ dst, m.name });
+                self.depth += 2;
+                if (kind == .from) {
+                    try self.emitCApiFromValue("_xp", "_xs", pointee);
+                } else {
+                    // A C value holding nothing, for the conversion to free.
+                    try self.ind();
+                    try self.write("    @memset(std.mem.asBytes(_xp), 0);\n");
+                    try self.emitCApiToValue("_xp", "_xs", pointee);
+                }
+                try self.ind();
+                try self.print("    {s}.{s} = _xp;\n", .{ dst, m.name });
+                self.depth -= 2;
+                try self.ind();
+                try self.write("        } else |_| {}\n");
+                try self.ind();
+                try self.write("    }\n");
+            },
+            .free => {
+                try self.ind();
+                try self.print("    if ({s}.{s}) |_xp| {{\n", .{ dst, m.name });
+                self.depth += 1;
+                try self.emitCApiFreeValue("_xp", pointee);
+                try self.ind();
+                try self.write("    zidlCAbiFreeAllocator().destroy(_xp);\n");
+                self.depth -= 1;
+                try self.ind();
+                try self.write("    }\n");
+            },
+        }
     }
 
     /// The switch on `disc` that converts (or frees) the active case of a
@@ -3528,6 +3604,17 @@ const Generator = struct {
         const member = folded orelse plain;
         self.depth += 2;
         defer self.depth -= 2;
+        if (cas.annotations.is_external) {
+            if (kind == .from) {
+                try self.ind();
+                try self.print("    out._u = .{{ .{s} = null }};\n", .{cas.name});
+            }
+            return switch (kind) {
+                .from => self.emitCApiExternal("out._u", "c._u", member, .from),
+                .to => self.emitCApiExternal("out._u", "v._u", member, .to),
+                .free => self.emitCApiExternal("out._u", null, member, .free),
+            };
+        }
         switch (kind) {
             .from => {
                 // Switch the internal union to the case first (see
@@ -5023,10 +5110,9 @@ const Generator = struct {
     }
 
     /// What the Zig backend does not generate yet for an `@external` member:
-    /// views and builders, TOML decoding, and the C ABI mirror.
-    /// `members` are a struct's members or a union's cases; `in_c_abi` says
-    /// whether the type crosses the C ABI without `--zig-generate-c-api`.
-    fn checkExternalSupport(self: *Generator, qualified_name: []const u8, members: anytype, in_c_abi: bool) !void {
+    /// views and builders, and TOML decoding. `members` are a struct's
+    /// members or a union's cases.
+    fn checkExternalSupport(self: *Generator, qualified_name: []const u8, members: anytype) !void {
         // Ahead of emitting any member: one with a string default would take
         // the borrowed-default form before an external one's own check.
         for (members) |m| {
@@ -5042,8 +5128,6 @@ const Generator = struct {
             "views and builders (--generate-views) do not support @external members yet"
         else if (self.opts.zig_generate_toml_config or self.opts.zig_generate_authoring)
             "TOML decoding does not support @external members yet"
-        else if (self.opts.zig_generate_c_api or in_c_abi)
-            "the C ABI does not support @external members yet"
         else
             null;
         const reason = unsupported orelse return;
@@ -10017,9 +10101,10 @@ const CLayoutWalk = struct {
         if (!(self.first(s) catch return true)) return false;
         if (s.base) |base| if (self.typeDiffers(.{ .named = base })) return true;
         for (s.members) |m| {
+            // A Zig pointer to the native value: C points at its C value,
+            // and a struct holding one isn't `extern` here.
+            if (m.annotations.is_external) return true;
             if (m.annotations.is_optional) return true;
-            // A pointer: what it points at is not held here.
-            if (m.annotations.is_external) continue;
             if (self.typeDiffers(m.type_ref)) return true;
         }
         return false;
@@ -13013,6 +13098,41 @@ test "zig_backend: an @optional member, directly or in a member struct, gets a C
     }
 }
 
+test "zig_backend: an @external member or case is a pointer in its C-ABI mirror, with no present bit" {
+    var out = try testGenOpts(
+        \\struct Tgt { long n; string s; };
+        \\struct Lone { @optional @external Tgt only; long tail; };
+        \\struct Both { @external long trio[3]; @optional long count; };
+        \\union U switch (long) { case 1: @external Tgt et; case 2: long v; };
+        \\interface I { Lone f(in Lone val, inout Both b); U g(in U uv); };
+    , "t", .{
+        .zig_generate_c_api = true,
+        .generate_interfaces = true,
+        .no_typesupport = true,
+        .no_typeobject_support = true,
+    });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    // C holds an absent @optional @external member as NULL: Lone has no
+    // `_present` word, and Both's count takes bit 0.
+    try testing.expect(has(s, "pub const LoneCAbi = extern struct {\n    only: ?*TgtCAbi = null,\n    tail: i32 = 0,\n};"));
+    try testing.expect(has(s, "trio: ?*[3]i32 = null,"));
+    try testing.expect(has(s, "if (c._present & (@as(u64, 1) << 0) != 0) out.count = c.count;"));
+    try testing.expect(has(s, "out._present |= (@as(u64, 1) << 0);"));
+    try testing.expect(!has(s, "<< 1)"));
+    // Each pointee is allocated, zeroed (To) and freed through the C ABI's
+    // allocator, and converted as a member of its type would be.
+    try testing.expect(has(s, "if (zidlCAbiFreeAllocator().create(@TypeOf(out.only.?.*))) |_xp| {"));
+    try testing.expect(has(s, "@memset(std.mem.asBytes(_xp), 0);"));
+    try testing.expect(has(s, "TgtToCAbi(&_xs.*, &_xp.*);"));
+    try testing.expect(has(s, "_xp.* = TgtFromCAbi(&_xs.*);"));
+    try testing.expect(has(s, "TgtCAbiFree(&_xp.*);"));
+    try testing.expect(has(s, "zidlCAbiFreeAllocator().destroy(_xp);"));
+    // A case's pointer is the active field first.
+    try testing.expect(has(s, "et: ?*TgtCAbi,"));
+    try testing.expect(has(s, "out._u = .{ .et = null };"));
+}
+
 test "zig_backend: an array of a struct with an @optional member gets a mirror converted per element" {
     var out = try testGenOpts(
         \\struct Limits { @optional long max; };
@@ -14413,12 +14533,11 @@ test "zig_backend: an @external member takes no @default, and only the CDR types
         \\union Pick switch (long) { case 1: @external Leaf big; default: long small; };
         \\struct Holder { long n; };
     ;
-    const Want = struct { views: bool = false, toml: bool = false, authoring: bool = false, c_api: bool = false, reason: []const u8 };
+    const Want = struct { views: bool = false, toml: bool = false, authoring: bool = false, reason: []const u8 };
     for ([_]Want{
         .{ .views = true, .reason = "views and builders" },
         .{ .toml = true, .reason = "TOML decoding" },
         .{ .authoring = true, .reason = "TOML decoding" },
-        .{ .c_api = true, .reason = "the C ABI" },
     }) |want| {
         diag = .fixed(&diag_buf);
         try testing.expectError(error.UnsupportedExternalMember, testGenOpts(source, "ext_t", .{
@@ -14426,7 +14545,6 @@ test "zig_backend: an @external member takes no @default, and only the CDR types
             .generate_views = want.views,
             .zig_generate_toml_config = want.toml,
             .zig_generate_authoring = want.authoring,
-            .zig_generate_c_api = want.c_api,
         }));
         const got = diag.buffered();
         try testing.expect(has(got, "Pick.big: "));

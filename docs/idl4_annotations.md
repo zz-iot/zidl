@@ -297,15 +297,17 @@ Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
   (`error.MissingExternalMember`, XTypes 1.3 §7.3.1.2.1.4); decoding allocates
   it, and one the data leaves out takes its default. Types holding one have
   `anyerror` results. It takes no `@default`, and is not yet supported with
-  views and builders, TOML decoding or the C ABI.
+  views and builders or TOML decoding. Its C-ABI mirror (`--zig-generate-c-api`)
+  points at the C value, as C does; a struct holding one always gets a mirror.
 - **C:** the member is a pointer, `struct T_s *` for a struct or union (so two
   types may point at each other) and `T (*)[N]` for an array, NULL until set
   (IDL4 to C++ 1.0 Table C.5). An optional one is absent when NULL and takes
   no `_present` bit (Table D.5). `_free` frees it and sets it NULL; decoding
   allocates it, and one the data leaves out takes its zero value. Serializing
   an unset non-optional one fails with `ZIDL_CDR_INVALID`. It takes no
-  `@default`, and is not yet supported with views and builders or the
-  `--generate-interfaces` bindings of Rust and Python, which share C's layout.
+  `@default`, and is not yet supported with views and builders. The
+  `--generate-interfaces` bindings of Rust, Python and Java pass it, sharing
+  C's layout; C++'s refuse it.
   Split headers leave out the include of a type pointed at; its `_cdr.c`
   includes it.
 - **C++:** a `zidl::external<T>`, a `std::shared_ptr<T>` whose copies are

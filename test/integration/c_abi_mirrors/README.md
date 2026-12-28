@@ -30,14 +30,14 @@ cell is a test to write, and a **gap** a bug to fix.
 | Construct | Position | C | Zig | C++ | Java | Python | Rust |
 |---|---|---|---|---|---|---|---|
 | union | member, case, array element | ok | ok | ok | ok | ok | ok |
-| union | `in`, `inout`, `out`, result | ok | ok | untested | ok | ok | ok |
+| union | `in`, `inout`, `out`, result | ok | ok | gap: the C++ method is a stub | ok | ok | ok |
 | union | sequence element (member) | ok | ok | untested | ok | ok | ok |
 | union | a case's other labels, a discriminator no case holds | ok | ok | untested | ok | ok | ok |
-| sequence of structs or unions with a mirror | parameter, result | untested | error | untested | error (unions, results) | untested | untested |
+| sequence of structs or unions with a mirror | parameter, result | untested | error | gap: the C++ method is a stub | error (unions, results) | untested | untested |
 | `@optional` struct, union, string, sequence | member | ok | ok | untested | ok | ok | ok |
 | `@optional` array of non-scalars | member | untested | gap: `@compileError` in the mirror | untested | untested | untested | untested |
-| derived struct whose base differs, optionals in both | member, parameter | ok | ok | untested | ok | ok | ok |
-| recursive struct (sequence of itself) | member, parameter | ok | ok | untested | ok | ok | ok |
+| derived struct whose base differs, optionals in both | member, parameter | ok | ok | gap: the C++ method is a stub | ok | ok | ok |
+| recursive struct (sequence of itself) | member, parameter | ok | ok | gap: the C++ method is a stub | ok | ok | ok |
 | `long double` | member, case, base, sequence, `@optional` array | ok | ok | untested | ok | ok | ok |
 | `long double` | parameter, result, attribute | untested | error (callback, attribute) | untested | error | error | error |
 | bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | untested | ok | ok | ok |
@@ -46,8 +46,9 @@ cell is a test to write, and a **gap** a bug to fix.
 | array typedef of mirrored elements | member, case | ok | ok | untested | ok | ok | ok |
 | array typedef of mirrored elements | parameter, result | untested | error | untested | untested | untested | untested |
 | empty struct | union case | ok | ok | untested | ok | ok | ok |
-| `@external` | member | ok | error | error | ok | error | error |
-| `@external` | union case | untested | error | untested | ok | error | error |
+| `@external` | member, `@optional` member | ok | ok | error | ok | ok | ok |
+| `@external` | union case | ok | ok | error | ok | ok | ok |
+| struct | `in`, `inout`, `out`, result | ok | ok | gap: the C++ method is a stub | ok | ok | ok |
 | `wstring`, bounded `string` and `wstring` | member | untested | untested | untested | ok | untested | untested |
 | `wstring` | parameter, result, attribute | untested | untested | untested | error | untested | untested |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | untested | error | error | error |
@@ -58,9 +59,21 @@ cell is a test to write, and a **gap** a bug to fix.
 | any type | listener `out`, `inout`, result | untested | untested | untested | error | untested | untested |
 
 C, Zig, Python, Rust and Java cells marked ok are what this test runs,
-except the `@external` and string rows. Those cells and the C++ ones come
-from generating probe IDL (for Java, also compiling its JNI code), so their
-ok means it generates, not that a test round-trips it.
+except the string rows. Those cells and the C++ ones come from generating
+probe IDL (for Java, also compiling its JNI code), so their ok means it
+generates, not that a test round-trips it.
+
+C++'s C-ABI bindings forward an operation only when its parameters and
+result are scalars or strings; any other operation's generated method is a
+stub, `/* TODO: adapt C++ types to C ABI */`, that returns a default value
+without calling C. Its types compile, so the type rows' C++ cells say
+nothing about passing them.
+
+Each binding's test frees everything it was given: test.c through a
+counting allocator it registers, and the Python, Rust and Java tests
+through one the provider registers (`test_mirrors_count_c_allocations`),
+with their bindings built to allocate through zidl_cdr. A block left live,
+or freed with another length, fails the test.
 
 Java refuses at generation an entity operation or attribute its JNI bridge
 can't marshal, naming it, rather than generating a method that throws, and
@@ -70,6 +83,6 @@ data classes' setters each select a union case's first label, so a Java
 caller can't yet pick another label, or a discriminator no case holds;
 `MirrorsTest.java` sets `_discriminator` reflectively.
 
-Planned: `@external` in Zig, C++, Python and Rust; C++ round-tripping this
-IDL through the Zig provider; a Java setter for a union's discriminator;
+Planned: C++ forwarding struct and union values, then `@external`, and
+round-tripping this IDL through the Zig provider; a Java setter for a union's discriminator;
 then generated permutations of construct and position.
