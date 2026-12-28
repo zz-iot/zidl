@@ -490,6 +490,15 @@ const Generator = struct {
             \\    const ptr = p orelse return;
             \\    zidlCAbiFreeAllocator().free(std.mem.span(ptr));
             \\}
+            \\fn zidlCAbiDupeWStr(s: []const u16) ?[*:0]const u16 {
+            \\    const buf = zidlCAbiFreeAllocator().allocSentinel(u16, s.len, 0) catch return null;
+            \\    @memcpy(buf, s);
+            \\    return buf.ptr;
+            \\}
+            \\fn zidlCAbiFreeWStr(p: ?[*:0]const u16) void {
+            \\    const ptr = p orelse return;
+            \\    zidlCAbiFreeAllocator().free(std.mem.span(ptr));
+            \\}
             \\/// A sequence of mirrors (`src`) as a sequence of `Native`'s elements.
             \\fn zidlCAbiSeqFrom(comptime Native: type, src: anytype, comptime from: anytype) Native {
             \\    var out: Native = .{};
@@ -547,6 +556,7 @@ const Generator = struct {
             \\}
             \\fn zidlCAbiCloneValue(comptime E: type, v: *const E) error{OutOfMemory}!E {
             \\    if (E == [*:0]const u8) return (try zidlCAbiFreeAllocator().dupeSentinel(u8, std.mem.span(v.*), 0)).ptr;
+            \\    if (E == [*:0]const u16) return (try zidlCAbiFreeAllocator().dupeSentinel(u16, std.mem.span(v.*), 0)).ptr;
             \\    switch (@typeInfo(E)) {
             \\        .@"struct" => {
             \\            if (@hasDecl(E, "clone")) return v.clone(zidlCAbiFreeAllocator()) catch error.OutOfMemory;
@@ -602,11 +612,12 @@ const Generator = struct {
             \\    const n: u32 = @intCast(items.len);
             \\    return .{ ._maximum = n, ._length = n, ._buffer = elems.ptr, ._release = true };
             \\}
-            \\/// A bounded string's C value, `char[N + 1]`, as native `BoundedArray`
-            \\/// `Native`: up to its NUL, and at most the bound.
+            \\/// A bounded string's C value, `char[N + 1]` (or a wide one's,
+            \\/// `uint16_t[N + 1]`), as native `BoundedArray` `Native`: up to its
+            \\/// NUL, and at most the bound.
             \\fn zidlCAbiBoundedStrFrom(comptime Native: type, src: anytype) Native {
             \\    var out: Native = .{};
-            \\    const n = std.mem.indexOfScalar(u8, src[0..out.buf.len], 0) orelse out.buf.len;
+            \\    const n = std.mem.indexOfScalar(@TypeOf(src[0]), src[0..out.buf.len], 0) orelse out.buf.len;
             \\    @memcpy(out.buf[0..n], src[0..n]);
             \\    out.len = n;
             \\    return out;
@@ -626,6 +637,7 @@ const Generator = struct {
             \\}
             \\fn zidlCAbiDeinitValue(comptime E: type, v: *E) void {
             \\    if (E == [*:0]const u8) return zidlCAbiFreeAllocator().free(std.mem.span(v.*));
+            \\    if (E == [*:0]const u16) return zidlCAbiFreeAllocator().free(std.mem.span(v.*));
             \\    switch (@typeInfo(E)) {
             \\        .@"struct" => if (@hasDecl(E, "deinit")) v.deinit(zidlCAbiFreeAllocator()) else if (@hasField(E, "_buffer") and @hasField(E, "_release")) zidlCAbiSeqDeinit(v),
             \\        .array => for (v) |*e| zidlCAbiDeinitValue(@TypeOf(e.*), e),
@@ -2746,7 +2758,7 @@ const Generator = struct {
         if (seq.bound == null or isBinary128Scalar(seq.element.*)) return null;
         if (try self.cApiMirrorTypeName(seq.element.*)) |name| return .{ .elem = name, .mirror = true };
         var walk: CLayoutWalk = .{};
-        if (resolveAlias(seq.element.*) == .string or walk.elementDiffers(seq.element.*)) {
+        if (cApiStrChar(resolveAlias(seq.element.*)) != null or walk.elementDiffers(seq.element.*)) {
             const elem = try self.typeRefToZig(seq.element.*);
             defer self.alloc.free(elem);
             if (self.opts.diagnostic) |w| try w.print(
@@ -2786,6 +2798,7 @@ const Generator = struct {
         if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, "zidl_cdr.Float128");
         switch (resolveAlias(tr)) {
             .string => |bound| return if (bound) |n| std.fmt.allocPrint(self.alloc, "[{d}]u8", .{n + 1}) else self.alloc.dupe(u8, "?[*:0]const u8"),
+            .wstring => |bound| return if (bound) |n| std.fmt.allocPrint(self.alloc, "[{d}]u16", .{n + 1}) else self.alloc.dupe(u8, "?[*:0]const u16"),
             else => {},
         }
         if (try self.cApiBoundedSequence(tr)) |bs| {
@@ -2804,8 +2817,8 @@ const Generator = struct {
     /// member, or a fresh one, is.
     fn cApiMirrorZero(self: *Generator, tr: ir.TypeRef) ![]u8 {
         if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, ".{}");
-        if (isUnboundedString(resolveAlias(tr))) return self.alloc.dupe(u8, "null");
-        if (resolveAlias(tr) == .string) return self.alloc.dupe(u8, "@splat(0)");
+        if (isUnboundedCApiStr(resolveAlias(tr))) return self.alloc.dupe(u8, "null");
+        if (isBoundedCApiStr(resolveAlias(tr))) return self.alloc.dupe(u8, "@splat(0)");
         if (try self.cApiBoundedSequence(tr)) |bs| {
             self.alloc.free(bs.elem);
             return self.alloc.dupe(u8, ".{}");
@@ -2957,9 +2970,9 @@ const Generator = struct {
             } else {
                 try self.print("    {s}: {s} = .{{}},\n", .{ m.name, field_type });
             }
-        } else if (std.mem.eql(u8, field_type, "?[*:0]const u8")) {
+        } else if (std.mem.eql(u8, field_type, "?[*:0]const u8") or std.mem.eql(u8, field_type, "?[*:0]const u16")) {
             try self.print("    {s}: {s} = null,\n", .{ m.name, field_type });
-        } else if (resolveAlias(m.type_ref) == .string) {
+        } else if (isBoundedCApiStr(resolveAlias(m.type_ref))) {
             // A bounded string: converted from the native value, which holds
             // its default.
             try self.print("    {s}: {s} = @splat(0),\n", .{ m.name, field_type });
@@ -3044,8 +3057,12 @@ const Generator = struct {
         }
         if (m.dimensions.len > 0) {
             if (try self.cApiArrayElemDiffers(m.type_ref)) {
-                if (isUnboundedString(resolveAlias(m.type_ref))) {
-                    return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, src, .neither, "_o.* = if (_i.*) |_p| (zidlCAbiFreeAllocator().dupe(u8, std.mem.span(_p)) catch \"\") else \"\";");
+                if (isUnboundedCApiStr(resolveAlias(m.type_ref))) {
+                    const expr = try self.cApiStrFromExpr(resolveAlias(m.type_ref), "_i.*");
+                    defer self.alloc.free(expr);
+                    const stmt = try std.fmt.allocPrint(self.alloc, "_o.* = {s};", .{expr});
+                    defer self.alloc.free(stmt);
+                    return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, src, .neither, stmt);
                 }
                 const stmt = if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| blk: {
                     defer self.alloc.free(mirror_name);
@@ -3072,15 +3089,21 @@ const Generator = struct {
         try self.print("    {s}.{s} = {s};\n", .{ dst, m.name, expr });
     }
 
+    /// The native value of C string (or wide string) pointer `src`: a copy,
+    /// empty for NULL.
+    fn cApiStrFromExpr(self: *Generator, tr: ir.TypeRef, src: []const u8) ![]u8 {
+        const ch = cApiStrChar(tr).?;
+        const empty = if (tr == .string) "\"\"" else "&.{}";
+        return std.fmt.allocPrint(self.alloc, "if ({s}) |_p| (zidlCAbiFreeAllocator().dupe({s}, std.mem.span(_p)) catch {s}) else {s}", .{ src, ch, empty, empty });
+    }
+
     /// The internal value of mirror value `src` (an lvalue), of type `tr`
     /// with no dimensions and no `long double` sequence; `dst_type` names
     /// the internal type.
     fn cApiFromExpr(self: *Generator, tr: ir.TypeRef, src: []const u8, dst_type: []const u8) ![]u8 {
         if (isBinary128Scalar(tr)) return std.fmt.allocPrint(self.alloc, "{s}.toFloat()", .{src});
-        if (isUnboundedString(resolveAlias(tr))) {
-            return std.fmt.allocPrint(self.alloc, "if ({s}) |_p| (zidlCAbiFreeAllocator().dupe(u8, std.mem.span(_p)) catch \"\") else \"\"", .{src});
-        }
-        if (resolveAlias(tr) == .string) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedStrFrom({s}, &{s})", .{ dst_type, src });
+        if (isUnboundedCApiStr(resolveAlias(tr))) return self.cApiStrFromExpr(resolveAlias(tr), src);
+        if (isBoundedCApiStr(resolveAlias(tr))) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedStrFrom({s}, &{s})", .{ dst_type, src });
         if (try self.cApiBoundedSequence(tr)) |bs| {
             defer self.alloc.free(bs.elem);
             if (!bs.mirror) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedSeqFrom({s}, &{s}, null)", .{ dst_type, src });
@@ -3176,8 +3199,9 @@ const Generator = struct {
         }
         if (m.dimensions.len > 0) {
             if (try self.cApiArrayElemDiffers(m.type_ref)) {
-                if (isUnboundedString(resolveAlias(m.type_ref))) {
-                    return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, src, .neither, "_o.* = zidlCAbiDupeCStr(_i.*);");
+                if (isUnboundedCApiStr(resolveAlias(m.type_ref))) {
+                    const dupe = if (resolveAlias(m.type_ref) == .string) "_o.* = zidlCAbiDupeCStr(_i.*);" else "_o.* = zidlCAbiDupeWStr(_i.*);";
+                    return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, src, .neither, dupe);
                 }
                 const stmt = if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| blk: {
                     defer self.alloc.free(mirror_name);
@@ -3205,8 +3229,8 @@ const Generator = struct {
     /// `dst`, which holds nothing yet.
     fn cApiToStmt(self: *Generator, tr: ir.TypeRef, dst: []const u8, src: []const u8) ![]u8 {
         if (isBinary128Scalar(tr)) return std.fmt.allocPrint(self.alloc, "{s} = .fromFloat({s});", .{ dst, src });
-        if (isUnboundedString(resolveAlias(tr))) return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiDupeCStr({s});", .{ dst, src });
-        if (resolveAlias(tr) == .string) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedStrTo(&{s}, &{s});", .{ dst, src });
+        if (isUnboundedCApiStr(resolveAlias(tr))) return std.fmt.allocPrint(self.alloc, "{s} = {s}({s});", .{ dst, if (resolveAlias(tr) == .string) "zidlCAbiDupeCStr" else "zidlCAbiDupeWStr", src });
+        if (isBoundedCApiStr(resolveAlias(tr))) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedStrTo(&{s}, &{s});", .{ dst, src });
         if (try self.cApiBoundedSequence(tr)) |bs| {
             defer self.alloc.free(bs.elem);
             if (!bs.mirror) return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiBoundedSeqTo(@TypeOf({s}), &{s}, null);", .{ dst, dst, src });
@@ -3263,8 +3287,9 @@ const Generator = struct {
         }
         if (m.dimensions.len > 0) {
             if (!try self.cApiArrayElemDiffers(m.type_ref)) return;
-            if (isUnboundedString(resolveAlias(m.type_ref))) {
-                return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, null, .neither, "zidlCAbiFreeCStr(_o.*);");
+            if (isUnboundedCApiStr(resolveAlias(m.type_ref))) {
+                const free = if (resolveAlias(m.type_ref) == .string) "zidlCAbiFreeCStr(_o.*);" else "zidlCAbiFreeWStr(_o.*);";
+                return self.emitCApiMirrorArrayLoop(m.name, m.dimensions, dst, null, .neither, free);
             }
             const stmt = if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| blk: {
                 defer self.alloc.free(mirror_name);
@@ -3284,8 +3309,8 @@ const Generator = struct {
     /// The statement releasing what mirror lvalue `value`, of type `tr` with
     /// no dimensions and no `long double` sequence, owns; null if nothing.
     fn cApiFreeStmt(self: *Generator, tr: ir.TypeRef, value: []const u8) !?[]u8 {
-        if (isUnboundedString(resolveAlias(tr))) return try std.fmt.allocPrint(self.alloc, "zidlCAbiFreeCStr({s});", .{value});
-        if (resolveAlias(tr) == .string) return null;
+        if (isUnboundedCApiStr(resolveAlias(tr))) return try std.fmt.allocPrint(self.alloc, "{s}({s});", .{ if (resolveAlias(tr) == .string) "zidlCAbiFreeCStr" else "zidlCAbiFreeWStr", value });
+        if (isBoundedCApiStr(resolveAlias(tr))) return null;
         if (try self.cApiBoundedSequence(tr)) |bs| {
             defer self.alloc.free(bs.elem);
             if (!bs.mirror) return try std.fmt.allocPrint(self.alloc, "zidlCAbiSeqDeinit(&{s});", .{value});
@@ -3309,7 +3334,7 @@ const Generator = struct {
     /// bounded sequence, or a struct or union with a mirror. Such an array is
     /// mirrored element by element.
     fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
-        if (resolveAlias(tr) == .string) return true;
+        if (cApiStrChar(resolveAlias(tr)) != null) return true;
         if (try self.cApiBoundedSequence(tr)) |bs| {
             self.alloc.free(bs.elem);
             return true;
@@ -9909,6 +9934,33 @@ fn isUnboundedString(tr: ir.TypeRef) bool {
     };
 }
 
+/// The C character type of a string or wide string, as the C ABI holds it:
+/// `u8` for `char`, `u16` for `uint16_t`. Null for any other type.
+fn cApiStrChar(tr: ir.TypeRef) ?[]const u8 {
+    return switch (tr) {
+        .string => "u8",
+        .wstring => "u16",
+        else => null,
+    };
+}
+
+/// An unbounded string or wide string: `char *` or `uint16_t *` in C.
+fn isUnboundedCApiStr(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .string, .wstring => |b| b == null,
+        else => false,
+    };
+}
+
+/// A bounded string or wide string: held inline in C, `char[N + 1]` or
+/// `uint16_t[N + 1]`.
+fn isBoundedCApiStr(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .string, .wstring => |b| b != null,
+        else => false,
+    };
+}
+
 /// Follow dimension-less typedefs to the aliased type. Stops at an array
 /// typedef, which is a distinct (array) type.
 fn resolveAlias(tr: ir.TypeRef) ir.TypeRef {
@@ -10113,9 +10165,11 @@ const CLayoutWalk = struct {
     /// A member's (or an array element's) type.
     fn typeDiffers(self: *CLayoutWalk, tr: ir.TypeRef) bool {
         return switch (tr) {
-            // C holds a bounded string inline as `char[N + 1]`, and a bounded
-            // sequence as an unbounded one is; Zig as a `BoundedArray`.
-            .string => true,
+            // C holds a bounded string inline as `char[N + 1]` (a wide one as
+            // `uint16_t[N + 1]`), and a bounded sequence as an unbounded one
+            // is; Zig as a `BoundedArray`. An unbounded one is a pointer in C
+            // and a slice in Zig.
+            .string, .wstring => true,
             .base => |b| b == .long_double,
             .sequence => |seq| seq.bound != null or self.elementDiffers(seq.element.*),
             .named => |td| switch (td) {
@@ -10128,11 +10182,11 @@ const CLayoutWalk = struct {
         };
     }
 
-    /// A sequence's element type: an unbounded string is already a C
-    /// string there.
+    /// A sequence's element type: an unbounded string (or wide string) is
+    /// already a C one there.
     fn elementDiffers(self: *CLayoutWalk, tr: ir.TypeRef) bool {
         return switch (tr) {
-            .string => |bound| bound != null,
+            .string, .wstring => |bound| bound != null,
             .named => |td| switch (td) {
                 .typedef => |t| if (t.dimensions.len == 0) self.elementDiffers(t.type_ref) else self.typeDiffers(t.type_ref),
                 else => self.typeDiffers(tr),

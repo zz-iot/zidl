@@ -115,6 +115,32 @@ module Mir {
         @optional @external Ext next;
     };
 
+    // Wide strings in every place a string goes: C holds a bounded one
+    // inline as uint16_t[N + 1] and an unbounded one as a uint16_t pointer.
+    union WideCase switch (long) {
+        case 1: wstring<4> wcode;
+        case 2: wstring wtext;
+        case 3: long plain;
+    };
+    // Unsigned constants past the signed range of Java's byte and short:
+    // Java holds their bits.
+    const octet HIGH_OCTET = 0xF1;
+    const uint8 FULL_U8 = 255;
+    const unsigned short HIGH_SHORT = 40000;
+
+    // Only its wide strings make its C layout differ.
+    struct Names { wstring<4> wcode; wstring wtext; long tail; };
+    struct Texts {
+        wstring<4> wcode;
+        wstring wtext;
+        wstring wpair[2];
+        wstring<3> wcodes[2];
+        @optional wstring<5> maybe_wcode;
+        @optional wstring maybe_wtext;
+        sequence<wstring> wlist;
+        WideCase wcase;
+    };
+
     interface Echo {
         Holder echo_holder(in Holder h, inout Holder io, out Holder o);
         Mixed echo_mixed(in Mixed m, inout Mixed io, out Mixed o);
@@ -126,5 +152,7 @@ module Mir {
         WideChild echo_wide(in WideChild w, inout WideChild io, out WideChild o);
         Bounded echo_bounded(in Bounded b, inout Bounded io, out Bounded o);
         Ext echo_ext(in Ext e, inout Ext io, out Ext o);
+        Texts echo_texts(in Texts t, inout Texts io, out Texts o);
+        Names echo_names(in Names nm);
     };
 };

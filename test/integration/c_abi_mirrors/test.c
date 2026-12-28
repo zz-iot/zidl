@@ -589,6 +589,114 @@ static void check_ext(Mir_Echo echo, bool optionals, int32_t choice) {
     Mir_Ext_free(&in);
 }
 
+/* ── Wide strings ─────────────────────────────────────────────────────────── */
+
+/* ASCII `s` as a NUL-terminated uint16_t string the C ABI owns. */
+static uint16_t *dup_wstr(const char *s) {
+    size_t n = strlen(s);
+    uint16_t *out = alloc_n(n + 1, sizeof(uint16_t));
+    for (size_t i = 0; i < n; ++i) out[i] = (uint16_t)(unsigned char)s[i];
+    return out;
+}
+
+/* ASCII `s` into the inline wide string `dst` (bound + 1 units). */
+static void put_wstr(uint16_t *dst, const char *s) {
+    size_t i = 0;
+    for (; s[i]; ++i) dst[i] = (uint16_t)(unsigned char)s[i];
+    dst[i] = 0;
+}
+
+static bool eq_wstr(const uint16_t *a, const uint16_t *b) {
+    if (a == NULL || b == NULL) return a == b;
+    size_t i = 0;
+    for (; a[i] && a[i] == b[i]; ++i) {}
+    return a[i] == b[i];
+}
+
+static Mir_WideCase make_wide_case(int32_t d) {
+    Mir_WideCase v;
+    memset(&v, 0, sizeof v);
+    v._d = d;
+    switch (d) {
+    case 1: put_wstr(v._u.wcode, "full"); break; /* at the bound */
+    case 2: v._u.wtext = dup_wstr("wide text"); break;
+    default: v._u.plain = 42; break;
+    }
+    return v;
+}
+
+static bool eq_wide_case(const Mir_WideCase *a, const Mir_WideCase *b) {
+    if (a->_d != b->_d) return false;
+    switch (a->_d) {
+    case 1: return eq_wstr(a->_u.wcode, b->_u.wcode);
+    case 2: return eq_wstr(a->_u.wtext, b->_u.wtext);
+    default: return a->_u.plain == b->_u.plain;
+    }
+}
+
+static Mir_Texts make_texts(bool optionals, int32_t d) {
+    Mir_Texts v;
+    memset(&v, 0, sizeof v);
+    put_wstr(v.wcode, "four");
+    v.wtext = dup_wstr("unbounded");
+    v.wpair[0] = dup_wstr("left");
+    v.wpair[1] = dup_wstr("right");
+    put_wstr(v.wcodes[0], "ab");
+    put_wstr(v.wcodes[1], "xyz");
+    if (optionals) {
+        put_wstr(v.maybe_wcode, "maybe");
+        v.maybe_wtext = dup_wstr("perhaps");
+        v._present |= 3;
+    }
+    v.wlist._maximum = v.wlist._length = 2;
+    v.wlist._buffer = alloc_n(2, sizeof *v.wlist._buffer);
+    v.wlist._release = true;
+    v.wlist._buffer[0] = dup_wstr("one");
+    v.wlist._buffer[1] = dup_wstr("two");
+    v.wcase = make_wide_case(d);
+    return v;
+}
+
+static bool eq_texts(const Mir_Texts *a, const Mir_Texts *b) {
+    if (a->_present != b->_present) return false;
+    if (Mir_Texts_has_maybe_wcode(a) && !eq_wstr(a->maybe_wcode, b->maybe_wcode)) return false;
+    if (Mir_Texts_has_maybe_wtext(a) && !eq_wstr(a->maybe_wtext, b->maybe_wtext)) return false;
+    if (a->wlist._length != b->wlist._length) return false;
+    for (uint32_t i = 0; i < a->wlist._length; ++i)
+        if (!eq_wstr(a->wlist._buffer[i], b->wlist._buffer[i])) return false;
+    return eq_wstr(a->wcode, b->wcode) && eq_wstr(a->wtext, b->wtext) && eq_wstr(a->wpair[0], b->wpair[0]) &&
+           eq_wstr(a->wpair[1], b->wpair[1]) && eq_wstr(a->wcodes[0], b->wcodes[0]) && eq_wstr(a->wcodes[1], b->wcodes[1]) &&
+           eq_wide_case(&a->wcase, &b->wcase);
+}
+
+static void check_names(Mir_Echo echo) {
+    Mir_Names in;
+    memset(&in, 0, sizeof in);
+    put_wstr(in.wcode, "four");
+    in.wtext = dup_wstr("unbounded");
+    in.tail = 77;
+    Mir_Names ret = Mir_Echo_echo_names(echo, &in);
+    assert(eq_wstr(ret.wcode, in.wcode) && eq_wstr(ret.wtext, in.wtext) && ret.tail == 77);
+    Mir_Names_free(&ret);
+    Mir_Names_free(&in);
+}
+
+static void check_texts(Mir_Echo echo, bool optionals, int32_t d) {
+    Mir_Texts in = make_texts(optionals, d);
+    Mir_Texts io = make_texts(optionals, d);
+    Mir_Texts out;
+    memset(&out, 0, sizeof out);
+    Mir_Texts ret = Mir_Echo_echo_texts(echo, &in, &io, &out);
+    assert(eq_texts(&ret, &in));
+    assert(eq_texts(&out, &in));
+    /* The provider upper-cases the inout's first unit. */
+    assert(io.wcode[0] == 'F');
+    Mir_Texts_free(&ret);
+    Mir_Texts_free(&out);
+    Mir_Texts_free(&io);
+    Mir_Texts_free(&in);
+}
+
 int main(void) {
     zidl_cdr_set_allocator(&counting);
     Mir_Echo echo = test_mirrors_echo();
@@ -608,6 +716,11 @@ int main(void) {
     for (int32_t choice = 1; choice <= 5; ++choice) {
         check_ext(echo, true, choice);
         check_ext(echo, false, choice);
+    }
+    check_names(echo);
+    for (int32_t d = 1; d <= 3; ++d) {
+        check_texts(echo, true, d);
+        check_texts(echo, false, d);
     }
     assert(test_mirrors_allocator_is_clean());
     assert(live_blocks == 0 && live_bytes == 0);

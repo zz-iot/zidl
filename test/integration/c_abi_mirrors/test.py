@@ -118,6 +118,24 @@ def bounded(optionals: bool, d: int) -> Mir.Bounded:
     )
 
 
+# UTF-16 beyond ASCII: a BMP character and a surrogate pair (two units).
+WIDE_TEXT = "wide \u03a9 \U0001d11e"
+
+
+def texts(optionals: bool, d: int) -> Mir.Texts:
+    wcase = {1: Mir.WideCase(1, "f\u00fcr"), 2: Mir.WideCase(2, WIDE_TEXT)}.get(d, Mir.WideCase(3, 42))
+    return Mir.Texts(
+        wcode="four",  # at the bound
+        wtext=WIDE_TEXT,
+        wpair=["left", "\u00e9t\u00e9"],
+        wcodes=["ab", "\U0001d11e"],  # a pair, under the bound of 3
+        maybe_wcode="maybe" if optionals else None,
+        maybe_wtext="perhaps \u03a9" if optionals else None,
+        wlist=["one", "\u4e8c"],
+        wcase=wcase,
+    )
+
+
 def ext(optionals: bool, choice: int, depth: int) -> Mir.Ext:
     """Every @external member set, the @optional ones too with `optionals`
     (`depth` more links through `next`); `choice` selects Pointed's case."""
@@ -233,6 +251,21 @@ def main() -> None:
             assert io.few[0] == b.few[0] + 1
             io.few[0] = b.few[0]
             same(io, b)
+
+    # Wide strings, bounded and not, in every place a string goes.
+    nm = Mir.Names(wcode="f\u00fcr", wtext=WIDE_TEXT, tail=77)
+    same(echo.echo_names(nm), nm)
+    for optionals in [True, False]:
+        for d in [1, 2, 3]:
+            t = texts(optionals, d)
+            io = texts(optionals, d)
+            out = Mir.Texts()
+            same(echo.echo_texts(t, io, out), t)
+            same(out, t)
+            # The provider upper-cases the inout's first unit.
+            assert io.wcode == "Four", io.wcode
+            io.wcode = t.wcode
+            same(io, t)
 
     # @external members and cases: C points at each value.
     for optionals in [True, False]:

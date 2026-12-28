@@ -83,6 +83,26 @@ fn wide_child(optionals: bool) -> WideChild {
     }
 }
 
+// UTF-16 beyond ASCII: a BMP character and a surrogate pair (two units).
+const WIDE_TEXT: &str = "wide \u{3a9} \u{1d11e}";
+
+fn texts(optionals: bool, d: i32) -> Texts {
+    Texts {
+        wcode: "four".into(), // at the bound
+        wtext: WIDE_TEXT.into(),
+        wpair: ["left".into(), "\u{e9}t\u{e9}".into()],
+        wcodes: ["ab".into(), "\u{1d11e}".into()], // a pair, under the bound of 3
+        maybe_wcode: optionals.then(|| "maybe".into()),
+        maybe_wtext: optionals.then(|| "perhaps \u{3a9}".into()),
+        wlist: vec!["one".into(), "\u{4e8c}".into()],
+        wcase: match d {
+            1 => WideCase::new_wcode("f\u{fc}r".into()),
+            2 => WideCase::new_wtext(WIDE_TEXT.into()),
+            _ => WideCase::new_plain(42),
+        },
+    }
+}
+
 fn bounded(optionals: bool, d: i32) -> Bounded {
     Bounded {
         code: "full".into(),
@@ -199,6 +219,23 @@ fn main() {
             assert_eq!(io.few[0], b.few[0] + 1);
             io.few[0] = b.few[0];
             assert_eq!(io, b);
+        }
+    }
+
+    // Wide strings, bounded and not, in every place a string goes.
+    let nm = Names { wcode: "f\u{fc}r".into(), wtext: WIDE_TEXT.into(), tail: 77 };
+    assert_eq!(echo.echo_names(&nm), nm);
+    for optionals in [true, false] {
+        for d in 1..=3 {
+            let t = texts(optionals, d);
+            let mut io = t.clone();
+            let mut out = Texts::default();
+            assert_eq!(echo.echo_texts(&t, &mut io, &mut out), t);
+            assert_eq!(out, t);
+            // The provider upper-cases the inout's first unit.
+            assert_eq!(io.wcode, "Four");
+            io.wcode = t.wcode.clone();
+            assert_eq!(io, t);
         }
     }
 
