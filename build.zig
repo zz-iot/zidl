@@ -272,6 +272,9 @@ pub fn build(b: *std.Build) void {
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
     const test_step = b.step("test", "Run unit tests + Zig integration tests");
+    const unit_step = b.step("test-unit", "Run the unit tests only");
+    unit_step.dependOn(&run_mod_tests.step);
+    unit_step.dependOn(&run_exe_tests.step);
     if (b.findProgram(.{ .names = &.{"cargo"} })) |cargo| {
         const rust_runtime_tests = b.step("test-rust-runtime", "Test standalone pure-Rust CDR runtime");
         test_step.dependOn(rust_runtime_tests);
@@ -1167,6 +1170,8 @@ pub fn build(b: *std.Build) void {
             cpp_mod.addIncludePath(b.path(dir));
             cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
             cpp_mod.linkLibrary(provider_lib);
+            // The conversions allocate and free C values through zidl-cdr.
+            linkCdr(cpp_mod, cdr_library);
             const cpp_test = b.addExecutable(.{ .name = variant.name, .root_module = cpp_mod });
             test_step.dependOn(&b.addRunArtifact(cpp_test).step);
         }
@@ -2936,6 +2941,34 @@ pub fn build(b: *std.Build) void {
         linkCdr(consumer, cdr_library);
         const round_trip = b.addExecutable(.{ .name = "zidl-c-abi-mirrors-round-trip", .root_module = consumer });
         mirrors_step.dependOn(&b.addRunArtifact(round_trip).step);
+
+        // C++'s C-ABI binding (the --cpp-generate-impl classes) over the
+        // same provider, with and without RTTI and exceptions.
+        {
+            const cpp_gen = gens.run();
+            cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "-o" });
+            const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-mirrors-cpp");
+            cpp_gen.addFileArg(source);
+            const variants = [_]struct { name: []const u8, flags: []const []const u8 }{
+                .{ .name = "zidl-c-abi-mirrors-cpp", .flags = &.{ "-std=c++17", "-Wall", "-Werror", "-Wno-extern-c-compat" } },
+                .{ .name = "zidl-c-abi-mirrors-cpp-no-rtti-no-exceptions", .flags = &.{ "-std=c++17", "-Wall", "-Werror", "-Wno-extern-c-compat", "-fno-rtti", "-fno-exceptions" } },
+            };
+            for (variants) |variant| {
+                const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });
+                cpp_mod.addCSourceFile(.{ .file = b.path(dir ++ "test.cpp"), .flags = variant.flags });
+                cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "mirrors_impl.cpp"), .flags = variant.flags });
+                cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "mirrors_cdr.cpp"), .flags = variant.flags });
+                cpp_mod.addIncludePath(cpp_dir);
+                cpp_mod.addIncludePath(c_dir);
+                cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+                cpp_mod.linkLibrary(provider);
+                linkCdr(cpp_mod, cdr_library);
+                const cpp_round_trip = b.addExecutable(.{ .name = variant.name, .root_module = cpp_mod });
+                const run = b.addRunArtifact(cpp_round_trip);
+                run.expectStdOutEqual("c++ c_abi_mirrors: all checks passed\n");
+                mirrors_step.dependOn(&run.step);
+            }
+        }
 
         // Rust's C-ABI binding over the same provider.
         if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {

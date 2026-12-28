@@ -805,6 +805,12 @@ fn processFile(
     if (opts.zig_typesupport_library and (!std.mem.eql(u8, opts.backend, "zig") or opts.profile != .full or opts.split_files or opts.no_typesupport or opts.no_typeobject_support or opts.pl_cdr or opts.type_prefix.len != 0 or opts.zig_idiomatic_enums or opts.default_extensibility != .final))
         return error.TypesupportLibraryIncompatibleOptions;
 
+    if (opts.cpp_generate_impl and opts.split_files and std.mem.eql(u8, opts.backend, "cpp")) {
+        try stderr.print("error: --cpp-generate-impl does not support --split-files yet\n", .{});
+        try stderr.flush();
+        std.process.exit(1);
+    }
+
     // ── Phase 5: Code generation ─────────────────────────────────────────────
     if (opts.output_dir.len > 0 and !std.mem.eql(u8, opts.output_dir, ".")) {
         const _io = std.Io.Threaded.global_single_threaded.io();

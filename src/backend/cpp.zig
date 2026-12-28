@@ -50,6 +50,8 @@ const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const encapKindC = cdr_skip.encapKindC;
 const interface = @import("interface.zig");
+const cabi_values = @import("cpp_cabi_values.zig");
+const c_backend = @import("c.zig");
 const xtypes = @import("../xtypes/root.zig");
 
 // ── Public backend struct ─────────────────────────────────────────────────────
@@ -81,7 +83,6 @@ pub const CppBackend = struct {
     ) anyerror!void {
         const self: *CppBackend = @ptrCast(@alignCast(ctx));
         if (viewsEnabledCpp(opts)) try opts.rejectExternal(spec, "C++", "views and builders (--generate-views) do not support @external members yet");
-        if (opts.generate_interfaces) try opts.rejectExternal(spec, "C++", "the C ABI bindings (--generate-interfaces) do not support @external members yet");
         if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -108,32 +109,7 @@ pub const CppBackend = struct {
             try writeOutputFile(self.alloc, io, opts, cpp_filename, cdr_content.items);
         }
 
-        // ── <stem>_impl.cpp ──────────────────────────────────────────────────
-        // Skipped when cpp_generate_impl is also set: generateConcreteImpl writes
-        // the same filename and subsumes the listener bridge + factory output.
-        if (opts.generate_interfaces and !opts.cpp_generate_impl) {
-            var impl_content = std.ArrayList(u8).empty;
-            defer impl_content.deinit(self.alloc);
-            try generateImplSource(self.alloc, spec, opts, &impl_content);
-            const impl_filename = try std.fmt.allocPrint(self.alloc, "{s}_impl.cpp", .{opts.input_stem});
-            defer self.alloc.free(impl_filename);
-            try writeOutputFile(self.alloc, io, opts, impl_filename, impl_content.items);
-        }
-
-        // ── <stem>_impl.hpp + <stem>_impl.cpp (concrete DDS impls) ──────────
-        if (opts.cpp_generate_impl) {
-            var hdr_content = std.ArrayList(u8).empty;
-            defer hdr_content.deinit(self.alloc);
-            var src_content = std.ArrayList(u8).empty;
-            defer src_content.deinit(self.alloc);
-            try generateConcreteImpl(self.alloc, spec, opts, &hdr_content, &src_content);
-            const hdr_filename = try std.fmt.allocPrint(self.alloc, "{s}_impl.hpp", .{opts.input_stem});
-            defer self.alloc.free(hdr_filename);
-            const src_filename2 = try std.fmt.allocPrint(self.alloc, "{s}_impl.cpp", .{opts.input_stem});
-            defer self.alloc.free(src_filename2);
-            try writeOutputFile(self.alloc, io, opts, hdr_filename, hdr_content.items);
-            try writeOutputFile(self.alloc, io, opts, src_filename2, src_content.items);
-        }
+        if (opts.cpp_generate_impl) try writeConcreteImpl(self.alloc, io, spec, opts);
     }
 
     fn vtableDeinit(ctx: *anyopaque) void {
@@ -141,6 +117,22 @@ pub const CppBackend = struct {
         self.alloc.destroy(self);
     }
 };
+
+/// `<stem>_impl.hpp` + `<stem>_impl.cpp`: the concrete C ABI-backed classes
+/// of `--cpp-generate-impl`, one pair for the whole IDL, split or not.
+fn writeConcreteImpl(alloc: std.mem.Allocator, io: std.Io, spec: *const ir.Spec, opts: interface.Options) !void {
+    var hdr_content = std.ArrayList(u8).empty;
+    defer hdr_content.deinit(alloc);
+    var src_content = std.ArrayList(u8).empty;
+    defer src_content.deinit(alloc);
+    try generateConcreteImpl(alloc, spec, opts, &hdr_content, &src_content);
+    const hdr_filename = try std.fmt.allocPrint(alloc, "{s}_impl.hpp", .{opts.input_stem});
+    defer alloc.free(hdr_filename);
+    const src_filename = try std.fmt.allocPrint(alloc, "{s}_impl.cpp", .{opts.input_stem});
+    defer alloc.free(src_filename);
+    try writeOutputFile(alloc, io, opts, hdr_filename, hdr_content.items);
+    try writeOutputFile(alloc, io, opts, src_filename, src_content.items);
+}
 
 // ── Public entry point (testable) ─────────────────────────────────────────────
 
@@ -713,7 +705,7 @@ const Generator = struct {
             switch (kind) {
                 .owned => try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, optional, memberDefaultCpp(m), "    "),
                 .primitives => {
-                    const elem = if (m.dimensions.len > 0) m.type_ref else cdr_skip.resolveAlias(m.type_ref).sequence.element.*;
+                    const elem = if (m.dimensions.len > 0) m.type_ref else resolveTypeRef(m.type_ref).sequence.element.*;
                     const t = baseToCppType(cdr_skip.bulkBase(elem).?);
                     if (optional) {
                         try self.print("    std::optional<::zidl::PrimitivesReservation<{s}>> {s}{{}};\n", .{ t, m.name });
@@ -757,7 +749,7 @@ const Generator = struct {
             switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
                 .owned => try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, optional, memberDefaultCpp(m), "    "),
                 .primitives => {
-                    const elem = if (m.dimensions.len > 0) m.type_ref else cdr_skip.resolveAlias(m.type_ref).sequence.element.*;
+                    const elem = if (m.dimensions.len > 0) m.type_ref else resolveTypeRef(m.type_ref).sequence.element.*;
                     const t = baseToCppType(cdr_skip.bulkBase(elem).?);
                     if (optional) {
                         try self.print("    std::optional<::zidl::PrimitivesView<{s}>> {s}{{}};\n", .{ t, m.name });
@@ -1493,13 +1485,13 @@ const Generator = struct {
         return switch (dv) {
             .integer => |v| std.fmt.allocPrint(self.alloc, "{f}", .{interface.cIntegerLiteral(v)}),
             .long_float => |v| blk: {
-                const resolved = cdr_skip.resolveAlias(type_ref);
+                const resolved = resolveTypeRef(type_ref);
                 if (resolved == .base and resolved.base == .long_double)
                     break :blk std.fmt.allocPrint(self.alloc, "ZidlFloat128{{{{{f}}}}}", .{interface.binary128Octets(v)});
                 break :blk interface.cLongFloatDefault(self.alloc, v, resolved);
             },
             .float => |v| blk: {
-                const resolved = cdr_skip.resolveAlias(type_ref);
+                const resolved = resolveTypeRef(type_ref);
                 const suffix = if (resolved == .base and resolved.base == .float) "f" else "";
                 break :blk std.fmt.allocPrint(self.alloc, "{f}{s}", .{ interface.floatLiteral(v), suffix });
             },
@@ -1590,10 +1582,6 @@ const Generator = struct {
 // "ovidds::Frame" with name "Frame" → "ovidds"
 // "a::b::Foo"    with name "Foo"   → "a::b"
 // "Topic"        with name "Topic" → "" (global scope)
-fn moduleNsOf(qname: []const u8, name: []const u8) []const u8 {
-    if (qname.len == name.len) return "";
-    return qname[0 .. qname.len - name.len - 2];
-}
 
 fn escapeStringLiteral(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -1848,6 +1836,17 @@ const CdrGenerator = struct {
         try self.write("#include \"zidl_cdr.h\"\n");
         try self.write("#include <cstring>\n");
         try self.write("\n");
+        // With a C header beside it, {stem}.hpp declares none of these: the C
+        // header declares the C ABI's own, of the C types. Declare the C++
+        // ones here, with C++ linkage, so a recursive type's codec can call
+        // its own functions before their definitions.
+        const has_c_header = self.opts.generate_interfaces and
+            (hasHandleAccessorInterfaces(spec.items) or hasCallbackInterfaces(spec.items));
+        if (has_c_header) {
+            var protos = Generator{ .alloc = self.alloc, .out = self.out, .opts = self.opts };
+            var any = false;
+            try protos.collectCdrProtos(spec.items, &any);
+        }
         try self.emitItems(spec.items);
     }
 
@@ -2032,7 +2031,7 @@ const CdrGenerator = struct {
                 try self.printI("_rc = {s}.reserve(_w, {d}u);\n", .{ access, total });
                 try self.writeI("if (_rc) return _rc;\n");
             } else {
-                if (cdr_skip.resolveAlias(m.type_ref).sequence.bound) |n| try self.printI("if ({s}.size() > {d}u) return ZIDL_CDR_INVALID;\n", .{ access, n });
+                if (resolveTypeRef(m.type_ref).sequence.bound) |n| try self.printI("if ({s}.size() > {d}u) return ZIDL_CDR_INVALID;\n", .{ access, n });
                 try self.printI("if ((uint64_t){s}.size() > UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n", .{access});
                 try self.printI("_rc = zidl_cdr_write_u32(_w, (uint32_t){s}.size());\n", .{access});
                 try self.writeI("if (_rc) return _rc;\n");
@@ -2040,7 +2039,7 @@ const CdrGenerator = struct {
                 try self.writeI("if (_rc) return _rc;\n");
             },
             .string => {
-                if (cdr_skip.resolveAlias(m.type_ref).string) |n| try self.printI("if ({s}.size() > {d}u) return ZIDL_CDR_INVALID;\n", .{ access, n });
+                if (resolveTypeRef(m.type_ref).string) |n| try self.printI("if ({s}.size() > {d}u) return ZIDL_CDR_INVALID;\n", .{ access, n });
                 try self.printI("if ((uint64_t){s}.size() >= UINT32_MAX) return ZIDL_CDR_OVERFLOW;\n", .{access});
                 try self.printI("_rc = zidl_cdr_write_string(_w, {s}.data() ? {s}.data() : \"\", (uint32_t){s}.size());\n", .{ access, access, access });
                 try self.writeI("if (_rc) return _rc;\n");
@@ -2125,7 +2124,7 @@ const CdrGenerator = struct {
                     try self.printI("_rc = zidl_cdr_read_primitives_view(_r, {d}u, {d}u, {s}.c_view());\n", .{ total, width, lval });
                     try cdr_skip.readRcCheck(self);
                 } else {
-                    const bound = cdr_skip.resolveAlias(m.type_ref).sequence.bound orelse 0;
+                    const bound = resolveTypeRef(m.type_ref).sequence.bound orelse 0;
                     try self.writeI("{ uint32_t _vn;\n");
                     self.indent_depth += 1;
                     try self.printI("_rc = zidl_cdr_read_sequence_count(_r, {d}u, {d}u, &_vn);\n", .{ width, bound });
@@ -2141,7 +2140,7 @@ const CdrGenerator = struct {
                 self.indent_depth += 1;
                 try self.writeI("_rc = zidl_cdr_read_string_zerocopy(_r, &_vs, &_vl);\n");
                 try cdr_skip.readRcCheck(self);
-                if (cdr_skip.resolveAlias(m.type_ref).string) |n| {
+                if (resolveTypeRef(m.type_ref).string) |n| {
                     try self.printI("if (_vl > {d}u) return ZIDL_CDR_INVALID;\n", .{n});
                 }
                 try self.printI("{s} = std::string_view(_vs, _vl);\n", .{lval});
@@ -2489,7 +2488,8 @@ const CdrGenerator = struct {
             defer self.alloc.free(name);
             try cdr_skip.emitReadFunction(self, name, null, false, "0");
         }
-        try self.writeI("int _rc;\n");
+        // An empty final struct skips nothing.
+        try self.writeI(if (s.members.len == 0) "int _rc; (void)_rc;\n" else "int _rc;\n");
         if (mutable) {
             try self.writeI("_rc = zidl_cdr_skip_mutable(_r);\nreturn _rc;\n");
         } else {
@@ -3234,6 +3234,15 @@ const CdrGenerator = struct {
         }
     }
 
+    /// A `default: break;` for a lifecycle switch with no default case: a
+    /// discriminator no case selects holds nothing, and an enum one must not
+    /// trip -Wswitch.
+    fn emitUnionNoCaseDefault(self: *CdrGenerator, u: *const ir.Union) !void {
+        if (unionHasDefaultCaseCpp(u)) return;
+        try self.writeI("default:\n");
+        try self.writeI("    break;\n");
+    }
+
     fn emitUnionDestroyActive(self: *CdrGenerator, u: *const ir.Union, cpp_qname: []const u8) anyerror!void {
         try self.print("void {s}::_destroy_active() noexcept {{\n", .{cpp_qname});
         try self.printI("switch ({s}_disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
@@ -3245,6 +3254,7 @@ const CdrGenerator = struct {
             try self.writeI("break;\n");
             self.indent_depth -= 1;
         }
+        try self.emitUnionNoCaseDefault(u);
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.write("}\n\n");
@@ -3261,6 +3271,7 @@ const CdrGenerator = struct {
             try self.writeI("break;\n");
             self.indent_depth -= 1;
         }
+        try self.emitUnionNoCaseDefault(u);
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.write("}\n\n");
@@ -3291,6 +3302,7 @@ const CdrGenerator = struct {
             try self.writeI("break;\n");
             self.indent_depth -= 1;
         }
+        try self.emitUnionNoCaseDefault(u);
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.write("}\n\n");
@@ -3324,6 +3336,7 @@ const CdrGenerator = struct {
             try self.writeI("break;\n");
             self.indent_depth -= 1;
         }
+        try self.emitUnionNoCaseDefault(u);
         self.indent_depth -= 1;
         try self.writeI("}\n");
         try self.write("}\n\n");
@@ -3836,7 +3849,7 @@ const CdrGenerator = struct {
                     self.indent_depth += 1;
                     const elem_lval = try std.fmt.allocPrint(self.alloc, "{s}[{s}]", .{ lval, si });
                     defer self.alloc.free(elem_lval);
-                    const is_bool = switch (cdr_skip.resolveAlias(seq.element.*)) {
+                    const is_bool = switch (resolveTypeRef(seq.element.*)) {
                         .base => |b| b == .boolean,
                         else => false,
                     };
@@ -4034,7 +4047,8 @@ pub fn generateConcreteImpl(
     src_out: *std.ArrayList(u8),
 ) !void {
     try opts.validateHandleRetirement();
-    var gen = ConcreteImplGenerator{ .alloc = alloc, .opts = opts, .hdr = hdr_out, .src = src_out };
+    var gen = ConcreteImplGenerator{ .alloc = alloc, .opts = opts, .hdr = hdr_out, .src = src_out, .values = .{ .alloc = alloc } };
+    defer gen.values.deinit();
     defer gen.entity_base_ifaces.deinit(alloc);
     defer gen.wrapped_entities.deinit(alloc);
     defer interface.deinitFamilies(alloc, &gen.families);
@@ -4069,6 +4083,9 @@ const ConcreteImplGenerator = struct {
     /// class owning it, for `emitRetireObserver`. Filled while emitting
     /// methods, so in the real pass, not the pre-scan.
     retire_caches: std.ArrayListUnmanaged([]u8) = .empty,
+    /// The C ABI value conversions the methods use (`cpp_cabi_values`),
+    /// rendered ahead of them once every method is written.
+    values: cabi_values.ValueConv = .{ .alloc = std.heap.page_allocator },
 
     /// The `Family` a given interface belongs to: its shared-box root and
     /// how many members are in that root's group. `size <= 1` means "no
@@ -4115,7 +4132,7 @@ const ConcreteImplGenerator = struct {
             // header, so std::mutex/std::unordered_map must already be
             // complete types by the time this file's own class bodies are
             // parsed -- not just by the time the .cpp implementing them is.
-            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include <atomic>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
+            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include <atomic>\n#include <deque>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
             .{ self.opts.input_stem, self.opts.input_stem },
         );
         if (spec.import_files.len != 0) {
@@ -4170,6 +4187,7 @@ const ConcreteImplGenerator = struct {
             scratch_hdr.deinit(self.alloc);
             scratch_src.deinit(self.alloc);
             try prescan_result;
+            self.values.reset();
         }
 
         try self.srcPrint(
@@ -4211,8 +4229,13 @@ const ConcreteImplGenerator = struct {
         if (self.opts.listener_failure_report.len > 0)
             try self.srcPrint("extern \"C\" bool {s}(int reason);\n", .{self.opts.listener_failure_report});
         try self.srcWrite("\n");
+        const values_at = self.src.items.len;
         try self.emitItems(spec.items);
         try self.emitRetireObserver();
+        var values_src = std.ArrayList(u8).empty;
+        defer values_src.deinit(self.alloc);
+        try self.values.render(&values_src, self.alloc);
+        try self.src.insertSlice(self.alloc, values_at, values_src.items);
     }
 
     fn emitItems(self: *ConcreteImplGenerator, items: []const ir.ModuleItem) anyerror!void {
@@ -4797,50 +4820,15 @@ const ConcreteImplGenerator = struct {
         const c_name = try cNameOf(self.alloc, iface.qualified_name);
         defer self.alloc.free(c_name);
         for (iface.statics) |*op| {
-            for (op.params) |p| switch (paramAdaptKind(p)) {
-                .direct, .str_in, .struct_in, .complex_struct_in, .seq_in, .entity_in => {},
-                else => return error.UnsupportedStaticParam,
-            };
+            try self.checkForwardable(iface.qualified_name, op);
             const ret_cpp = if (op.return_type) |rt| try self.typeRefToCpp(rt) else try self.alloc.dupe(u8, "void");
             defer self.alloc.free(ret_cpp);
             try self.srcPrint("{s} {s}::{s}(", .{ ret_cpp, iface.name, op.name });
             try self.emitCtorParams(op, false);
             try self.srcWrite(") {\n");
-            var seq_ctr: usize = 0;
-            for (op.params) |p| switch (paramAdaptKind(p)) {
-                .complex_struct_in => {
-                    const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
-                    defer self.alloc.free(c_var);
-                    try self.emitComplexStructAdaptIn(c_var, p.name, p.type_ref, &seq_ctr);
-                },
-                .seq_in => try self.emitSeqParamAdaptIn(p, &seq_ctr),
-                else => {},
-            };
-            switch (returnAdaptKind(op.return_type)) {
-                .entity => {
-                    const ret_c = try self.typeRefToCType(op.return_type.?);
-                    defer self.alloc.free(ret_c);
-                    const impl_name = try self.entityImplName(op.return_type.?);
-                    defer self.alloc.free(impl_name);
-                    try self.markWrapped(op.return_type.?);
-                    try self.srcPrint("    {s} _h = {s}_{s}(", .{ ret_c, c_name, op.name });
-                    try self.emitStaticArgs(op.params);
-                    try self.srcPrint(");\n    return {s}::_getOrCreate(_h);\n", .{impl_name});
-                },
-                .direct => {
-                    const enum_cpp: ?[]const u8 = if (op.return_type) |rt| (if (typeRefIsEnumLike(rt)) try self.typeRefToCpp(rt) else null) else null;
-                    defer if (enum_cpp) |e| self.alloc.free(e);
-                    if (enum_cpp) |e| {
-                        try self.srcPrint("    return static_cast<{s}>({s}_{s}(", .{ e, c_name, op.name });
-                    } else {
-                        try self.srcPrint("    {s}{s}_{s}(", .{ if (op.return_type != null) "return " else "", c_name, op.name });
-                    }
-                    try self.emitStaticArgs(op.params);
-                    try self.srcWrite(if (enum_cpp != null) "));\n" else ");\n");
-                },
-                // The builder admits only interface, primitive and enum results.
-                .str_ret, .todo => return error.UnsupportedStaticResult,
-            }
+            const c_fn = try std.fmt.allocPrint(self.alloc, "{s}_{s}", .{ c_name, op.name });
+            defer self.alloc.free(c_fn);
+            try self.emitForwardedCall(c_fn, null, op.params, op.return_type, op);
             try self.srcWrite("}\n\n");
         }
     }
@@ -4933,8 +4921,9 @@ const ConcreteImplGenerator = struct {
         try self.srcWrite("}\n\n");
 
         for (iface.constructors) |*op| {
+            try self.checkForwardable(iface.qualified_name, op);
             for (op.params) |p| switch (paramAdaptKind(p)) {
-                .direct, .str_in, .struct_in, .complex_struct_in, .seq_in, .entity_in => {},
+                .direct, .str_in, .value, .seq_in, .entity_in => if (p.mode != .in_) return error.UnsupportedConstructorParam,
                 else => return error.UnsupportedConstructorParam,
             };
             // The default-allocator form forwards to the allocator one.
@@ -4948,15 +4937,7 @@ const ConcreteImplGenerator = struct {
             try self.emitCtorParams(op, true);
             try self.srcWrite(") {\n");
             var seq_ctr: usize = 0;
-            for (op.params) |p| switch (paramAdaptKind(p)) {
-                .complex_struct_in => {
-                    const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
-                    defer self.alloc.free(c_var);
-                    try self.emitComplexStructAdaptIn(c_var, p.name, p.type_ref, &seq_ctr);
-                },
-                .seq_in => try self.emitSeqParamAdaptIn(p, &seq_ctr),
-                else => {},
-            };
+            try self.emitCallPrologue(op.params, false, &seq_ctr);
             try self.srcPrint("    {s} _h = {s}_{s}_with_allocator(allocator", .{ c_name, c_name, op.name });
             try self.emitAdaptedParams(op.params);
             try self.srcWrite(");\n");
@@ -5197,174 +5178,173 @@ const ConcreteImplGenerator = struct {
             return;
         }
 
-        if (!self.opIsAdaptable(op)) {
-            try self.srcWrite("    /* TODO: adapt parameters/return (sequence or complex QoS) */\n");
-            if (op.return_type) |rt| {
-                switch (rt) {
-                    .named => |td| switch (td) {
-                        .interface => try self.srcWrite("    return nullptr;\n"),
-                        else => try self.srcWrite("    return {};\n"),
-                    },
-                    else => try self.srcWrite("    return {};\n"),
-                }
-            }
-            try self.srcWrite("}\n\n");
-            return;
-        }
+        try self.checkForwardable(owner.qualified_name, op);
+        const c_fn = try std.fmt.allocPrint(self.alloc, "{s}_{s}", .{ owner_c_name, op.name });
+        defer self.alloc.free(c_fn);
+        try self.emitForwardedCall(c_fn, handle_expr, op.params, op.return_type, op);
+        try self.srcWrite("}\n\n");
+    }
 
-        // Emit C adaptation locals for complex struct in-params (QoS types with sequences),
-        // top-level sequence in-params (StringSeq, OctetSeq, etc.), and zero-init
-        // C locals for complex struct out-params (filled post-call by emitComplexStructAdaptOut).
+    // ── Forwarding a call to the C ABI ────────────────────────────────────────
+
+    /// Fails generation when a parameter or the result of `op` cannot cross
+    /// the C ABI from C++ yet, naming the operation and the reason.
+    fn checkForwardable(self: *ConcreteImplGenerator, owner_qname: []const u8, op: *const ir.Operation) !void {
+        for (op.params) |p| if (paramUnsupported(p.type_ref, p.mode)) |why| return self.reportUnforwardable(owner_qname, op.name, why);
+        if (op.return_type) |rt| if (resultUnsupported(rt)) |why| return self.reportUnforwardable(owner_qname, op.name, why);
+    }
+
+    fn reportUnforwardable(self: *ConcreteImplGenerator, owner_qname: []const u8, member: []const u8, why: []const u8) !void {
+        const reason = try std.fmt.allocPrint(self.alloc, "the C ABI bindings (--cpp-generate-impl) do not forward {s} yet", .{why});
+        defer self.alloc.free(reason);
+        return self.opts.unsupportedMember("C++", owner_qname, member, reason, error.UnsupportedCAbiValue);
+    }
+
+    /// The C type of a value local for `tr`: what an `out` pointer points at.
+    fn cValueType(self: *ConcreteImplGenerator, tr: ir.TypeRef) ![]u8 {
+        return c_backend.cTypeName(self.alloc, "", tr);
+    }
+
+    /// The body of a forwarding method after its guards: C copies of the
+    /// arguments, the call `c_fn(receiver, ...)` (no receiver for a static),
+    /// the `out` and `inout` values copied back, and the result. Every C copy
+    /// is freed on the way out, an exception included.
+    fn emitForwardedCall(
+        self: *ConcreteImplGenerator,
+        c_fn: []const u8,
+        receiver: ?[]const u8,
+        params: []const ir.Parameter,
+        ret: ?ir.TypeRef,
+        op: ?*const ir.Operation,
+    ) !void {
         var seq_ctr: usize = 0;
-        for (op.params) |p| {
-            switch (paramAdaptKind(p)) {
-                .complex_struct_in => {
-                    const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
-                    defer self.alloc.free(c_var);
-                    try self.emitComplexStructAdaptIn(c_var, p.name, p.type_ref, &seq_ctr);
-                },
-                .seq_in => try self.emitSeqParamAdaptIn(p, &seq_ctr),
-                .complex_struct_out => {
-                    const s: *const ir.Struct = switch (p.type_ref) {
-                        .named => |td| switch (td) {
-                            .struct_ => |s| s,
-                            else => unreachable,
-                        },
-                        else => unreachable,
-                    };
-                    const c_type = try cNameOf(self.alloc, s.qualified_name);
-                    defer self.alloc.free(c_type);
-                    try self.srcPrint("    {s} _c_{s}{{}};\n", .{ c_type, p.name });
-                },
-                .seq_out => {
-                    // Walk typedef chain to find the C type name for the sequence.
-                    var tr = p.type_ref;
-                    const c_type: ?[]u8 = while (true) {
-                        switch (tr) {
-                            .named => |td| switch (td) {
-                                .typedef => |t| {
-                                    if (t.dimensions.len != 0) break null;
-                                    switch (t.type_ref) {
-                                        .sequence => break try cNameOf(self.alloc, t.qualified_name),
-                                        else => tr = t.type_ref,
-                                    }
-                                },
-                                else => break null,
-                            },
-                            else => break null,
-                        }
-                    };
-                    if (c_type) |ct| {
-                        defer self.alloc.free(ct);
-                        try self.srcPrint("    {s} _c_{s}{{}};\n", .{ ct, p.name });
-                    }
-                },
-                else => {},
-            }
-        }
+        try self.emitCallPrologue(params, false, &seq_ctr);
 
-        // Emit listener local vars
-        for (op.params) |p| {
-            if (paramAdaptKind(p) == .listener_in) {
-                const lc = try self.listenerCType(p.type_ref);
-                defer self.alloc.free(lc);
-                const bridge_name = try self.listenerBridgeName(p.type_ref);
-                defer self.alloc.free(bridge_name);
-                try self.srcPrint("    {s}* _lp_{s} = nullptr;\n", .{ lc, p.name });
-                try self.srcPrint("    {s} _l_{s}{{}};\n", .{ lc, p.name });
-                try self.srcPrint(
-                    "    if ({[n]s}) {{ _l_{[n]s} = {[b]s}::c_listener({[n]s}); _lp_{[n]s} = &_l_{[n]s}; }}\n",
-                    .{ .b = bridge_name, .n = p.name },
-                );
-            }
-        }
-
-        // Build the C call
-        const ret_kind = returnAdaptKind(op.return_type);
+        const ret_kind = returnAdaptKind(ret);
+        var ret_c: ?[]u8 = null;
+        defer if (ret_c) |r| self.alloc.free(r);
         switch (ret_kind) {
+            .direct => try self.srcWrite(if (ret != null) "    const auto _rc = " else "    "),
             .entity => {
-                const ret_c = try self.typeRefToCType(op.return_type.?);
-                defer self.alloc.free(ret_c);
-                const impl_name = try self.entityImplName(op.return_type.?);
+                ret_c = try self.typeRefToCType(ret.?);
+                try self.markWrapped(ret.?);
+                try self.srcPrint("    {s} _h = ", .{ret_c.?});
+            },
+            .str_ret => try self.srcWrite("    const char* _r = "),
+            .wstr_ret => {
+                try self.values.require(ret.?);
+                try self.srcWrite("    const uint16_t* _r = ");
+            },
+            .value => {
+                try self.values.require(ret.?);
+                ret_c = try self.cValueType(ret.?);
+                try self.srcPrint("    {s} _cr = ", .{ret_c.?});
+            },
+            .unsupported => return error.UnsupportedCAbiValue,
+        }
+        try self.srcPrint("{s}(", .{c_fn});
+        if (receiver) |r| {
+            try self.srcWrite(r);
+            try self.emitAdaptedParams(params);
+        } else try self.emitStaticArgs(params);
+        try self.srcWrite(");\n");
+        if (ret_kind == .value) try self.srcPrint("    zidl_c_guard<{s}> _gr(_cr);\n", .{ret_c.?});
+
+        try self.emitCallEpilogue(params, false, &seq_ctr);
+
+        // A call that fails registers none of its callbacks, so the provider
+        // never releases the registrations built for them. Only
+        // `@success_result` on the return type says which value is success
+        // (`interface.callbackSuccessResult`): without it, releasing on any
+        // value could free a callback the provider still holds.
+        if (ret_kind == .direct and ret != null) if (op) |o| if (interface.callbackSuccessResult(o)) |ok| for (params) |p| {
+            if (paramAdaptKind(p) != .listener_in) continue;
+            const bridge_name = try self.listenerBridgeName(p.type_ref);
+            defer self.alloc.free(bridge_name);
+            try self.srcPrint(
+                "    if (_rc != {[ok]d} && _lp_{[n]s}) {[b]s}::release_c_listener(_l_{[n]s}.listener_data);\n",
+                .{ .ok = ok, .n = p.name, .b = bridge_name },
+            );
+        };
+
+        switch (ret_kind) {
+            .direct => if (ret) |rt| {
+                if (typeRefIsEnumLike(rt)) {
+                    const cpp = try self.typeRefToCpp(rt);
+                    defer self.alloc.free(cpp);
+                    try self.srcPrint("    return static_cast<{s}>(_rc);\n", .{cpp});
+                } else try self.srcWrite("    return _rc;\n");
+            },
+            // The created entity's provider releases a listener it does not
+            // install, so the registration is never ours to release.
+            .entity => {
+                const impl_name = try self.entityImplName(ret.?);
                 defer self.alloc.free(impl_name);
-                try self.markWrapped(op.return_type.?);
-                try self.srcPrint("    {s} _h = {s}_{s}({s}", .{ ret_c, owner_c_name, op.name, handle_expr });
-                try self.emitAdaptedParams(op.params);
-                try self.srcWrite(");\n");
-                // The created entity's provider releases a listener it does
-                // not install, so the registration is never ours to release.
                 try self.srcPrint("    return {s}::_getOrCreate(_h);\n", .{impl_name});
             },
             .str_ret => {
-                try self.srcPrint("    const char* _r = {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-                try self.emitAdaptedParams(op.params);
-                try self.srcWrite(");\n");
                 const str_t = stringTypeName(self.opts);
                 try self.srcPrint("    return _r ? {s}(_r) : {s}{{}};\n", .{ str_t, str_t });
             },
-            .direct => {
-                const needs_post = for (op.params) |p| {
-                    const k = paramAdaptKind(p);
-                    if (k == .complex_struct_out or k == .seq_out or k == .listener_in) break true;
-                } else false;
-                if (needs_post) {
-                    if (op.return_type != null) {
-                        try self.srcPrint("    const auto _rc = {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-                    } else {
-                        try self.srcPrint("    {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-                    }
-                    try self.emitAdaptedParams(op.params);
-                    try self.srcWrite(");\n");
-                    for (op.params) |p| {
-                        switch (paramAdaptKind(p)) {
-                            .complex_struct_out => try self.emitComplexStructAdaptOut(p.name, p.type_ref, &seq_ctr),
-                            .seq_out => try self.emitSeqParamAdaptOut(p, &seq_ctr),
-                            else => {},
-                        }
-                    }
-                    // A call that fails registers none of its callbacks, so
-                    // the provider never releases the registrations built for
-                    // them. Only `@success_result` on the return type says
-                    // which value is success (`interface.callbackSuccessResult`):
-                    // without it, releasing on any value could free a callback
-                    // the provider still holds.
-                    if (interface.callbackSuccessResult(op)) |ok| for (op.params) |p| {
-                        if (paramAdaptKind(p) != .listener_in) continue;
-                        const bridge_name = try self.listenerBridgeName(p.type_ref);
-                        defer self.alloc.free(bridge_name);
-                        try self.srcPrint(
-                            "    if (_rc != {[ok]d} && _lp_{[n]s}) {[b]s}::release_c_listener(_l_{[n]s}.listener_data);\n",
-                            .{ .ok = ok, .n = p.name, .b = bridge_name },
-                        );
-                    };
-                    if (op.return_type) |rt| {
-                        if (typeRefIsEnumLike(rt)) {
-                            const cpp = try self.typeRefToCpp(rt);
-                            defer self.alloc.free(cpp);
-                            try self.srcPrint("    return static_cast<{s}>(_rc);\n", .{cpp});
-                        } else try self.srcWrite("    return _rc;\n");
-                    }
-                } else {
-                    // A C enum converts to the C++ enum class only by a cast.
-                    const enum_cpp: ?[]const u8 = if (op.return_type) |rt| (if (typeRefIsEnumLike(rt)) try self.typeRefToCpp(rt) else null) else null;
-                    defer if (enum_cpp) |e| self.alloc.free(e);
-                    if (enum_cpp) |e| {
-                        try self.srcPrint("    return static_cast<{s}>({s}_{s}({s}", .{ e, owner_c_name, op.name, handle_expr });
-                    } else if (op.return_type != null) {
-                        try self.srcPrint("    return {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-                    } else {
-                        try self.srcPrint("    {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-                    }
-                    try self.emitAdaptedParams(op.params);
-                    try self.srcWrite(if (enum_cpp != null) "));\n" else ");\n");
-                }
+            .wstr_ret => try self.srcPrint("    {s} _wr;\n    zidl_c_from(_r, _wr);\n    return _wr;\n", .{wstringTypeName(self.opts)}),
+            .value => {
+                const cpp = try self.typeRefToCpp(ret.?);
+                defer self.alloc.free(cpp);
+                try self.srcPrint("    {s} _r{{}};\n    zidl_c_from(_cr, _r);\n    return _r;\n", .{cpp});
             },
-            .todo => {
-                try self.srcWrite("    /* TODO: return type not adaptable */\n");
-                try self.srcWrite("    return {};\n");
-            },
+            .unsupported => unreachable,
         }
-        try self.srcWrite("}\n\n");
+    }
+
+    /// The locals each parameter needs before the C call: a C copy of each
+    /// value (left empty for `out`), freed by its guard; the entity-sequence
+    /// and listener adapters' own. `skip_raw` leaves out raw-loan parameters,
+    /// which pass straight through.
+    fn emitCallPrologue(self: *ConcreteImplGenerator, params: []const ir.Parameter, skip_raw: bool, seq_ctr: *usize) !void {
+        for (params) |p| {
+            if (skip_raw and Generator.rawLoanParamCType(p) != null) continue;
+            switch (paramAdaptKind(p)) {
+                .value => {
+                    try self.values.require(p.type_ref);
+                    const ct = try self.cValueType(p.type_ref);
+                    defer self.alloc.free(ct);
+                    try self.srcPrint("    {[t]s} _c_{[n]s}{{}};\n    zidl_c_guard<{[t]s}> _g_{[n]s}(_c_{[n]s});\n", .{ .t = ct, .n = p.name });
+                    if (p.mode != .out) try self.srcPrint("    zidl_c_to({[n]s}, _c_{[n]s});\n", .{ .n = p.name });
+                },
+                .seq_in => try self.emitSeqParamAdaptIn(p, seq_ctr),
+                .seq_out => {
+                    const ct = try cNameOf(self.alloc, entitySeqTypedef(p.type_ref).?.qualified_name);
+                    defer self.alloc.free(ct);
+                    try self.srcPrint("    {s} _c_{s}{{}};\n", .{ ct, p.name });
+                },
+                .listener_in => {
+                    const lc = try self.listenerCType(p.type_ref);
+                    defer self.alloc.free(lc);
+                    const bridge_name = try self.listenerBridgeName(p.type_ref);
+                    defer self.alloc.free(bridge_name);
+                    try self.srcPrint("    {s}* _lp_{s} = nullptr;\n", .{ lc, p.name });
+                    try self.srcPrint("    {s} _l_{s}{{}};\n", .{ lc, p.name });
+                    try self.srcPrint(
+                        "    if ({[n]s}) {{ _l_{[n]s} = {[b]s}::c_listener({[n]s}); _lp_{[n]s} = &_l_{[n]s}; }}\n",
+                        .{ .b = bridge_name, .n = p.name },
+                    );
+                },
+                .direct, .str_in, .entity_in => {},
+                .unsupported => return error.UnsupportedCAbiValue,
+            }
+        }
+    }
+
+    /// After the C call: each `out` and `inout` value copied back.
+    fn emitCallEpilogue(self: *ConcreteImplGenerator, params: []const ir.Parameter, skip_raw: bool, seq_ctr: *usize) !void {
+        for (params) |p| {
+            if (skip_raw and Generator.rawLoanParamCType(p) != null) continue;
+            switch (paramAdaptKind(p)) {
+                .value => if (p.mode != .in_) try self.srcPrint("    zidl_c_from(_c_{s}, {s});\n", .{ p.name, p.name }),
+                .seq_out => try self.emitSeqParamAdaptOut(p, seq_ctr),
+                else => {},
+            }
+        }
     }
 
     fn emitEntityAttr(
@@ -5380,89 +5360,83 @@ const ConcreteImplGenerator = struct {
         defer self.alloc.free(handle_expr);
         const at = try self.typeRefToCpp(attr.type_ref);
         defer self.alloc.free(at);
+        if (resultUnsupported(attr.type_ref)) |why| return self.reportUnforwardable(owner.qualified_name, attr.name, why);
+        const set_kind = paramAdaptKindForTypeRef(attr.type_ref, .in_);
+        if (!attr.readonly) switch (set_kind) {
+            .direct, .str_in, .value, .entity_in => {},
+            .unsupported => return self.reportUnforwardable(owner.qualified_name, attr.name, paramUnsupported(attr.type_ref, .in_).?),
+            .listener_in, .seq_in, .seq_out => return self.reportUnforwardable(owner.qualified_name, attr.name, "listener or entity-sequence attributes"),
+        };
 
         // Getter
         try self.srcPrint("{s} {s}Impl::{s}() const {{\n", .{ at, class_name, attr.name });
         try self.emitRetiredGuard(iface, attr.type_ref);
-        switch (returnAdaptKind(attr.type_ref)) {
-            .entity => {
-                const ret_c = try self.typeRefToCType(attr.type_ref);
-                defer self.alloc.free(ret_c);
-                const impl_name = try self.entityImplName(attr.type_ref);
-                defer self.alloc.free(impl_name);
-                try self.markWrapped(attr.type_ref);
-                try self.srcPrint("    {s} _h = {s}_get_{s}({s});\n", .{ ret_c, owner_c_name, attr.name, handle_expr });
-                try self.srcPrint("    return {s}::_getOrCreate(_h);\n", .{impl_name});
-            },
-            .str_ret => {
-                try self.srcPrint("    const char* _r = {s}_get_{s}({s});\n", .{ owner_c_name, attr.name, handle_expr });
-                const str_t = stringTypeName(self.opts);
-                try self.srcPrint("    return _r ? {s}(_r) : {s}{{}};\n", .{ str_t, str_t });
-            },
-            .direct => {
-                if (typeRefIsEnumLike(attr.type_ref)) {
-                    try self.srcPrint("    return static_cast<{s}>({s}_get_{s}({s}));\n", .{ at, owner_c_name, attr.name, handle_expr });
-                } else {
-                    try self.srcPrint("    return {s}_get_{s}({s});\n", .{ owner_c_name, attr.name, handle_expr });
-                }
-            },
-            .todo => {
-                try self.srcWrite("    /* TODO */\n    return {};\n");
-            },
-        }
+        const get_fn = try std.fmt.allocPrint(self.alloc, "{s}_get_{s}", .{ owner_c_name, attr.name });
+        defer self.alloc.free(get_fn);
+        try self.emitForwardedCall(get_fn, handle_expr, &.{}, attr.type_ref, null);
         try self.srcWrite("}\n\n");
 
-        if (!attr.readonly) {
-            try self.srcPrint("void {s}Impl::{s}({s} value) {{\n", .{ class_name, attr.name, at });
-            try self.emitRetiredGuard(iface, null);
-            switch (paramAdaptKindForTypeRef(attr.type_ref, .in_)) {
-                .direct => {
-                    if (typeRefIsEnumLike(attr.type_ref)) {
-                        const ct = try self.typeRefToCType(attr.type_ref);
-                        defer self.alloc.free(ct);
-                        try self.srcPrint("    {s}_set_{s}({s}, static_cast<{s}>(value));\n", .{ owner_c_name, attr.name, handle_expr, ct });
-                    } else {
-                        try self.srcPrint("    {s}_set_{s}({s}, value);\n", .{ owner_c_name, attr.name, handle_expr });
-                    }
-                },
-                .str_in => try self.srcPrint("    {s}_set_{s}({s}, value.c_str());\n", .{ owner_c_name, attr.name, handle_expr }),
-                else => try self.srcPrint("    /* TODO */\n    (void)value;\n", .{}),
-            }
-            try self.srcWrite("}\n\n");
+        if (attr.readonly) return;
+        // Setter: C takes the value itself, borrowed for the call.
+        try self.srcPrint("void {s}Impl::{s}({s} value) {{\n", .{ class_name, attr.name, at });
+        try self.emitRetiredGuard(iface, null);
+        switch (set_kind) {
+            .direct => if (typeRefIsEnumLike(attr.type_ref)) {
+                const ct = try self.typeRefToCType(attr.type_ref);
+                defer self.alloc.free(ct);
+                try self.srcPrint("    {s}_set_{s}({s}, static_cast<{s}>(value));\n", .{ owner_c_name, attr.name, handle_expr, ct });
+            } else {
+                try self.srcPrint("    {s}_set_{s}({s}, value);\n", .{ owner_c_name, attr.name, handle_expr });
+            },
+            .str_in => try self.srcPrint("    {s}_set_{s}({s}, const_cast<char *>(value.c_str()));\n", .{ owner_c_name, attr.name, handle_expr }),
+            .entity_in => {
+                const accessor = try handleAccessorName(self.alloc, resolveTypeRef(attr.type_ref).named.interface);
+                defer self.alloc.free(accessor);
+                try self.srcPrint("    {s}_set_{s}({s}, value ? value->{s}() : nullptr);\n", .{ owner_c_name, attr.name, handle_expr, accessor });
+            },
+            .value => {
+                try self.values.require(attr.type_ref);
+                const ct = try self.cValueType(attr.type_ref);
+                defer self.alloc.free(ct);
+                try self.srcPrint(
+                    "    {[t]s} _c_value{{}};\n    zidl_c_guard<{[t]s}> _g_value(_c_value);\n    zidl_c_to(value, _c_value);\n    {[o]s}_set_{[a]s}({[h]s}, _c_value);\n",
+                    .{ .t = ct, .o = owner_c_name, .a = attr.name, .h = handle_expr },
+                );
+            },
+            .listener_in, .seq_in, .seq_out, .unsupported => unreachable,
         }
+        try self.srcWrite("}\n\n");
     }
 
     fn emitAdaptedParams(self: *ConcreteImplGenerator, params: []const ir.Parameter) !void {
         for (params) |p| {
             try self.srcWrite(", ");
-            switch (paramAdaptKind(p)) {
-                .direct => {
-                    if (typeRefIsEnumLike(p.type_ref)) {
-                        const ct = try self.typeRefToCType(p.type_ref);
-                        defer self.alloc.free(ct);
-                        try self.srcPrint("static_cast<{s}>({s})", .{ ct, p.name });
-                    } else {
-                        try self.srcWrite(p.name);
-                    }
-                },
-                .str_in => try self.srcPrint("{s}.c_str()", .{p.name}),
-                .struct_in => {
-                    const ct = try self.structCType(p.type_ref);
+            try self.emitAdaptedParam(p);
+        }
+    }
+
+    /// One argument of a C call, from the parameter and the locals
+    /// `emitCallPrologue` declared for it.
+    fn emitAdaptedParam(self: *ConcreteImplGenerator, p: ir.Parameter) !void {
+        switch (paramAdaptKind(p)) {
+            .direct => {
+                if (typeRefIsEnumLike(p.type_ref)) {
+                    const ct = try self.typeRefToCType(p.type_ref);
                     defer self.alloc.free(ct);
-                    try self.srcPrint("reinterpret_cast<const {s}*>(&{s})", .{ ct, p.name });
-                },
-                .struct_inout => {
-                    const ct = try self.structCType(p.type_ref);
-                    defer self.alloc.free(ct);
-                    try self.srcPrint("reinterpret_cast<{s}*>(&{s})", .{ ct, p.name });
-                },
-                .complex_struct_in, .seq_in, .complex_struct_out, .seq_out => try self.srcPrint("&_c_{s}", .{p.name}),
-                .entity_in => try self.emitEntityInParamAdapt(p),
-                .listener_in => {
-                    try self.srcPrint("_lp_{s}", .{p.name});
-                },
-                .todo => try self.srcPrint("/* TODO({s}) */", .{p.name}),
-            }
+                    try self.srcPrint("static_cast<{s}>({s})", .{ ct, p.name });
+                } else {
+                    try self.srcWrite(p.name);
+                }
+            },
+            .str_in => try self.srcPrint("{s}.c_str()", .{p.name}),
+            // C takes an `in` scalar, string or bitset (and their aliases) by
+            // value, anything else by `const` pointer; `out` and `inout`
+            // always by pointer.
+            .value => try self.srcPrint("{s}_c_{s}", .{ if (p.mode == .in_ and cPassesByValue(p.type_ref)) "" else "&", p.name }),
+            .seq_in, .seq_out => try self.srcPrint("&_c_{s}", .{p.name}),
+            .entity_in => try self.emitEntityInParamAdapt(p),
+            .listener_in => try self.srcPrint("_lp_{s}", .{p.name}),
+            .unsupported => return error.UnsupportedCAbiValue,
         }
     }
 
@@ -5474,7 +5448,7 @@ const ConcreteImplGenerator = struct {
     /// implementation the binding did not create, yields nullptr: the C ABI
     /// treats it as a nil entity and the call reports the error.
     fn emitEntityInParamAdapt(self: *ConcreteImplGenerator, p: ir.Parameter) !void {
-        const iface = switch (p.type_ref) {
+        const iface = switch (resolveTypeRef(p.type_ref)) {
             .named => |td| switch (td) {
                 .interface => |i| i,
                 else => return error.EntityParamNotInterface,
@@ -5525,507 +5499,139 @@ const ConcreteImplGenerator = struct {
             }
         }
         try self.srcWrite(") {\n");
+        try self.checkForwardable(owner.qualified_name, op);
         try self.emitRetiredGuard(null, op.return_type);
 
-        // Setup locals: only the non-raw `seq_in` params (e.g. publish_loan_raw's
-        // `key_hash`) need one; raw-loan params are passed through directly below.
+        // Raw-loan params are passed through directly; the others (e.g.
+        // publish_loan_raw's `key_hash` and `source_timestamp`) as anywhere.
         var seq_ctr: usize = 0;
-        for (op.params) |p| {
-            if (Generator.rawLoanParamCType(p) != null) continue;
-            if (paramAdaptKind(p) == .seq_in) try self.emitSeqParamAdaptIn(p, &seq_ctr);
-        }
-
-        if (op.return_type != null) {
-            try self.srcPrint("    return {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-        } else {
-            try self.srcPrint("    {s}_{s}({s}", .{ owner_c_name, op.name, handle_expr });
-        }
+        try self.emitCallPrologue(op.params, true, &seq_ctr);
+        try self.srcPrint("    {s}{s}_{s}({s}", .{ if (op.return_type != null) "const auto _rc = " else "", owner_c_name, op.name, handle_expr });
         for (op.params) |p| {
             try self.srcWrite(", ");
             if (Generator.rawLoanParamCType(p) != null) {
                 try self.srcPrint("&{s}", .{p.name});
-                continue;
-            }
-            switch (paramAdaptKind(p)) {
-                .direct => {
-                    if (typeRefIsEnumLike(p.type_ref)) {
-                        const ct = try self.typeRefToCType(p.type_ref);
-                        defer self.alloc.free(ct);
-                        try self.srcPrint("static_cast<{s}>({s})", .{ ct, p.name });
-                    } else {
-                        try self.srcWrite(p.name);
-                    }
-                },
-                .seq_in => try self.srcPrint("&_c_{s}", .{p.name}),
-                .entity_in => try self.emitEntityInParamAdapt(p),
-                // e.g. publish_loan_raw's source_timestamp
-                .struct_in => {
-                    const ct = try self.structCType(p.type_ref);
-                    defer self.alloc.free(ct);
-                    try self.srcPrint("reinterpret_cast<const {s}*>(&{s})", .{ ct, p.name });
-                },
-                else => try self.srcPrint("/* TODO({s}) */", .{p.name}),
-            }
+            } else try self.emitAdaptedParam(p);
         }
         try self.srcWrite(");\n");
+        try self.emitCallEpilogue(op.params, true, &seq_ctr);
+        if (op.return_type != null) try self.srcWrite("    return _rc;\n");
         try self.srcWrite("}\n\n");
     }
 
-    // ── Complex struct adaptation (C++ QoS in-params → C structs) ────────────
+    // ── Entity sequences (handles, not values) ────────────────────────────────
 
-    fn emitComplexStructAdaptIn(
-        self: *ConcreteImplGenerator,
-        c_var: []const u8,
-        cpp_src: []const u8,
-        tr: ir.TypeRef,
-        seq_ctr: *usize,
-    ) anyerror!void {
-        const s = switch (tr) {
-            .named => |td| switch (td) {
-                .struct_ => |s| s,
-                else => return,
-            },
-            else => return,
-        };
-        const c_type = try cNameOf(self.alloc, s.qualified_name);
-        defer self.alloc.free(c_type);
-        try self.srcPrint("    {s} {s}{{}};\n", .{ c_type, c_var });
-        for (s.members, 0..) |mem, idx| {
-            const c_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ c_var, mem.name });
-            defer self.alloc.free(c_field);
-            const cpp_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ cpp_src, mem.name });
-            defer self.alloc.free(cpp_field);
-            try self.emitMemberAdaptIn(c_var, c_field, cpp_field, s, mem, idx, seq_ctr, "    ");
-        }
+    /// The C element type of an entity sequence's element: a handle, or an
+    /// inner sequence's C struct.
+    fn entitySeqElemC(self: *ConcreteImplGenerator, elem_tr: ir.TypeRef) ![]u8 {
+        const elem = resolveTypeRef(elem_tr);
+        return if (elem == .sequence)
+            self.cValueType(elem_tr)
+        else
+            cNameOf(self.alloc, elem.named.interface.qualified_name);
     }
 
-    fn emitMemberAdaptIn(
-        self: *ConcreteImplGenerator,
-        c_parent: []const u8,
-        c_dst: []const u8,
-        cpp_src: []const u8,
-        s: *const ir.Struct,
-        mem: ir.StructMember,
-        idx: usize,
-        seq_ctr: *usize,
-        indent: []const u8,
-    ) anyerror!void {
-        if (!mem.annotations.is_optional) {
-            return self.emitFieldAdaptIn(c_dst, cpp_src, mem.type_ref, seq_ctr, indent);
+    /// Fill `c_dst` from the C++ vector `cpp_src` of entities (or of such
+    /// vectors): each element passes its handle, borrowed for the call. An
+    /// inner level's handles live in `_keep_{p}_{depth}`, declared by
+    /// emitSeqParamAdaptIn, so they outlive the loop that fills them.
+    fn emitEntitySeqIn(self: *ConcreteImplGenerator, c_dst: []const u8, cpp_src: []const u8, elem_tr: ir.TypeRef, p: []const u8, depth: usize, seq_ctr: *usize, indent: []const u8) anyerror!void {
+        seq_ctr.* += 1;
+        const n = seq_ctr.*;
+        const elem = resolveTypeRef(elem_tr);
+        if (depth == 0) {
+            const c_elem = try self.entitySeqElemC(elem_tr);
+            defer self.alloc.free(c_elem);
+            try self.srcPrint("{s}std::vector<{s}> _handles_{d}({s}.size());\n", .{ indent, c_elem, n, cpp_src });
+        } else {
+            try self.srcPrint("{s}auto& _handles_{d} = _keep_{s}_{d}.emplace_back({s}.size());\n", .{ indent, n, p, depth, cpp_src });
         }
-        const bit_idx = optionalBitIndexCpp(s, idx);
-        try self.srcPrint("{s}if ({s}.has_value()) {{\n", .{ indent, cpp_src });
-        const deref = try std.fmt.allocPrint(self.alloc, "(*{s})", .{cpp_src});
-        defer self.alloc.free(deref);
-        const child_indent = try std.fmt.allocPrint(self.alloc, "{s}    ", .{indent});
-        defer self.alloc.free(child_indent);
-        try self.emitFieldAdaptIn(c_dst, deref, mem.type_ref, seq_ctr, child_indent);
-        try self.srcPrint("{s}{s}._present |= (1ULL << {d}u);\n", .{ child_indent, c_parent, bit_idx });
+        try self.srcPrint("{s}for (size_t _j_{d} = 0; _j_{d} < {s}.size(); ++_j_{d}) {{\n", .{ indent, n, n, cpp_src, n });
+        if (elem == .sequence) {
+            const inner_indent = try std.fmt.allocPrint(self.alloc, "{s}    ", .{indent});
+            defer self.alloc.free(inner_indent);
+            const inner_c = try std.fmt.allocPrint(self.alloc, "_handles_{d}[_j_{d}]", .{ n, n });
+            defer self.alloc.free(inner_c);
+            const inner_cpp = try std.fmt.allocPrint(self.alloc, "{s}[_j_{d}]", .{ cpp_src, n });
+            defer self.alloc.free(inner_cpp);
+            try self.emitEntitySeqIn(inner_c, inner_cpp, elem.sequence.element.*, p, depth + 1, seq_ctr, inner_indent);
+        } else {
+            // As emitEntityInParamAdapt: an element the binding did not
+            // create passes as a nil entity.
+            const accessor = try handleAccessorName(self.alloc, elem.named.interface);
+            defer self.alloc.free(accessor);
+            try self.srcPrint("{s}    const auto& _e = {s}[_j_{d}];\n", .{ indent, cpp_src, n });
+            try self.srcPrint("{s}    _handles_{d}[_j_{d}] = _e ? _e->{s}() : nullptr;\n", .{ indent, n, n, accessor });
+        }
+        try self.srcPrint("{s}}}\n", .{indent});
+        try self.srcPrint("{s}// Borrowed sequence buffer; valid only for the duration of this C ABI call.\n", .{indent});
+        try self.srcPrint("{s}{s}._buffer = _handles_{d}.data();\n", .{ indent, c_dst, n });
+        try self.srcPrint("{s}{s}._length = static_cast<uint32_t>(_handles_{d}.size());\n", .{ indent, c_dst, n });
+        try self.srcPrint("{s}{s}._maximum = static_cast<uint32_t>(_handles_{d}.size());\n", .{ indent, c_dst, n });
+    }
+
+    /// Emit a C sequence local for a `.seq_in` parameter and fill it.
+    fn emitSeqParamAdaptIn(self: *ConcreteImplGenerator, p: ir.Parameter, seq_ctr: *usize) !void {
+        const t = entitySeqTypedef(p.type_ref).?;
+        const c_type = try cNameOf(self.alloc, t.qualified_name);
+        defer self.alloc.free(c_type);
+        try self.srcPrint("    {s} _c_{s}{{}};\n", .{ c_type, p.name });
+        // One keeper per inner level: a deque never moves what it holds.
+        var elem = resolveTypeRef(t.type_ref.sequence.element.*);
+        var depth: usize = 1;
+        while (elem == .sequence) : (depth += 1) {
+            const c_elem = try self.entitySeqElemC(elem.sequence.element.*);
+            defer self.alloc.free(c_elem);
+            try self.srcPrint("    std::deque<std::vector<{s}>> _keep_{s}_{d};\n", .{ c_elem, p.name, depth });
+            elem = resolveTypeRef(elem.sequence.element.*);
+        }
+        const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
+        defer self.alloc.free(c_var);
+        try self.emitEntitySeqIn(c_var, p.name, t.type_ref.sequence.element.*, p.name, 0, seq_ctr, "    ");
+    }
+
+    /// Fill the C++ vector `cpp_dst` from `c_src`'s entities (or such
+    /// sequences), each wrapped by its identity-preserving cache.
+    fn emitEntitySeqOut(self: *ConcreteImplGenerator, cpp_dst: []const u8, c_src: []const u8, elem_tr: ir.TypeRef, seq_ctr: *usize, indent: []const u8) anyerror!void {
+        seq_ctr.* += 1;
+        const n = seq_ctr.*;
+        const elem = resolveTypeRef(elem_tr);
+        try self.srcPrint("{s}{s}.clear();\n", .{ indent, cpp_dst });
+        try self.srcPrint("{s}if ({s}._buffer) {{\n", .{ indent, c_src });
+        try self.srcPrint("{s}    {s}.reserve({s}._length);\n", .{ indent, cpp_dst, c_src });
+        try self.srcPrint("{s}    for (uint32_t _k_{d} = 0; _k_{d} < {s}._length; ++_k_{d}) {{\n", .{ indent, n, n, c_src, n });
+        if (elem == .sequence) {
+            const inner_cpp_type = try cppTypeStr(self.alloc, self.opts, elem_tr);
+            defer self.alloc.free(inner_cpp_type);
+            const inner_indent = try std.fmt.allocPrint(self.alloc, "{s}        ", .{indent});
+            defer self.alloc.free(inner_indent);
+            const local = try std.fmt.allocPrint(self.alloc, "_elem_{d}", .{n});
+            defer self.alloc.free(local);
+            const inner_c = try std.fmt.allocPrint(self.alloc, "{s}._buffer[_k_{d}]", .{ c_src, n });
+            defer self.alloc.free(inner_c);
+            try self.srcPrint("{s}        {s} {s};\n", .{ indent, inner_cpp_type, local });
+            try self.emitEntitySeqOut(local, inner_c, elem.sequence.element.*, seq_ctr, inner_indent);
+            try self.srcPrint("{s}        {s}.push_back(std::move({s}));\n", .{ indent, cpp_dst, local });
+        } else {
+            const impl_name = try self.entityImplName(elem);
+            defer self.alloc.free(impl_name);
+            try self.markWrapped(elem);
+            try self.srcPrint("{s}        {s}.push_back({s}::_getOrCreate({s}._buffer[_k_{d}]));\n", .{ indent, cpp_dst, impl_name, c_src, n });
+        }
+        try self.srcPrint("{s}    }}\n", .{indent});
         try self.srcPrint("{s}}}\n", .{indent});
     }
 
-    fn emitFieldAdaptIn(
-        self: *ConcreteImplGenerator,
-        c_dst: []const u8,
-        cpp_src: []const u8,
-        tr: ir.TypeRef,
-        seq_ctr: *usize,
-        indent: []const u8,
-    ) anyerror!void {
-        switch (tr) {
-            .base, .fixed_pt => try self.srcPrint("{s}{s} = {s};\n", .{ indent, c_dst, cpp_src }),
-            .string => {
-                try self.srcPrint("{s}// Borrowed string pointer; valid only for the duration of this C ABI call.\n", .{indent});
-                try self.srcPrint("{s}{s} = const_cast<char*>({s}.c_str());\n", .{ indent, c_dst, cpp_src });
-            },
-            .sequence => |seq| try self.emitSeqFieldAdaptIn(c_dst, cpp_src, seq.element.*, seq_ctr, indent),
-            .named => |td| switch (td) {
-                .typedef => |t| if (t.dimensions.len == 0)
-                    try self.emitFieldAdaptIn(c_dst, cpp_src, t.type_ref, seq_ctr, indent)
-                else
-                    try self.srcPrint("{s}/* TODO: array typedef for {s} */\n", .{ indent, c_dst }),
-                .enum_, .bitmask, .bitset => {
-                    const c_type = try cNameOf(self.alloc, ir.typeDeclQualifiedName(td));
-                    defer self.alloc.free(c_type);
-                    try self.srcPrint("{s}{s} = static_cast<{s}>({s});\n", .{ indent, c_dst, c_type, cpp_src });
-                },
-                .struct_ => |s| if (isSimpleStruct(s)) {
-                    const c_type = try cNameOf(self.alloc, s.qualified_name);
-                    defer self.alloc.free(c_type);
-                    try self.srcPrint(
-                        "{s}{s} = *reinterpret_cast<const {s}*>(&{s});\n",
-                        .{ indent, c_dst, c_type, cpp_src },
-                    );
-                } else {
-                    for (s.members, 0..) |mem, idx| {
-                        const c_f = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ c_dst, mem.name });
-                        defer self.alloc.free(c_f);
-                        const cpp_f = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ cpp_src, mem.name });
-                        defer self.alloc.free(cpp_f);
-                        try self.emitMemberAdaptIn(c_dst, c_f, cpp_f, s, mem, idx, seq_ctr, indent);
-                    }
-                },
-                else => try self.srcPrint("{s}/* TODO: adapt {s} */\n", .{ indent, c_dst }),
-            },
-            else => try self.srcPrint("{s}/* TODO: adapt {s} */\n", .{ indent, c_dst }),
-        }
-    }
-
-    fn emitSeqFieldAdaptIn(
-        self: *ConcreteImplGenerator,
-        c_dst: []const u8,
-        cpp_src: []const u8,
-        elem_tr: ir.TypeRef,
-        seq_ctr: *usize,
-        indent: []const u8,
-    ) anyerror!void {
-        switch (elem_tr) {
-            .string => {
-                seq_ctr.* += 1;
-                const tmp = try std.fmt.allocPrint(self.alloc, "_ptrs_{d}", .{seq_ctr.*});
-                defer self.alloc.free(tmp);
-                try self.srcPrint("{s}std::vector<const char*> {s};\n", .{ indent, tmp });
-                try self.srcPrint("{s}{s}.reserve({s}.size());\n", .{ indent, tmp, cpp_src });
-                try self.srcPrint("{s}for (const auto& _s : {s}) {s}.push_back(_s.c_str());\n", .{ indent, cpp_src, tmp });
-                try self.srcPrint("{s}// Borrowed string pointer array; valid only for the duration of this C ABI call.\n", .{indent});
-                try self.srcPrint("{s}{s}._buffer = const_cast<char**>({s}.data());\n", .{ indent, c_dst, tmp });
-                try self.srcPrint("{s}{s}._length = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                try self.srcPrint("{s}{s}._maximum = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                return;
-            },
-            .named => |td| switch (td) {
-                .typedef => |t| if (t.dimensions.len == 0) switch (t.type_ref) {
-                    // Nested sequence element (e.g. `sequence<octet_seq>`): build a
-                    // temporary std::vector<{InnerCType}>, one inner C sequence
-                    // struct per outer C++ element, recursing so each inner
-                    // element is marshaled the same way a top-level sequence
-                    // param would be -- correct at arbitrary nesting depth, not
-                    // just one level. Every buffer borrows into `cpp_src`'s own
-                    // storage (or a temporary this same call creates), valid only
-                    // for the duration of this C ABI call, same as every other
-                    // case in this function.
-                    .sequence => |inner_seq| {
-                        const inner_c_type = try cNameOf(self.alloc, t.qualified_name);
-                        defer self.alloc.free(inner_c_type);
-                        seq_ctr.* += 1;
-                        const n = seq_ctr.*;
-                        const tmp = try std.fmt.allocPrint(self.alloc, "_nested_{d}", .{n});
-                        defer self.alloc.free(tmp);
-                        try self.srcPrint("{s}std::vector<{s}> {s}({s}.size());\n", .{ indent, inner_c_type, tmp, cpp_src });
-                        try self.srcPrint("{s}for (size_t _j_{d} = 0; _j_{d} < {s}.size(); ++_j_{d}) {{\n", .{ indent, n, n, cpp_src, n });
-                        const inner_indent = try std.fmt.allocPrint(self.alloc, "{s}    ", .{indent});
-                        defer self.alloc.free(inner_indent);
-                        const inner_c_elem = try std.fmt.allocPrint(self.alloc, "{s}[_j_{d}]", .{ tmp, n });
-                        defer self.alloc.free(inner_c_elem);
-                        const inner_cpp_elem = try std.fmt.allocPrint(self.alloc, "{s}[_j_{d}]", .{ cpp_src, n });
-                        defer self.alloc.free(inner_cpp_elem);
-                        try self.emitSeqFieldAdaptIn(inner_c_elem, inner_cpp_elem, inner_seq.element.*, seq_ctr, inner_indent);
-                        try self.srcPrint("{s}}}\n", .{indent});
-                        try self.srcPrint("{s}// Borrowed sequence buffer; valid only for the duration of this C ABI call.\n", .{indent});
-                        try self.srcPrint("{s}{s}._buffer = {s}.data();\n", .{ indent, c_dst, tmp });
-                        try self.srcPrint("{s}{s}._length = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                        try self.srcPrint("{s}{s}._maximum = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                        return;
-                    },
-                    else => {}, // typedef to non-sequence: fall through to the fallback below (existing behavior).
-                },
-                .struct_ => |s| if (isSimpleStruct(s)) {
-                    const cpp_type = try std.fmt.allocPrint(self.alloc, "::{s}", .{s.qualified_name});
-                    defer self.alloc.free(cpp_type);
-                    const c_type = try cNameOf(self.alloc, s.qualified_name);
-                    defer self.alloc.free(c_type);
-                    try self.srcPrint("{s}// Borrowed sequence buffer; valid only for the duration of this C ABI call.\n", .{indent});
-                    try self.srcPrint(
-                        "{s}{s}._buffer = reinterpret_cast<{s}*>(const_cast<{s}*>({s}.data()));\n",
-                        .{ indent, c_dst, c_type, cpp_type, cpp_src },
-                    );
-                    try self.srcPrint("{s}{s}._length = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, cpp_src });
-                    try self.srcPrint("{s}{s}._maximum = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, cpp_src });
-                    return;
-                },
-                .interface => |iface| if (!isCallbackIface(iface)) {
-                    seq_ctr.* += 1;
-                    const tmp = try std.fmt.allocPrint(self.alloc, "_handles_{d}", .{seq_ctr.*});
-                    defer self.alloc.free(tmp);
-                    const c_type = try cNameOf(self.alloc, iface.qualified_name);
-                    defer self.alloc.free(c_type);
-                    const accessor = try handleAccessorName(self.alloc, iface);
-                    defer self.alloc.free(accessor);
-                    try self.srcPrint("{s}std::vector<{s}> {s};\n", .{ indent, c_type, tmp });
-                    try self.srcPrint("{s}{s}.reserve({s}.size());\n", .{ indent, tmp, cpp_src });
-                    // Same conversion as emitEntityInParamAdapt: an element
-                    // the binding did not create passes as a nil entity.
-                    try self.srcPrint("{s}for (const auto& _e : {s})\n", .{ indent, cpp_src });
-                    try self.srcPrint("{s}    {s}.push_back(_e ? _e->{s}() : nullptr);\n", .{ indent, tmp, accessor });
-                    try self.srcPrint("{s}// Borrowed sequence buffer; valid only for the duration of this C ABI call.\n", .{indent});
-                    try self.srcPrint("{s}{s}._buffer = {s}.data();\n", .{ indent, c_dst, tmp });
-                    try self.srcPrint("{s}{s}._length = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                    try self.srcPrint("{s}{s}._maximum = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, tmp });
-                    return;
-                },
-                else => {},
-            },
-            else => {},
-        }
-        const cpp_elem_type = try cppTypeStr(self.alloc, self.opts, elem_tr);
-        defer self.alloc.free(cpp_elem_type);
-        try self.srcPrint("{s}// Borrowed sequence buffer; valid only for the duration of this C ABI call.\n", .{indent});
-        try self.srcPrint(
-            "{s}{s}._buffer = const_cast<{s}*>({s}.data());\n",
-            .{ indent, c_dst, cpp_elem_type, cpp_src },
-        );
-        try self.srcPrint("{s}{s}._length = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, cpp_src });
-        try self.srcPrint("{s}{s}._maximum = static_cast<int32_t>({s}.size());\n", .{ indent, c_dst, cpp_src });
-    }
-
-    /// Emit a C sequence local variable and fill it from a C++ vector param.
-    /// Only callable when paramAdaptKind(p) == .seq_in.
-    fn emitSeqParamAdaptIn(self: *ConcreteImplGenerator, p: ir.Parameter, seq_ctr: *usize) !void {
-        // Walk typedef chain to find the nearest typedef-to-sequence.
-        // Use that typedef's qualified name as the C type (e.g. DDS::StringSeq → DDS_StringSeq).
-        var tr = p.type_ref;
-        const c_type = while (true) {
-            switch (tr) {
-                .named => |td| switch (td) {
-                    .typedef => |t| {
-                        if (t.dimensions.len != 0) break null;
-                        switch (t.type_ref) {
-                            .sequence => break try cNameOf(self.alloc, t.qualified_name),
-                            else => tr = t.type_ref,
-                        }
-                    },
-                    else => break null,
-                },
-                else => break null,
-            }
-        };
-        const elem = switch (tr) {
-            .named => |td| switch (td) {
-                .typedef => |t| t.type_ref.sequence.element.*,
-                else => unreachable,
-            },
-            else => unreachable,
-        };
-
-        if (c_type == null) {
-            // Bare (non-typedef) sequence — should not reach here via .seq_in
-            try self.srcPrint("    /* TODO: unnamed seq param {s} */\n", .{p.name});
-            return;
-        }
-        defer self.alloc.free(c_type.?);
-
-        const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
-        defer self.alloc.free(c_var);
-        try self.srcPrint("    {s} {s}{{}};\n", .{ c_type.?, c_var });
-        try self.emitSeqFieldAdaptIn(c_var, p.name, elem, seq_ctr, "    ");
-    }
-
-    // ── Complex struct adaptation (C out-params → C++ structs) ───────────────
-
-    /// Copy a C out-param struct into the C++ reference, then free the C struct.
-    /// `cpp_dst` is the C++ param name (e.g. "qos"); the C local is "_c_{cpp_dst}".
-    fn emitComplexStructAdaptOut(
-        self: *ConcreteImplGenerator,
-        cpp_dst: []const u8,
-        tr: ir.TypeRef,
-        seq_ctr: *usize,
-    ) anyerror!void {
-        const s: *const ir.Struct = switch (tr) {
-            .named => |td| switch (td) {
-                .struct_ => |s| s,
-                else => return,
-            },
-            else => return,
-        };
-        const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{cpp_dst});
-        defer self.alloc.free(c_var);
-        for (s.members) |mem| {
-            const c_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ c_var, mem.name });
-            defer self.alloc.free(c_field);
-            const cpp_field = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ cpp_dst, mem.name });
-            defer self.alloc.free(cpp_field);
-            try self.emitFieldAdaptOut(cpp_field, c_field, mem.type_ref, seq_ctr);
-        }
-        const c_type = try cNameOf(self.alloc, s.qualified_name);
-        defer self.alloc.free(c_type);
-        try self.srcPrint("    {s}_free(&{s});\n", .{ c_type, c_var });
-    }
-
-    fn emitFieldAdaptOut(
-        self: *ConcreteImplGenerator,
-        cpp_dst: []const u8,
-        c_src: []const u8,
-        tr: ir.TypeRef,
-        seq_ctr: *usize,
-    ) anyerror!void {
-        switch (tr) {
-            .base, .fixed_pt => try self.srcPrint("    {s} = {s};\n", .{ cpp_dst, c_src }),
-            .string => try self.srcPrint(
-                "    {s} = {s} ? {s}({s}) : {s}{{}};\n",
-                .{ cpp_dst, c_src, stringTypeName(self.opts), c_src, stringTypeName(self.opts) },
-            ),
-            .sequence => |seq| try self.emitSeqFieldAdaptOut(cpp_dst, c_src, seq.element.*, seq_ctr),
-            .named => |td| switch (td) {
-                .typedef => |t| if (t.dimensions.len == 0)
-                    try self.emitFieldAdaptOut(cpp_dst, c_src, t.type_ref, seq_ctr)
-                else
-                    try self.srcPrint("    /* TODO: array typedef for {s} */\n", .{cpp_dst}),
-                .enum_, .bitmask, .bitset => {
-                    const cpp_type = try std.fmt.allocPrint(
-                        self.alloc,
-                        "::{s}",
-                        .{ir.typeDeclQualifiedName(td)},
-                    );
-                    defer self.alloc.free(cpp_type);
-                    try self.srcPrint("    {s} = static_cast<{s}>({s});\n", .{ cpp_dst, cpp_type, c_src });
-                },
-                .struct_ => |s| if (isSimpleStruct(s)) {
-                    const cpp_type = try std.fmt.allocPrint(self.alloc, "::{s}", .{s.qualified_name});
-                    defer self.alloc.free(cpp_type);
-                    try self.srcPrint(
-                        "    {s} = *reinterpret_cast<const {s}*>(&{s});\n",
-                        .{ cpp_dst, cpp_type, c_src },
-                    );
-                } else {
-                    for (s.members) |mem| {
-                        const c_f = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ c_src, mem.name });
-                        defer self.alloc.free(c_f);
-                        const cpp_f = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ cpp_dst, mem.name });
-                        defer self.alloc.free(cpp_f);
-                        try self.emitFieldAdaptOut(cpp_f, c_f, mem.type_ref, seq_ctr);
-                    }
-                },
-                else => try self.srcPrint("    /* TODO: adapt out {s} */\n", .{cpp_dst}),
-            },
-            else => try self.srcPrint("    /* TODO: adapt out {s} */\n", .{cpp_dst}),
-        }
-    }
-
-    fn emitSeqFieldAdaptOut(
-        self: *ConcreteImplGenerator,
-        cpp_dst: []const u8,
-        c_src: []const u8,
-        elem_tr: ir.TypeRef,
-        seq_ctr: *usize,
-    ) anyerror!void {
-        switch (elem_tr) {
-            .string => {
-                try self.srcPrint("    {s}.clear();\n", .{cpp_dst});
-                try self.srcPrint("    for (int32_t _i = 0; _i < {s}._length; ++_i)\n", .{c_src});
-                try self.srcPrint(
-                    "        {s}.emplace_back({s}._buffer[_i] ? {s}._buffer[_i] : \"\");\n",
-                    .{ cpp_dst, c_src, c_src },
-                );
-                return;
-            },
-            .named => |td| switch (td) {
-                .typedef => |t| if (t.dimensions.len == 0) switch (t.type_ref) {
-                    // Nested sequence element (e.g. `sequence<octet_seq>`): for
-                    // each inner C sequence struct in the C outer array, build
-                    // the corresponding C++ inner container by recursing —
-                    // mirrors emitSeqFieldAdaptIn's nested case, correct at
-                    // arbitrary depth. The C-side cleanup (freeing the nested
-                    // buffers) is handled by the existing `{c_type}_free()` call
-                    // in emitSeqParamAdaptOut/emitComplexStructAdaptOut, which
-                    // already recurses correctly into nested sequence fields
-                    // (proven by the C backend's own nested-sequence-free test)
-                    // — nothing extra needed here.
-                    .sequence => {
-                        const inner_cpp_type = try cppTypeStr(self.alloc, self.opts, elem_tr);
-                        defer self.alloc.free(inner_cpp_type);
-                        seq_ctr.* += 1;
-                        const n = seq_ctr.*;
-                        const local = try std.fmt.allocPrint(self.alloc, "_elem_{d}", .{n});
-                        defer self.alloc.free(local);
-                        const c_elem = try std.fmt.allocPrint(self.alloc, "{s}._buffer[_k_{d}]", .{ c_src, n });
-                        defer self.alloc.free(c_elem);
-                        try self.srcPrint("    {s}.clear();\n", .{cpp_dst});
-                        try self.srcPrint("    if ({s}._buffer) {{\n", .{c_src});
-                        try self.srcPrint("        {s}.reserve({s}._length);\n", .{ cpp_dst, c_src });
-                        try self.srcPrint("        for (int32_t _k_{d} = 0; _k_{d} < {s}._length; ++_k_{d}) {{\n", .{ n, n, c_src, n });
-                        try self.srcPrint("            {s} {s}{{}};\n", .{ inner_cpp_type, local });
-                        try self.emitFieldAdaptOut(local, c_elem, elem_tr, seq_ctr);
-                        try self.srcPrint("            {s}.push_back(std::move({s}));\n", .{ cpp_dst, local });
-                        try self.srcWrite("        }\n");
-                        try self.srcWrite("    }\n");
-                        return;
-                    },
-                    else => {}, // typedef to non-sequence: fall through to the fallback below (existing behavior).
-                },
-                .struct_ => |s| if (isSimpleStruct(s)) {
-                    const cpp_type = try std.fmt.allocPrint(self.alloc, "::{s}", .{s.qualified_name});
-                    defer self.alloc.free(cpp_type);
-                    try self.srcPrint("    if ({s}._buffer)\n", .{c_src});
-                    try self.srcPrint(
-                        "        {s}.assign(reinterpret_cast<const {s}*>({s}._buffer), reinterpret_cast<const {s}*>({s}._buffer) + {s}._length);\n",
-                        .{ cpp_dst, cpp_type, c_src, cpp_type, c_src, c_src },
-                    );
-                    try self.srcPrint("    else\n        {s}.clear();\n", .{cpp_dst});
-                    return;
-                },
-                .interface => |iface| if (!isCallbackIface(iface)) {
-                    const impl_name = try self.entityImplName(elem_tr);
-                    defer self.alloc.free(impl_name);
-                    try self.markWrapped(elem_tr);
-                    try self.srcPrint("    {s}.clear();\n", .{cpp_dst});
-                    try self.srcPrint("    if ({s}._buffer) {{\n", .{c_src});
-                    try self.srcPrint("        {s}.reserve({s}._length);\n", .{ cpp_dst, c_src });
-                    try self.srcPrint("        for (int32_t _i = 0; _i < {s}._length; ++_i)\n", .{c_src});
-                    try self.srcPrint(
-                        "            {s}.push_back({s}::_getOrCreate({s}._buffer[_i]));\n",
-                        .{ cpp_dst, impl_name, c_src },
-                    );
-                    try self.srcWrite("    }\n");
-                    return;
-                },
-                else => {},
-            },
-            else => {},
-        }
-        // Fallback: base/enum-like elements (existing behaviour, unchanged).
-        try self.srcPrint("    if ({s}._buffer)\n", .{c_src});
-        try self.srcPrint(
-            "        {s}.assign({s}._buffer, {s}._buffer + {s}._length);\n",
-            .{ cpp_dst, c_src, c_src, c_src },
-        );
-        try self.srcPrint("    else\n        {s}.clear();\n", .{cpp_dst});
-    }
-
-    /// Copy a C sequence out-param into the C++ reference, then free the C buffer.
-    /// Only callable when paramAdaptKind(p) == .seq_out.
+    /// Copy a `.seq_out` parameter's C sequence into the C++ reference, then
+    /// free the C sequence.
     fn emitSeqParamAdaptOut(self: *ConcreteImplGenerator, p: ir.Parameter, seq_ctr: *usize) !void {
-        var tr = p.type_ref;
-        const c_type = while (true) {
-            switch (tr) {
-                .named => |td| switch (td) {
-                    .typedef => |t| {
-                        if (t.dimensions.len != 0) break null;
-                        switch (t.type_ref) {
-                            .sequence => break try cNameOf(self.alloc, t.qualified_name),
-                            else => tr = t.type_ref,
-                        }
-                    },
-                    else => break null,
-                },
-                else => break null,
-            }
-        };
-        const elem = switch (tr) {
-            .named => |td| switch (td) {
-                .typedef => |t| t.type_ref.sequence.element.*,
-                else => unreachable,
-            },
-            else => unreachable,
-        };
-        if (c_type == null) {
-            try self.srcPrint("    /* TODO: unnamed seq param out {s} */\n", .{p.name});
-            return;
-        }
-        defer self.alloc.free(c_type.?);
+        const t = entitySeqTypedef(p.type_ref).?;
+        const c_type = try cNameOf(self.alloc, t.qualified_name);
+        defer self.alloc.free(c_type);
         const c_var = try std.fmt.allocPrint(self.alloc, "_c_{s}", .{p.name});
         defer self.alloc.free(c_var);
-        try self.emitSeqFieldAdaptOut(p.name, c_var, elem, seq_ctr);
-        try self.srcPrint("    {s}_free(&{s});\n", .{ c_type.?, c_var });
+        try self.emitEntitySeqOut(p.name, c_var, t.type_ref.sequence.element.*, seq_ctr, "    ");
+        try self.srcPrint("    {s}_free(&{s});\n", .{ c_type, c_var });
     }
 
     // ── Listener bridge implementations (source) ──────────────────────────────
@@ -6392,14 +5998,6 @@ const ConcreteImplGenerator = struct {
         return error.InterfaceCastPathNotFound;
     }
 
-    /// C type name for a struct param (for reinterpret_cast), e.g. DDS_PublisherQos
-    fn structCType(self: *ConcreteImplGenerator, tr: ir.TypeRef) ![]u8 {
-        return switch (tr) {
-            .named => |td| cNameOf(self.alloc, ir.typeDeclQualifiedName(td)),
-            else => self.alloc.dupe(u8, "void"),
-        };
-    }
-
     /// C type for a trampoline parameter (for static callback decls and impls).
     fn paramToCType(self: *ConcreteImplGenerator, p: ir.Parameter) ![]u8 {
         return paramToCTypeStr(self.alloc, p);
@@ -6434,68 +6032,152 @@ const ConcreteImplGenerator = struct {
 
     // ── Adaptation classification ─────────────────────────────────────────────
 
-    fn opIsAdaptable(self: *ConcreteImplGenerator, op: *const ir.Operation) bool {
-        _ = self;
-        for (op.params) |p| {
-            if (paramAdaptKind(p) == .todo) return false;
-        }
-        return returnAdaptKind(op.return_type) != .todo;
-    }
 };
 
-const AdaptKind = enum { direct, str_in, struct_in, struct_inout, complex_struct_in, seq_in, complex_struct_out, seq_out, entity_in, listener_in, todo };
-const RetAdaptKind = enum { direct, entity, str_ret, todo };
+/// How a parameter crosses from a C++ method to its C ABI function.
+const AdaptKind = enum {
+    /// The C++ value as is (scalars, enums, bitmasks; enums cast).
+    direct,
+    /// A `const char *` borrowed from the `std::string`.
+    str_in,
+    /// A C copy built by `cpp_cabi_values` (`_c_{name}`), freed after the call.
+    value,
+    /// A named sequence of entities, through `emitSeqParamAdaptIn`/`Out`.
+    seq_in,
+    seq_out,
+    entity_in,
+    listener_in,
+    /// No forwarding yet: `paramUnsupported` says why.
+    unsupported,
+};
+
+/// How a result comes back. Unbounded strings are borrowed from the
+/// provider, which keeps them (an entity's name, for one); every other value
+/// is the caller's, copied out and freed.
+const RetAdaptKind = enum { direct, entity, str_ret, wstr_ret, value, unsupported };
 
 fn paramAdaptKind(p: ir.Parameter) AdaptKind {
     return paramAdaptKindForTypeRef(p.type_ref, p.mode);
 }
 
 fn paramAdaptKindForTypeRef(tr: ir.TypeRef, mode: ir.ParamMode) AdaptKind {
+    if (paramUnsupported(tr, mode) != null) return .unsupported;
+    if (entitySeqTypedef(tr) != null) return if (mode == .in_) .seq_in else .seq_out;
+    if (mode != .in_) return .value;
+    // An interface's typedef is the interface.
+    switch (resolveTypeRef(tr)) {
+        .named => |td| if (td == .interface) return if (isCallbackIface(td.interface)) .listener_in else .entity_in,
+        else => {},
+    }
     return switch (tr) {
-        .base => .direct,
-        .fixed_pt => .direct,
-        .string => if (mode == .in_) .str_in else .todo,
-        .wstring, .map => .todo,
-        .sequence => .todo, // bare (non-typedef) sequence: no C typedef name available
+        .base, .fixed_pt => .direct,
+        .string => .str_in,
         .named => |td| switch (td) {
-            .typedef => |t| if (t.dimensions.len == 0) switch (t.type_ref) {
-                // Intercept before recursing: typedef-to-sequence gets .seq_in / .seq_out
-                .sequence => |seq| if (isAdaptableSeqElemIn(seq.element.*))
-                    (if (mode == .in_) .seq_in else .seq_out)
-                else
-                    .todo,
-                else => paramAdaptKindForTypeRef(t.type_ref, mode),
-            } else .todo,
-            .enum_, .bitmask, .bitset => .direct,
-            .struct_ => |s| if (mode == .in_)
-                (if (isSimpleStruct(s)) .struct_in else if (isAdaptableStructIn(s)) .complex_struct_in else .todo)
-            else
-                // .out and .inout both treated as out-direction for complex structs.
-                // DDS convention uses `inout` for get_qos (purely writes the param).
-                (if (isSimpleStruct(s)) .struct_inout else if (isAdaptableStructIn(s)) .complex_struct_out else .todo),
-            .interface => |iface| if (isCallbackIface(iface))
-                (if (mode == .in_) .listener_in else .todo)
-            else
-                (if (mode == .in_) .entity_in else .todo),
-            else => .todo,
+            // A primitive's or enum's typedef passes as the type itself.
+            .typedef => |t| if (t.dimensions.len == 0 and (typeRefIsEnumLike(t.type_ref) or switch (resolveTypeRef(t.type_ref)) {
+                .base, .fixed_pt => true,
+                else => false,
+            })) .direct else .value,
+            .enum_, .bitmask => .direct,
+            .interface => |iface| if (isCallbackIface(iface)) .listener_in else .entity_in,
+            else => .value,
         },
+        else => .value,
     };
+}
+
+/// Why a parameter of type `tr` cannot be forwarded yet, or null.
+fn paramUnsupported(tr: ir.TypeRef, mode: ir.ParamMode) ?[]const u8 {
+    if (entitySeqTypedef(tr) != null) return if (isCallbackIface(sequenceInterface(tr).?)) "sequences of callback interfaces" else null;
+    if (resolveTypeRef(tr) == .named and resolveTypeRef(tr).named == .interface) {
+        return if (mode == .in_) null else "`out` or `inout` interfaces";
+    }
+    if (sequenceOfInterfaces(tr)) return "unnamed sequences of interfaces";
+    return cabi_values.unsupportedReason(tr);
 }
 
 fn returnAdaptKind(rt: ?ir.TypeRef) RetAdaptKind {
     const tr = rt orelse return .direct; // void
-    return switch (tr) {
-        .base => .direct,
-        .fixed_pt => .direct,
+    if (resultUnsupported(tr) != null) return .unsupported;
+    return switch (resolveTypeRef(tr)) {
+        .base, .fixed_pt => .direct,
         .string => .str_ret,
-        .wstring, .sequence, .map => .todo,
+        .wstring => .wstr_ret,
         .named => |td| switch (td) {
-            .typedef => |t| if (t.dimensions.len == 0) returnAdaptKind(t.type_ref) else .todo,
-            .enum_, .bitmask, .bitset => .direct,
-            .struct_ => .todo,
-            .interface => |iface| if (isCallbackIface(iface)) .todo else .entity,
-            else => .todo,
+            .enum_, .bitmask => .direct,
+            .interface => .entity,
+            else => .value,
         },
+        else => .value,
+    };
+}
+
+/// Why a result of type `tr` cannot be forwarded yet, or null.
+fn resultUnsupported(tr: ir.TypeRef) ?[]const u8 {
+    if (resultIsArray(tr)) return "array results, which C cannot return";
+    switch (resolveTypeRef(tr)) {
+        .named => |td| if (td == .interface) {
+            return if (isCallbackIface(td.interface)) "listener results" else null;
+        },
+        else => {},
+    }
+    if (entitySeqTypedef(tr) != null or sequenceOfInterfaces(tr)) return "sequence-of-interface results";
+    return cabi_values.unsupportedReason(tr);
+}
+
+/// Whether C spells `tr` as an array (an array typedef, or a bounded
+/// string's inline storage), through aliases.
+fn resultIsArray(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .named => |td| switch (td) {
+            .typedef => |t| t.dimensions.len > 0 or switch (t.type_ref) {
+                .string, .wstring => |b| b != null,
+                else => resultIsArray(t.type_ref),
+            },
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// The typedef naming a sequence of (non-listener) interfaces, through
+/// aliases: the shape the entity-sequence adapters handle.
+fn entitySeqTypedef(tr: ir.TypeRef) ?*const ir.Typedef {
+    var cur = tr;
+    while (cur == .named and cur.named == .typedef) {
+        const t = cur.named.typedef;
+        if (t.dimensions.len != 0) return null;
+        if (t.type_ref == .sequence) return if (sequenceOfInterfaces(t.type_ref)) t else null;
+        cur = t.type_ref;
+    }
+    return null;
+}
+
+/// Whether `tr` is a sequence (any depth) whose elements are interfaces.
+fn sequenceOfInterfaces(tr: ir.TypeRef) bool {
+    return sequenceInterface(tr) != null;
+}
+
+/// The interface a sequence (any depth) of interfaces holds, or null.
+fn sequenceInterface(tr: ir.TypeRef) ?*const ir.Interface {
+    var cur = resolveTypeRef(tr);
+    if (cur != .sequence) return null;
+    while (cur == .sequence) cur = resolveTypeRef(cur.sequence.element.*);
+    return if (cur == .named and cur.named == .interface) cur.named.interface else null;
+}
+
+/// Whether C passes an `in` value of type `tr` by value rather than by
+/// `const` pointer: the C backend's own rule (`isCPrimitive`).
+fn cPassesByValue(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .base, .string, .wstring => true,
+        .named => |td| switch (td) {
+            .typedef => |t| cPassesByValue(t.type_ref),
+            .enum_, .bitmask, .bitset => true,
+            .interface => |iface| !isCallbackIface(iface),
+            else => false,
+        },
+        else => false,
     };
 }
 
@@ -6508,76 +6190,6 @@ fn typeRefIsEnumLike(tr: ir.TypeRef) bool {
         },
         else => false,
     };
-}
-
-fn optionalBitIndexCpp(s: *const ir.Struct, member_idx: usize) usize {
-    var bit_idx: usize = 0;
-    for (s.members[0..member_idx]) |m| {
-        if (m.annotations.is_optional) bit_idx += 1;
-    }
-    return bit_idx;
-}
-
-fn isSimpleTypeRef(tr: ir.TypeRef) bool {
-    return switch (tr) {
-        .base, .fixed_pt => true,
-        .named => |td| switch (td) {
-            .typedef => |t| t.dimensions.len == 0 and isSimpleTypeRef(t.type_ref),
-            .enum_, .bitmask, .bitset => true,
-            .struct_ => |s| isSimpleStruct(s),
-            else => false,
-        },
-        else => false,
-    };
-}
-
-fn isSimpleStruct(s: *const ir.Struct) bool {
-    for (s.members) |m| {
-        // @optional wraps the C++ field in std::optional<T>, which is not
-        // layout-compatible with the C struct's bare T — reinterpret_cast would
-        // read/write the wrong bytes.
-        if (m.annotations.is_optional or m.annotations.is_external) return false;
-        if (!isSimpleTypeRef(m.type_ref)) return false;
-    }
-    return true;
-}
-
-fn isAdaptableSeqElemIn(tr: ir.TypeRef) bool {
-    return switch (tr) {
-        .base => true,
-        .string => true,
-        .sequence => |seq| isAdaptableSeqElemIn(seq.element.*),
-        .named => |td| switch (td) {
-            .typedef => |t| t.dimensions.len == 0 and isAdaptableSeqElemIn(t.type_ref),
-            .enum_, .bitmask, .bitset => true,
-            .struct_ => |s| isSimpleStruct(s),
-            .interface => |iface| !isCallbackIface(iface),
-            else => false,
-        },
-        else => false,
-    };
-}
-
-fn isAdaptableTypeRefIn(tr: ir.TypeRef) bool {
-    return switch (tr) {
-        .base, .fixed_pt => true,
-        .string => true,
-        .sequence => |seq| isAdaptableSeqElemIn(seq.element.*),
-        .named => |td| switch (td) {
-            .typedef => |t| t.dimensions.len == 0 and isAdaptableTypeRefIn(t.type_ref),
-            .enum_, .bitmask, .bitset => true,
-            .struct_ => |s| isAdaptableStructIn(s),
-            else => false,
-        },
-        else => false,
-    };
-}
-
-fn isAdaptableStructIn(s: *const ir.Struct) bool {
-    for (s.members) |m| {
-        if (m.annotations.is_external or !isAdaptableTypeRefIn(m.type_ref)) return false;
-    }
-    return true;
 }
 
 /// Whether any interface in `items` gets a handle accessor (see
@@ -6826,358 +6438,6 @@ fn rootModuleName(qname: []const u8) []const u8 {
     if (std.mem.indexOf(u8, qname, "::")) |idx| return qname[0..idx];
     return qname;
 }
-
-// ── Interface impl generation ─────────────────────────────────────────────────
-
-/// Generate the interface binding source file `<stem>_impl.cpp` into `out`.
-///
-/// For each IDL `interface`, emits:
-///   - An `extern "C" { ... }` block declaring C ABI runtime exports
-///   - A concrete `FooImpl : public ::Foo` subclass that forwards every
-///     pure-virtual method to the corresponding C ABI export via `ptr_`
-///
-/// Method bodies perform direct forwarding for void returns and primitive
-/// parameters.  Complex parameters / return types (std::string, std::vector,
-/// named structs) emit `/* TODO */` stubs that still compile.
-pub fn generateImplSource(
-    alloc: std.mem.Allocator,
-    spec: *const ir.Spec,
-    opts: interface.Options,
-    out: *std.ArrayList(u8),
-) !void {
-    var gen = ImplGenerator{ .alloc = alloc, .opts = opts, .out = out };
-    try gen.emitSource(spec);
-}
-
-const ImplGenerator = struct {
-    alloc: std.mem.Allocator,
-    opts: interface.Options,
-    out: *std.ArrayList(u8),
-
-    fn write(self: *ImplGenerator, s: []const u8) !void {
-        try self.out.appendSlice(self.alloc, s);
-    }
-
-    fn print(self: *ImplGenerator, comptime fmt: []const u8, args: anytype) !void {
-        const s = try std.fmt.allocPrint(self.alloc, fmt, args);
-        defer self.alloc.free(s);
-        try self.out.appendSlice(self.alloc, s);
-    }
-
-    fn emitSource(self: *ImplGenerator, spec: *const ir.Spec) !void {
-        try self.print(
-            "// Generated by zidl from {s}.idl — DO NOT EDIT\n\n",
-            .{self.opts.input_stem},
-        );
-        try self.print("#include \"{s}.hpp\"\n\n", .{self.opts.input_stem});
-        try self.emitItems(spec.items);
-    }
-
-    fn emitItems(self: *ImplGenerator, items: []const ir.ModuleItem) anyerror!void {
-        for (items) |item| {
-            switch (item) {
-                .module => |m| try self.emitItems(m.items),
-                .type_decl => |td| switch (td) {
-                    .interface => |iface| try self.emitIfaceImpl(iface),
-                    else => {},
-                },
-                .const_ => {},
-            }
-        }
-    }
-
-    fn emitIfaceImpl(self: *ImplGenerator, iface: *const ir.Interface) !void {
-        const qname = iface.qualified_name;
-
-        var ops = std.ArrayListUnmanaged(ir.Operation).empty;
-        defer ops.deinit(self.alloc);
-        var attrs = std.ArrayListUnmanaged(ir.Attribute).empty;
-        defer attrs.deinit(self.alloc);
-        try self.collectInterfaceMembers(iface, &ops, &attrs);
-
-        // Derive the C-flat name used for C ABI export symbols.
-        const c_name = try self.prefixedCName(qname);
-        defer self.alloc.free(c_name);
-
-        try self.print("// ── interface {s} ──\n\n", .{c_name});
-
-        // extern "C" declarations for C ABI runtime exports.
-        try self.write("extern \"C\" {\n");
-        for (ops.items) |op| try self.emitExternDecl(c_name, &op);
-        for (attrs.items) |attr| try self.emitExternAttrDecls(c_name, &attr);
-        try self.print("void zidl_{s}_deinit(void *ptr);\n", .{c_name});
-        try self.write("}\n\n");
-
-        // Concrete Impl subclass.
-        try self.print("class {s}Impl : public ::{s} {{\n", .{ c_name, qname });
-        try self.write("public:\n");
-        try self.print(
-            "    explicit {s}Impl(void *ptr) : ptr_(ptr) {{}}\n",
-            .{c_name},
-        );
-        try self.print(
-            "    ~{s}Impl() override {{ zidl_{s}_deinit(ptr_); }}\n\n",
-            .{ c_name, c_name },
-        );
-
-        for (ops.items) |op| try self.emitImplOp(c_name, &op);
-        for (attrs.items) |attr| try self.emitImplAttr(c_name, &attr);
-
-        try self.write("private:\n    void *ptr_;\n};\n\n");
-    }
-
-    fn emitExternDecl(self: *ImplGenerator, c_name: []const u8, op: *const ir.Operation) !void {
-        const ret_c = if (op.return_type) |rt|
-            try self.typeRefToC(rt)
-        else
-            try self.alloc.dupe(u8, "void");
-        defer self.alloc.free(ret_c);
-
-        try self.print("{s} zidl_{s}_{s}(void *ptr", .{ ret_c, c_name, op.name });
-        for (op.params) |p| {
-            const pt = try self.paramTypeC(p);
-            defer self.alloc.free(pt);
-            try self.print(", {s} {s}", .{ pt, p.name });
-        }
-        try self.write(");\n");
-    }
-
-    fn emitExternAttrDecls(self: *ImplGenerator, c_name: []const u8, attr: *const ir.Attribute) !void {
-        const at = try self.typeRefToC(attr.type_ref);
-        defer self.alloc.free(at);
-        try self.print("{s} zidl_{s}_get_{s}(void *ptr);\n", .{ at, c_name, attr.name });
-        if (!attr.readonly) {
-            try self.print(
-                "void zidl_{s}_set_{s}(void *ptr, {s} value);\n",
-                .{ c_name, attr.name, at },
-            );
-        }
-    }
-
-    fn emitImplOp(self: *ImplGenerator, c_name: []const u8, op: *const ir.Operation) !void {
-        const ret_cpp = if (op.return_type) |rt|
-            try self.typeRefToCpp(rt)
-        else
-            try self.alloc.dupe(u8, "void");
-        defer self.alloc.free(ret_cpp);
-
-        try self.print("    {s} {s}(", .{ ret_cpp, op.name });
-        for (op.params, 0..) |p, i| {
-            if (i > 0) try self.write(", ");
-            const p_cpp = try self.typeRefToCpp(p.type_ref);
-            defer self.alloc.free(p_cpp);
-            switch (p.mode) {
-                .in_ => try self.print("{s} {s}", .{ p_cpp, p.name }),
-                .out, .inout => try self.print("{s}& {s}", .{ p_cpp, p.name }),
-            }
-        }
-        try self.write(") override {\n");
-
-        // Decide if we can do direct forwarding.
-        const all_simple = blk: {
-            if (op.return_type) |rt| {
-                if (!self.isSimpleType(rt)) break :blk false;
-            }
-            for (op.params) |p| {
-                if (!self.isSimpleType(p.type_ref)) break :blk false;
-            }
-            break :blk true;
-        };
-
-        if (all_simple) {
-            if (op.return_type != null) {
-                try self.print("        return zidl_{s}_{s}(ptr_", .{ c_name, op.name });
-            } else {
-                try self.print("        zidl_{s}_{s}(ptr_", .{ c_name, op.name });
-            }
-            for (op.params) |p| {
-                try self.print(", {s}", .{p.name});
-            }
-            try self.write(");\n");
-        } else {
-            // Not all params/return are simple; check what can be adapted.
-            const is_str_return = if (op.return_type) |rt| (rt == .string) else false;
-            const is_void_return = op.return_type == null;
-            const is_simple_return = if (op.return_type) |rt| self.isSimpleType(rt) else false;
-            // Params are "adaptable" if each is a simple type or a string.
-            const all_adaptable = blk: {
-                for (op.params) |p| {
-                    if (!self.isSimpleType(p.type_ref) and p.type_ref != .string) break :blk false;
-                }
-                break :blk true;
-            };
-            if (is_str_return and all_adaptable) {
-                try self.print("        return {s}(zidl_{s}_{s}(ptr_", .{ stringTypeName(self.opts), c_name, op.name });
-                for (op.params) |p| try self.emitParamAdapt(p);
-                try self.write("));\n");
-            } else if ((is_void_return or is_simple_return) and all_adaptable) {
-                if (is_simple_return) {
-                    try self.print("        return zidl_{s}_{s}(ptr_", .{ c_name, op.name });
-                } else {
-                    try self.print("        zidl_{s}_{s}(ptr_", .{ c_name, op.name });
-                }
-                for (op.params) |p| try self.emitParamAdapt(p);
-                try self.write(");\n");
-            } else {
-                // General TODO stub for operations with complex unadaptable types.
-                try self.print(
-                    "        /* TODO: adapt C++ types to C ABI for {s}::{s} */\n",
-                    .{ c_name, op.name },
-                );
-                if (op.return_type != null) try self.write("        return {};\n");
-            }
-        }
-        try self.write("    }\n");
-    }
-
-    fn emitImplAttr(self: *ImplGenerator, c_name: []const u8, attr: *const ir.Attribute) !void {
-        const a_cpp = try self.typeRefToCpp(attr.type_ref);
-        defer self.alloc.free(a_cpp);
-
-        // Getter.
-        try self.print("    {s} {s}() const override {{\n", .{ a_cpp, attr.name });
-        if (self.isSimpleType(attr.type_ref)) {
-            try self.print("        return zidl_{s}_get_{s}(ptr_);\n", .{ c_name, attr.name });
-        } else if (attr.type_ref == .string) {
-            try self.print("        return {s}(zidl_{s}_get_{s}(ptr_));\n", .{ stringTypeName(self.opts), c_name, attr.name });
-        } else {
-            try self.print(
-                "        /* TODO: adapt C++ type for get_{s} */\n        return {{}};\n",
-                .{attr.name},
-            );
-        }
-        try self.write("    }\n");
-
-        // Setter (omitted for readonly).
-        if (!attr.readonly) {
-            try self.print("    void {s}({s} value) override {{\n", .{ attr.name, a_cpp });
-            if (self.isSimpleType(attr.type_ref)) {
-                try self.print("        zidl_{s}_set_{s}(ptr_, value);\n", .{ c_name, attr.name });
-            } else if (attr.type_ref == .string) {
-                try self.print("        zidl_{s}_set_{s}(ptr_, value.c_str());\n", .{ c_name, attr.name });
-            } else {
-                try self.print(
-                    "        /* TODO: adapt C++ type for set_{s} */\n",
-                    .{attr.name},
-                );
-            }
-            try self.write("    }\n");
-        }
-    }
-
-    fn emitParamAdapt(self: *ImplGenerator, p: ir.Parameter) !void {
-        switch (p.type_ref) {
-            .string => switch (p.mode) {
-                .in_ => try self.print(", {s}.c_str()", .{p.name}),
-                .out, .inout => try self.print(", {s}", .{p.name}),
-            },
-            else => try self.print(", {s}", .{p.name}),
-        }
-    }
-
-    /// Return true if `tr` is a C-ABI-compatible primitive or enum (no adaptation needed).
-    fn isSimpleType(self: *ImplGenerator, tr: ir.TypeRef) bool {
-        _ = self;
-        return switch (tr) {
-            .base => true,
-            .named => |td| switch (td) {
-                .enum_ => true,
-                else => false,
-            },
-            else => false,
-        };
-    }
-
-    fn collectInterfaceMembers(
-        self: *ImplGenerator,
-        iface: *const ir.Interface,
-        ops: *std.ArrayListUnmanaged(ir.Operation),
-        attrs: *std.ArrayListUnmanaged(ir.Attribute),
-    ) anyerror!void {
-        for (iface.bases) |base| {
-            if (base == .interface) try self.collectInterfaceMembers(base.interface, ops, attrs);
-        }
-        try ops.appendSlice(self.alloc, iface.operations);
-        try attrs.appendSlice(self.alloc, iface.attributes);
-    }
-
-    /// C type for a TypeRef (used in extern "C" declarations).
-    fn typeRefToC(self: *ImplGenerator, tr: ir.TypeRef) ![]u8 {
-        return switch (tr) {
-            .base => |b| self.alloc.dupe(u8, baseToCType(b)),
-            .named => |td| self.prefixedCName(ir.typeDeclQualifiedName(td)),
-            .sequence => |seq| blk: {
-                const key = try self.seqElemKey(seq.element.*);
-                defer self.alloc.free(key);
-                break :blk std.fmt.allocPrint(self.alloc, "{s}_seq", .{key});
-            },
-            .string => self.alloc.dupe(u8, "char *"),
-            .wstring => self.alloc.dupe(u8, "uint16_t *"),
-            .fixed_pt => self.alloc.dupe(u8, "double"),
-            .map => self.alloc.dupe(u8, "void *"),
-        };
-    }
-
-    fn seqElemKey(self: *ImplGenerator, elem: ir.TypeRef) ![]u8 {
-        return switch (elem) {
-            .base => |b| self.alloc.dupe(u8, baseToSeqKey(b)),
-            .named => |td| self.prefixedCName(ir.typeDeclQualifiedName(td)),
-            .sequence => |seq| blk: {
-                const inner = try self.seqElemKey(seq.element.*);
-                defer self.alloc.free(inner);
-                break :blk std.fmt.allocPrint(self.alloc, "{s}_seq", .{inner});
-            },
-            .string => self.alloc.dupe(u8, "string"),
-            .wstring => self.alloc.dupe(u8, "wstring"),
-            .fixed_pt => self.alloc.dupe(u8, "fixed_pt"),
-            .map => self.alloc.dupe(u8, "map"),
-        };
-    }
-
-    fn prefixedCName(self: *ImplGenerator, qname: []const u8) ![]u8 {
-        return interface.prefixedCNameFromQualified(self.alloc, qname, self.opts.type_prefix);
-    }
-
-    /// C type for a parameter (const ptr for `in` string, etc.).
-    fn paramTypeC(self: *ImplGenerator, p: ir.Parameter) ![]u8 {
-        const base = try self.typeRefToC(p.type_ref);
-        defer self.alloc.free(base);
-        return switch (p.mode) {
-            .in_ => self.alloc.dupe(u8, base),
-            .out, .inout => std.fmt.allocPrint(self.alloc, "{s} *", .{base}),
-        };
-    }
-
-    /// C++ type for a TypeRef (used in method signatures).
-    fn typeRefToCpp(self: *ImplGenerator, tr: ir.TypeRef) ![]u8 {
-        return switch (tr) {
-            .base => |b| self.alloc.dupe(u8, baseToCppType(b)),
-            .named => |td| self.namedTypeRefToCpp(td),
-            .sequence => |seq| blk: {
-                const elem = try self.typeRefToCpp(seq.element.*);
-                defer self.alloc.free(elem);
-                break :blk std.fmt.allocPrint(self.alloc, "{s}<{s}>", .{ vectorTypeName(self.opts), elem });
-            },
-            .string => self.alloc.dupe(u8, stringTypeName(self.opts)),
-            .wstring => self.alloc.dupe(u8, wstringTypeName(self.opts)),
-            .fixed_pt => self.alloc.dupe(u8, "double"),
-            .map => |m| blk: {
-                const ks = try self.typeRefToCpp(m.key.*);
-                defer self.alloc.free(ks);
-                const vs = try self.typeRefToCpp(m.value.*);
-                defer self.alloc.free(vs);
-                break :blk std.fmt.allocPrint(self.alloc, "{s}<{s}, {s}>", .{ mapTypeName(self.opts), ks, vs });
-            },
-        };
-    }
-
-    fn namedTypeRefToCpp(self: *ImplGenerator, td: ir.TypeDecl) ![]u8 {
-        return switch (td) {
-            .interface => std.fmt.allocPrint(self.alloc, "std::shared_ptr<::{s}>", .{ir.typeDeclQualifiedName(td)}),
-            else => std.fmt.allocPrint(self.alloc, "::{s}", .{ir.typeDeclQualifiedName(td)}),
-        };
-    }
-};
 
 /// Returns true if a union case is the `default:` arm.
 fn unionHasDefaultCaseCpp(u: *const ir.Union) bool {
@@ -7903,15 +7163,6 @@ pub fn generateSplitFiles(
     const all_filename = try std.fmt.allocPrint(alloc, "{s}_all.hpp", .{opts.input_stem});
     defer alloc.free(all_filename);
     try writeOutputFile(alloc, io, opts, all_filename, all_content.items);
-
-    if (opts.generate_interfaces) {
-        var impl_content = std.ArrayList(u8).empty;
-        defer impl_content.deinit(alloc);
-        try generateImplSource(alloc, spec, opts, &impl_content);
-        const impl_filename = try std.fmt.allocPrint(alloc, "{s}_impl.cpp", .{opts.input_stem});
-        defer alloc.free(impl_filename);
-        try writeOutputFile(alloc, io, opts, impl_filename, impl_content.items);
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -8984,71 +8235,6 @@ test "cpp_backend cdr: unbounded wstring read has no bound check" {
     try testing.expect(!has(out.items, "8u"));
 }
 
-// ── --generate-interfaces tests ───────────────────────────────────────────────
-
-fn testGenImpl(source: []const u8, stem: []const u8) !std.ArrayList(u8) {
-    return testGenImplOpts(source, stem, .{});
-}
-
-fn testGenImplOpts(source: []const u8, stem: []const u8, extra: struct {
-    cpp_pmr_containers: bool = false,
-}) !std.ArrayList(u8) {
-    const alloc = testing.allocator;
-    var ast_arena = std.heap.ArenaAllocator.init(alloc);
-    defer ast_arena.deinit();
-    var p = parser_mod.Parser.init(source, ast_arena.allocator());
-    const spec = try p.parseSpecification();
-    var az = try semantic_mod.Analyzer.init(alloc);
-    defer az.deinit();
-    try az.analyze(&spec);
-    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
-    defer ir_spec.deinit();
-    var out = std.ArrayList(u8).empty;
-    errdefer out.deinit(alloc);
-    const opts = interface.Options{
-        .input_stem = stem,
-        .generate_interfaces = true,
-        .cpp_pmr_containers = extra.cpp_pmr_containers,
-    };
-    try generateImplSource(alloc, &ir_spec, opts, &out);
-    return out;
-}
-
-test "cpp_backend: impl source includes header" {
-    var out = try testGenImpl("interface Foo { void bar(); };", "foo");
-    defer out.deinit(testing.allocator);
-    try testing.expect(has(out.items, "#include \"foo.hpp\""));
-}
-
-test "cpp_backend: impl source extern C block" {
-    var out = try testGenImpl(
-        \\interface Calc { long add(in long a, in long b); void reset(); };
-    , "calc");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "extern \"C\" {"));
-    try testing.expect(has(s, "int32_t zidl_Calc_add(void *ptr, int32_t a, int32_t b);"));
-    try testing.expect(has(s, "void zidl_Calc_reset(void *ptr);"));
-    try testing.expect(has(s, "void zidl_Calc_deinit(void *ptr);"));
-}
-
-test "cpp_backend: impl source Impl class" {
-    var out = try testGenImpl(
-        \\interface Calc { long add(in long a, in long b); void reset(); };
-    , "calc");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "class CalcImpl : public ::Calc {"));
-    try testing.expect(has(s, "explicit CalcImpl(void *ptr) : ptr_(ptr) {}"));
-    try testing.expect(has(s, "~CalcImpl() override { zidl_Calc_deinit(ptr_); }"));
-    try testing.expect(has(s, "int32_t add(int32_t a, int32_t b) override {"));
-    try testing.expect(has(s, "return zidl_Calc_add(ptr_, a, b);"));
-    try testing.expect(has(s, "void reset() override {"));
-    try testing.expect(has(s, "zidl_Calc_reset(ptr_);"));
-    try testing.expect(has(s, "private:"));
-    try testing.expect(has(s, "void *ptr_;"));
-}
-
 // ── split-file tests ──────────────────────────────────────────────────────────
 
 /// Build IR from `source`, call `generateTypeHeader` for the TypeDecl at `idx`.
@@ -9337,53 +8523,6 @@ test "cpp_backend: @verbatim language wildcard" {
     , "foo");
     defer out.deinit(testing.allocator);
     try testing.expect(has(out.items, "// all languages"));
-}
-
-test "cpp_backend: impl void op with string param forwards via c_str" {
-    var out = try testGenImpl(
-        \\interface Greeter { void greetAdvanced(in string name); };
-    , "greeter");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "void greetAdvanced(std::string name) override {"));
-    try testing.expect(has(s, "zidl_Greeter_greetAdvanced(ptr_, name.c_str());"));
-    try testing.expect(!has(s, "TODO"));
-}
-
-test "cpp_backend: impl interface parameter uses shared_ptr signature" {
-    var out = try testGenImpl(
-        \\interface DataWriter {};
-        \\@callback interface Listener { void on_data(in DataWriter writer); };
-    , "listener");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "void on_data(std::shared_ptr<::DataWriter> writer) override {"));
-    try testing.expect(has(s, "/* TODO: adapt C++ types to C ABI for Listener::on_data */"));
-}
-
-test "cpp_backend: impl simple return with string param forwards correctly" {
-    var out = try testGenImpl(
-        \\interface Foo { long compute(in string key); };
-    , "foo");
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "int32_t compute(std::string key) override {"));
-    try testing.expect(has(s, "return zidl_Foo_compute(ptr_, key.c_str());"));
-    try testing.expect(!has(s, "TODO"));
-}
-
-test "cpp_backend: --cpp-pmr-containers on — impl string-returning op/attr use std::pmr::string" {
-    var out = try testGenImplOpts(
-        \\interface Foo {
-        \\  string greet();
-        \\  readonly attribute string label;
-        \\};
-    , "foo", .{ .cpp_pmr_containers = true });
-    defer out.deinit(testing.allocator);
-    const s = out.items;
-    try testing.expect(has(s, "return std::pmr::string(zidl_Foo_greet(ptr_));"));
-    try testing.expect(has(s, "return std::pmr::string(zidl_Foo_get_label(ptr_));"));
-    try testing.expect(!has(s, "std::string(zidl_"));
 }
 
 test "cpp_backend: @default on non-optional field sets initializer" {
@@ -9995,49 +9134,25 @@ test "cpp_backend: family root's _familyCache is std::pmr::unordered_map, not pl
     try testing.expect(!has(src, "static std::unordered_map<DDS_Bar, std::weak_ptr<Bar>> c;"));
 }
 
-test "cpp_backend: simple-struct sequence field adapts out (no TODO)" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    struct Count { long id; long n; };
-        \\    typedef sequence<Count> CountSeq;
-        \\    struct Status { CountSeq counts; };
-        \\    interface Foo { void get_status(inout Status s); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src, "reinterpret_cast<const ::DDS::Count*>"));
-    try testing.expect(!has(src, "TODO"));
-}
-
-test "cpp_backend: simple-struct sequence field adapts in (no TODO)" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    struct Count { long id; long n; };
-        \\    typedef sequence<Count> CountSeq;
-        \\    struct Status { CountSeq counts; };
-        \\    interface Foo { void set_status(in Status s); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src, "reinterpret_cast<DDS_Count*>(const_cast<::DDS::Count*>"));
-    try testing.expect(!has(src, "TODO"));
-}
-
-test "cpp_backend: struct with @optional member is not treated as a simple/reinterpret_cast-able sequence element" {
+test "cpp_backend: a struct value crosses the C ABI through its mirror, in and inout" {
     var res = try testGenConcreteImpl(
         \\module DDS {
         \\    struct Count { long id; @optional long n; };
         \\    typedef sequence<Count> CountSeq;
         \\    struct Status { CountSeq counts; };
-        \\    interface Foo { void get_status(inout Status s); };
+        \\    interface Foo { void get_status(inout Status s); void set_status(in Status s); };
         \\};
     );
     defer res.deinit();
     const src = res.src.items;
+    // A C local, freed on every path, filled from the C++ value.
+    try testing.expect(has(src, "    DDS_Status _c_s{};\n    zidl_c_guard<DDS_Status> _g_s(_c_s);\n    zidl_c_to(s, _c_s);\n    DDS_Foo_get_status(ptr_, &_c_s);\n    zidl_c_from(_c_s, s);\n"));
+    try testing.expect(has(src, "    zidl_c_to(s, _c_s);\n    DDS_Foo_set_status(ptr_, &_c_s);\n}"));
+    // An @optional member sets and reads its _present bit.
+    try testing.expect(has(src, "if (v.n) { zidl_c_to(*v.n, c.n); c._present |= 1ULL << 0u; }"));
+    try testing.expect(has(src, "if (c._present & (1ULL << 0u)) zidl_c_free(c.n);"));
     try testing.expect(!has(src, "reinterpret_cast<const ::DDS::Count*>"));
-    try testing.expect(has(src, "TODO"));
+    try testing.expect(!has(src, "TODO"));
 }
 
 test "cpp_backend: entity sequence field adapts out via per-element Impl wrapping (no TODO)" {
@@ -10059,12 +9174,28 @@ test "cpp_backend: entity sequence field adapts in through the handle accessor (
         \\module DDS {
         \\    interface Reader {};
         \\    typedef sequence<Reader> ReaderSeq;
-        \\    interface Sub { long set_readers(in ReaderSeq readers); };
+        \\    typedef Reader ReaderAlias;
+        \\    typedef sequence<ReaderAlias> AliasSeq;
+        \\    typedef sequence<AliasSeq> AliasSeqSeq;
+        \\    interface Sub {
+        \\        long set_readers(in ReaderSeq readers);
+        \\        long set_groups(in AliasSeqSeq groups);
+        \\        long get_groups(inout AliasSeqSeq got);
+        \\    };
         \\};
     );
     defer res.deinit();
     const src = res.src.items;
-    try testing.expect(has(src, ".push_back(_e ? _e->_zidl_handle_DDS_Reader() : nullptr);"));
+    try testing.expect(has(src, "    _handles_1[_j_1] = _e ? _e->_zidl_handle_DDS_Reader() : nullptr;\n"));
+    try testing.expect(has(src, "    _c_readers._buffer = _handles_1.data();\n"));
+    // Nested, through element typedefs: one handle vector per inner sequence.
+    try testing.expect(has(src, "    std::deque<std::vector<DDS_Reader>> _keep_groups_1;\n    std::vector<DDS_AliasSeq> _handles_1(groups.size());\n"));
+    // An inner level's handles outlive the loop that fills them.
+    try testing.expect(has(src, "        auto& _handles_2 = _keep_groups_1.emplace_back(groups[_j_1].size());\n"));
+    try testing.expect(has(src, "        _handles_1[_j_1]._buffer = _handles_2.data();\n"));
+    try testing.expect(has(src, "                    _elem_1.push_back(::DDS::ReaderImpl::_getOrCreate(_c_got._buffer[_k_1]._buffer[_k_2]));\n"));
+    try testing.expect(has(src, "            got.push_back(std::move(_elem_1));\n"));
+    try testing.expect(has(src, "    DDS_AliasSeqSeq_free(&_c_got);\n"));
     try testing.expect(!has(src, "dynamic_cast"));
     try testing.expect(!has(src, "throw"));
     try testing.expect(!has(src, "TODO"));
@@ -10311,13 +9442,17 @@ test "cpp_backend: callback aliases are callbacks to getters and @success_result
         \\        FooAlias get_listener();
         \\        Result set_listener(in FooAlias a_l);
         \\    };
+        \\    typedef Child ChildAlias;
         \\    interface Parent {
         \\        Child create_child(in FooAlias a_c);
+        \\        void adopt(in ChildAlias a_k);
         \\    };
         \\};
     );
     defer res.deinit();
     const src = res.src.items;
+    // An entity's alias passes its handle, as the entity does.
+    try testing.expect(has(src, "M_Parent_adopt(ptr_, (a_k ? a_k->_zidl_handle_M_Child() : nullptr));"));
     try testing.expect(has(src, "M_FooListener _l = M_Child_get_listener(ptr_);"));
     try testing.expect(has(src, "if (_rc != 0 && _lp_a_l) ::M::FooListenerBase::release_c_listener(_l_a_l.listener_data);"));
     // An aliased argument registers through the aliased callback's bridge.
@@ -10355,9 +9490,9 @@ test "cpp_backend: B1+B3 — enum-like attributes cast across C ABI" {
     );
     defer res.deinit();
     const src = res.src.items;
-    try testing.expect(has(src, "return static_cast<::DDS::Color>(DDS_Foo_get_color(ptr_));"));
+    try testing.expect(has(src, "    const auto _rc = DDS_Foo_get_color(ptr_);\n    return static_cast<::DDS::Color>(_rc);\n"));
     try testing.expect(has(src, "DDS_Foo_set_color(ptr_, static_cast<DDS_Color>(value));"));
-    try testing.expect(has(src, "return static_cast<::DDS::Flags>(DDS_Foo_get_flags(ptr_));"));
+    try testing.expect(has(src, "    const auto _rc = DDS_Foo_get_flags(ptr_);\n    return static_cast<::DDS::Flags>(_rc);\n"));
     try testing.expect(has(src, "DDS_Foo_set_flags(ptr_, static_cast<DDS_Flags>(value));"));
 }
 
@@ -10442,7 +9577,21 @@ test "cpp_backend: B1+B3 — listener base decl appears in dcps.hpp" {
     try testing.expect(has(s, "s_on_data"));
 }
 
-test "cpp_backend: B1+B3 — simple struct params use reinterpret_cast" {
+test "cpp_backend: a primitive's typedef in-param passes as the primitive" {
+    var res = try testGenConcreteImpl(
+        \\module DDS {
+        \\    typedef long InstanceHandle_t;
+        \\    interface Foo { long lookup(in InstanceHandle_t h); attribute InstanceHandle_t last; };
+        \\};
+    );
+    defer res.deinit();
+    const src = res.src.items;
+    try testing.expect(has(src, "    const auto _rc = DDS_Foo_lookup(ptr_, h);\n"));
+    try testing.expect(has(src, "    DDS_Foo_set_last(ptr_, value);\n"));
+    try testing.expect(!has(src, "_c_h"));
+}
+
+test "cpp_backend: a struct in-param is converted into a guarded C local" {
     var res = try testGenConcreteImpl(
         \\module DDS {
         \\    struct Duration_t { long sec; unsigned long nanosec; };
@@ -10451,7 +9600,8 @@ test "cpp_backend: B1+B3 — simple struct params use reinterpret_cast" {
     );
     defer res.deinit();
     const src = res.src.items;
-    try testing.expect(has(src, "reinterpret_cast<const DDS_Duration_t*>(&d)"));
+    try testing.expect(has(src, "    DDS_Duration_t _c_d{};\n    zidl_c_guard<DDS_Duration_t> _g_d(_c_d);\n    zidl_c_to(d, _c_d);\n    const auto _rc = DDS_Foo_wait(ptr_, &_c_d);\n    return _rc;\n"));
+    try testing.expect(!has(src, "reinterpret_cast<const DDS_Duration_t*>"));
 }
 
 test "cpp_backend: B1+B3 — complex QoS struct gets field-by-field C adaptation" {
@@ -10470,28 +9620,7 @@ test "cpp_backend: B1+B3 — complex QoS struct gets field-by-field C adaptation
     try testing.expect(!has(src, "TODO: adapt parameters"));
 }
 
-test "cpp_backend: B1+B3 — optional string struct member adapter is indented and documents borrowed lifetime" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    struct NameQosPolicy { @optional string name; };
-        \\    interface Foo { long set_qos(in NameQosPolicy qos); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src,
-        \\    if (qos.name.has_value()) {
-        \\        // Borrowed string pointer; valid only for the duration of this C ABI call.
-        \\        _c_qos.name = const_cast<char*>((*qos.name).c_str());
-    ));
-    try testing.expect(has(src, "        _c_qos._present |= (1ULL << 0u);"));
-    try testing.expect(!has(src,
-        \\    if (qos.name.has_value()) {
-        \\    _c_qos.name =
-    ));
-}
-
-test "cpp_backend: B1+B3 — nested optional struct member adapter sets nested present bits" {
+test "cpp_backend: nested @optional members convert through each struct's own _present bits" {
     var res = try testGenConcreteImpl(
         \\module DDS {
         \\    struct InnerQosPolicy { @optional string name; };
@@ -10501,89 +9630,37 @@ test "cpp_backend: B1+B3 — nested optional struct member adapter sets nested p
     );
     defer res.deinit();
     const src = res.src.items;
-    try testing.expect(has(src,
-        \\    if (qos.inner.has_value()) {
-        \\        if ((*qos.inner).name.has_value()) {
-    ));
-    try testing.expect(has(src, "            _c_qos.inner._present |= (1ULL << 0u);"));
-    try testing.expect(has(src, "        _c_qos._present |= (1ULL << 0u);"));
+    try testing.expect(has(src, "    if (v.name) { zidl_c_to(*v.name, c.name); c._present |= 1ULL << 0u; }\n"));
+    try testing.expect(has(src, "    if (v.inner) { zidl_c_to(*v.inner, c.inner); c._present |= 1ULL << 0u; }\n"));
+    try testing.expect(has(src, "        zidl_c_value_t<decltype(*v.inner)> _t{};\n        zidl_c_from(c.inner, _t);\n        v.inner = std::move(_t);\n    } else {\n        v.inner.reset();\n"));
+    try testing.expect(has(src, "    if (c._present & (1ULL << 0u)) zidl_c_free(c.inner);\n"));
+    // The C call borrows the converted copy, not the C++ string.
+    try testing.expect(!has(src, "const_cast<char*>((*qos.name).c_str())"));
 }
 
-test "cpp_backend: B — typedef sequence in-param gets seq_in adaptation" {
+test "cpp_backend: sequences convert in, out and inout, nested ones too" {
     var res = try testGenConcreteImpl(
         \\module DDS {
         \\    typedef sequence<string> StringSeq;
-        \\    interface Foo { long filter(in StringSeq params); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    // seq_in: C type declared, string elements pointer-borrowed via _ptrs_N
-    try testing.expect(has(src, "DDS_StringSeq _c_params{}"));
-    try testing.expect(has(src, "_ptrs_1"));
-    try testing.expect(has(src, "_c_params._buffer"));
-    try testing.expect(has(src, "// Borrowed string pointer array; valid only for the duration of this C ABI call."));
-    try testing.expect(has(src, "&_c_params"));
-    try testing.expect(!has(src, "TODO"));
-}
-
-test "cpp_backend: B — typedef sequence<octet> in-param gets seq_in adaptation" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    typedef sequence<octet> OctetSeq;
-        \\    interface Foo { long write(in OctetSeq data); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    // Non-string sequence: buffer pointer borrowed directly from vector
-    try testing.expect(has(src, "DDS_OctetSeq _c_data{}"));
-    try testing.expect(has(src, "_c_data._buffer"));
-    try testing.expect(!has(src, "_ptrs_")); // no char* temp for non-string
-    try testing.expect(has(src, "&_c_data"));
-}
-
-test "cpp_backend: nested sequence (sequence<sequence<octet>>) in-param gets real marshaling, not a TODO stub" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
         \\    typedef sequence<octet> OctetSeq;
         \\    typedef sequence<OctetSeq> OctetSeqSeq;
-        \\    interface Foo { long write_batch(in OctetSeqSeq payloads); };
+        \\    interface Foo {
+        \\        long filter(in StringSeq params);
+        \\        long take_batch(out OctetSeqSeq payloads);
+        \\        long get_params(inout StringSeq sp);
+        \\    };
         \\};
     );
     defer res.deinit();
     const src = res.src.items;
+    try testing.expect(has(src, "    DDS_StringSeq _c_params{};\n    zidl_c_guard<DDS_StringSeq> _g_params(_c_params);\n    zidl_c_to(params, _c_params);\n    const auto _rc = DDS_Foo_filter(ptr_, &_c_params);\n"));
+    // An out value is not copied in.
+    try testing.expect(has(src, "    zidl_c_guard<DDS_OctetSeqSeq> _g_payloads(_c_payloads);\n    const auto _rc = DDS_Foo_take_batch(ptr_, &_c_payloads);\n    zidl_c_from(_c_payloads, payloads);\n    return _rc;\n"));
+    try testing.expect(has(src, "    zidl_c_to(sp, _c_sp);\n    const auto _rc = DDS_Foo_get_params(ptr_, &_c_sp);\n    zidl_c_from(_c_sp, sp);\n"));
+    // Every sequence, nested or not, goes through the one template.
+    try testing.expect(has(src, "-> decltype((void)c._buffer, (void)c._release"));
+    try testing.expect(!has(src, "_nested_1"));
     try testing.expect(!has(src, "TODO"));
-    // Outer C local declared, and a temporary std::vector<DDS_OctetSeq> built to
-    // hold one inner C sequence struct per C++ inner vector.
-    try testing.expect(has(src, "DDS_OctetSeqSeq _c_payloads{}"));
-    try testing.expect(has(src, "std::vector<DDS_OctetSeq> _nested_1"));
-    try testing.expect(has(src, "for (size_t _j_1 = 0; _j_1 < payloads.size(); ++_j_1) {"));
-    // Inner element's buffer borrowed directly from the inner std::vector<uint8_t>.
-    try testing.expect(has(src, "_nested_1[_j_1]._buffer = const_cast<uint8_t*>(payloads[_j_1].data())"));
-    // Outer struct's buffer set from the temporary array.
-    try testing.expect(has(src, "_c_payloads._buffer = _nested_1.data()"));
-    try testing.expect(has(src, "&_c_payloads"));
-}
-
-test "cpp_backend: nested sequence (sequence<sequence<octet>>) out-param gets real marshaling, not a TODO stub" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    typedef sequence<octet> OctetSeq;
-        \\    typedef sequence<OctetSeq> OctetSeqSeq;
-        \\    interface Foo { long take_batch(out OctetSeqSeq payloads); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(!has(src, "TODO"));
-    try testing.expect(has(src, "payloads.clear();"));
-    try testing.expect(has(src, "for (int32_t _k_1 = 0; _k_1 < _c_payloads._length; ++_k_1) {"));
-    // Inner element built from the corresponding inner C sequence struct's buffer.
-    try testing.expect(has(src, "_c_payloads._buffer[_k_1]._buffer"));
-    try testing.expect(has(src, "payloads.push_back(std::move(_elem_1));"));
-    // Outer struct freed after marshaling out (existing, already-proven nested free).
-    try testing.expect(has(src, "DDS_OctetSeqSeq_free(&_c_payloads)"));
 }
 
 test "cpp_backend: B1 — forward decls emitted without bootstrap factory helper" {
@@ -10605,98 +9682,21 @@ test "cpp_backend: B1 — forward decls emitted without bootstrap factory helper
     try testing.expect(!has(src, "zzdds_create_participant_udp("));
 }
 
-test "cpp_backend: D3 — complex struct out-param gets field-by-field C→C++ copy and free" {
+test "cpp_backend: a struct out-param is copied back from C and freed by its guard" {
     var res = try testGenConcreteImpl(
         \\module DDS {
         \\    struct UserDataQosPolicy { sequence<octet> value; };
-        \\    struct DomainParticipantQos { UserDataQosPolicy user_data; };
+        \\    struct PartitionQosPolicy { sequence<string> name; string type_name; };
+        \\    struct DomainParticipantQos { UserDataQosPolicy user_data; PartitionQosPolicy partition; };
         \\    interface Foo { long get_qos(out DomainParticipantQos qos); };
         \\};
     );
     defer res.deinit();
     const src = res.src.items;
-    // Zero-init C local declared before call
-    try testing.expect(has(src, "DDS_DomainParticipantQos _c_qos{}"));
-    // Return value captured (not returned directly)
-    try testing.expect(has(src, "const auto _rc ="));
-    // Pass address of C local to C function
-    try testing.expect(has(src, "&_c_qos"));
-    // Copy sequence field from C→C++ using assign
-    try testing.expect(has(src, ".assign("));
-    try testing.expect(has(src, "._buffer"));
-    // Free the C struct after copying
-    try testing.expect(has(src, "DDS_DomainParticipantQos_free(&_c_qos)"));
-    // Return captured value
-    try testing.expect(has(src, "return _rc;"));
-    try testing.expect(!has(src, "TODO: adapt parameters"));
-}
-
-test "cpp_backend: D3 — string field in out-param struct uses conditional std::string" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    struct TypeNameQos { string type_name; };
-        \\    interface Foo { long get_type_qos(out TypeNameQos qos); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src, "DDS_TypeNameQos _c_qos{}"));
-    try testing.expect(has(src, "std::string("));
-    try testing.expect(has(src, "DDS_TypeNameQos_free(&_c_qos)"));
-    try testing.expect(!has(src, "TODO: adapt parameters"));
-}
-
-test "cpp_backend: D3 — sequence<string> field in out-param struct uses emplace_back loop" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    struct PartitionQosPolicy { sequence<string> name; };
-        \\    interface Foo { long get_partition(out PartitionQosPolicy p); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src, "DDS_PartitionQosPolicy _c_p{}"));
-    try testing.expect(has(src, "emplace_back("));
-    try testing.expect(has(src, "DDS_PartitionQosPolicy_free(&_c_p)"));
-    try testing.expect(!has(src, "TODO: adapt parameters"));
-}
-
-test "cpp_backend: D3 — typedef sequence<string> out-param gets seq_out adaptation" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    typedef sequence<string> StringSeq;
-        \\    interface Foo { long get_params(inout StringSeq params); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    // Zero-init C local declared before call
-    try testing.expect(has(src, "DDS_StringSeq _c_params{}"));
-    // Return value captured
-    try testing.expect(has(src, "const auto _rc ="));
-    // Address passed to C function
-    try testing.expect(has(src, "&_c_params"));
-    // String elements copied via emplace_back
-    try testing.expect(has(src, "emplace_back("));
-    // C buffer freed after copy
-    try testing.expect(has(src, "DDS_StringSeq_free(&_c_params)"));
-    try testing.expect(!has(src, "TODO"));
-}
-
-test "cpp_backend: D3 — typedef sequence<octet> out-param gets seq_out adaptation" {
-    var res = try testGenConcreteImpl(
-        \\module DDS {
-        \\    typedef sequence<octet> OctetSeq;
-        \\    interface Foo { long read_data(out OctetSeq data); };
-        \\};
-    );
-    defer res.deinit();
-    const src = res.src.items;
-    try testing.expect(has(src, "DDS_OctetSeq _c_data{}"));
-    try testing.expect(has(src, "const auto _rc ="));
-    // Non-string: buffer assign with null guard
-    try testing.expect(has(src, ".assign("));
-    try testing.expect(has(src, "DDS_OctetSeq_free(&_c_data)"));
+    try testing.expect(has(src, "    DDS_DomainParticipantQos _c_qos{};\n    zidl_c_guard<DDS_DomainParticipantQos> _g_qos(_c_qos);\n    const auto _rc = DDS_Foo_get_qos(ptr_, &_c_qos);\n    zidl_c_from(_c_qos, qos);\n    return _rc;\n"));
+    try testing.expect(has(src, "    zidl_c_from(c.user_data, v.user_data);\n"));
+    try testing.expect(has(src, "    zidl_c_from(c.type_name, v.type_name);\n"));
+    try testing.expect(has(src, "    zidl_c_free(c.partition);\n"));
     try testing.expect(!has(src, "TODO"));
 }
 
@@ -10914,8 +9914,9 @@ test "cpp_backend: an extension Impl forwards inherited raw-loan ops through the
     const src = res.src.items;
     try testing.expect(has(src, "DDS_DataWriter_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), size, &cdr_payload)"));
     try testing.expect(has(src, "DDS_DataWriter_publish_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), &cdr_payload,"));
-    // A plain struct param (the source timestamp) passes as its C struct.
-    try testing.expect(has(src, "reinterpret_cast<const DDS_Time_t*>(&source_timestamp));"));
+    // A plain struct param (the source timestamp) passes as its C mirror.
+    try testing.expect(has(src, "    zidl_c_to(source_timestamp, _c_source_timestamp);\n"));
+    try testing.expect(has(src, ", &_c_source_timestamp);"));
     try testing.expect(!has(src, "TODO(source_timestamp)"));
     try testing.expect(has(src, "DDS_DataWriter_return_loan_raw(zzdds_DataWriter_as_DDS_DataWriter(ptr_), &cdr_payload)"));
     try testing.expect(has(src, "DDS_DataReader_take_raw(zzdds_DataReader_as_DDS_DataReader(ptr_), &cdr_payloads, &key_hashes, &sample_infos,"));
@@ -11201,9 +10202,9 @@ test "cpp_backend: an enum result is cast from the C enum, for operations and @s
     );
     defer res.deinit();
     const s = res.src.items;
-    try testing.expect(has(s, "::M::Mode Thing::default_mode() {\n    return static_cast<::M::Mode>(M_Thing_default_mode());\n}"));
-    try testing.expect(has(s, "    return static_cast<::M::Mode>(M_Thing_mode(ptr_));\n"));
-    try testing.expect(has(s, "    return static_cast<::M::Mode>(_rc);\n"));
+    try testing.expect(has(s, "::M::Mode Thing::default_mode() {\n    const auto _rc = M_Thing_default_mode();\n    return static_cast<::M::Mode>(_rc);\n}"));
+    try testing.expect(has(s, "    const auto _rc = M_Thing_mode(ptr_);\n    return static_cast<::M::Mode>(_rc);\n"));
+    try testing.expect(has(s, "    const auto _rc = M_Thing_modes(ptr_, &_c_xs);\n    zidl_c_from(_c_xs, xs);\n    return static_cast<::M::Mode>(_rc);\n"));
 }
 
 const static_test_idl =
@@ -11242,8 +10243,8 @@ test "cpp_backend: a @static's interface result is borrowed" {
         \\    return ::M::ThingImpl::_getOrCreate(_h);
         \\}
     ));
-    try testing.expect(has(s, "return M_Thing_count_with((t ? t->_zidl_handle_M_Thing() : nullptr), reinterpret_cast<const M_Cfg*>(&c), n);"));
-    try testing.expect(has(s, "::M::Code Thing::delete_instance() {\n    return M_Thing_delete_instance();\n}"));
+    try testing.expect(has(s, "    zidl_c_to(c, _c_c);\n    const auto _rc = M_Thing_count_with((t ? t->_zidl_handle_M_Thing() : nullptr), &_c_c, n);\n    return _rc;\n"));
+    try testing.expect(has(s, "::M::Code Thing::delete_instance() {\n    const auto _rc = M_Thing_delete_instance();\n    return _rc;\n}"));
     try testing.expect(has(s, "void Thing::reset() {\n    M_Thing_reset();\n}"));
     // Not adopted: dropping the result releases nothing.
     try testing.expect(!has(s, "_zidlAdopt"));

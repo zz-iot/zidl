@@ -9,6 +9,24 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C++ C ABI (`--cpp-generate-impl`) forwards every value:** structs,
+  exceptions, unions, bitsets, sequences, arrays, bounded and wide strings,
+  `@optional` and `@external` members, in `in`, `inout`, `out`, results and
+  attributes, through each type's C mirror. Methods that were stubs
+  returning a default value without calling C now call it; a type that
+  cannot cross (maps, `any`, native types, interfaces inside a value,
+  sequences of listeners, array results) fails generation with the member
+  named. A typedef of an interface passes as the interface.
+
+- **C++ `--generate-interfaces` without `--cpp-generate-impl` no longer writes
+  `_impl.cpp`:** its classes called `zidl_<Interface>_<op>` functions no
+  provider exports. `--cpp-generate-impl` with `--split-files` is refused.
+
+- **C++ codec fixes:** a union whose enum discriminator leaves an enumerator
+  without a case compiles under `-Wall -Werror`; so does an empty struct's
+  skip function; and a recursive type's codec compiles when its IDL also has
+  interfaces.
+
 - **Zig C ABI: wide strings cross in C's layout:** a bounded `wstring` as
   `uint16_t[N + 1]`, an unbounded one as a `uint16_t *`, in members, union
   cases, arrays, `@optional` members and sequences. They crossed in Zig's

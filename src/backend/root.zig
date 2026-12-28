@@ -96,7 +96,7 @@ test "Rust, whose @external members are never empty, refuses a type whose defaul
     }
 }
 
-test "C++'s C ABI bindings reject @external members; Rust's and Python's pass them" {
+test "the C ABI bindings of C++, Rust and Python pass @external members" {
     const alloc = std.testing.allocator;
     const ir = @import("../ir/root.zig");
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -108,15 +108,7 @@ test "C++'s C ABI bindings reject @external members; Rust's and Python's pass th
     try az.analyze(&spec);
     var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
     defer ir_spec.deinit();
-    {
-        const be = (try findByLanguageId(alloc, "cpp")).?;
-        defer be.deinit();
-        var buf: [256]u8 = undefined;
-        var diag: std.Io.Writer = .fixed(&buf);
-        try std.testing.expectError(error.UnsupportedExternalMember, be.generate(&ir_spec, .{ .input_stem = "pick", .generate_interfaces = true, .diagnostic = &diag }));
-        try std.testing.expectEqualStrings("C++: Pick.big: the C ABI bindings (--generate-interfaces) do not support @external members yet.", diag.buffered());
-    }
-    for ([_][]const u8{ "rust", "python" }) |id| {
+    for ([_][]const u8{ "cpp", "rust", "python" }) |id| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
         const out_dir = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp.sub_path});

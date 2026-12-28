@@ -1598,15 +1598,7 @@ const Generator = struct {
     /// Convert a `TypeRef` to its C type expression string.
     /// Caller owns the returned slice.
     fn typeRefToC(self: *Generator, tr: ir.TypeRef) ![]u8 {
-        return switch (tr) {
-            .base => |b| self.alloc.dupe(u8, baseToCType(b)),
-            .named => |td| self.prefixedCName(ir.typeDeclQualifiedName(td)),
-            .sequence => |seq| self.seqTypeName(seq.element.*),
-            .string => self.alloc.dupe(u8, "char *"),
-            .wstring => self.alloc.dupe(u8, "uint16_t *"),
-            .fixed_pt => self.alloc.dupe(u8, "double"),
-            .map => seqElemKeyC(self.alloc, self.opts.type_prefix, tr),
-        };
+        return cTypeName(self.alloc, self.opts.type_prefix, tr);
     }
 
     /// Return the deduplication key for a sequence element type.
@@ -1622,18 +1614,28 @@ const Generator = struct {
     fn prefixedCName(self: *Generator, qname: []const u8) ![]u8 {
         return interface.prefixedCNameFromQualified(self.alloc, qname, self.opts.type_prefix);
     }
-
-    /// Return the C typedef name for `sequence<elem>`.
-    /// E.g. `sequence<long>` → `"int32_t_seq"`.
-    /// Caller owns the returned slice.
-    fn seqTypeName(self: *Generator, elem: ir.TypeRef) ![]u8 {
-        const key = try self.seqElemKey(elem);
-        defer self.alloc.free(key);
-        return std.fmt.allocPrint(self.alloc, "{s}_seq", .{key});
-    }
 };
 
 // ── Static helpers ────────────────────────────────────────────────────────────
+
+/// The C spelling of `tr` as a value (a struct member, a result, the target
+/// of an `out` pointer). Shared with the C++ binding, which declares C locals
+/// of these types. Caller owns the returned slice.
+pub fn cTypeName(alloc: std.mem.Allocator, type_prefix: []const u8, tr: ir.TypeRef) ![]u8 {
+    return switch (tr) {
+        .base => |b| alloc.dupe(u8, baseToCType(b)),
+        .named => |td| interface.prefixedCNameFromQualified(alloc, ir.typeDeclQualifiedName(td), type_prefix),
+        .sequence => |seq| blk: {
+            const key = try seqElemKeyC(alloc, type_prefix, seq.element.*);
+            defer alloc.free(key);
+            break :blk std.fmt.allocPrint(alloc, "{s}_seq", .{key});
+        },
+        .string => alloc.dupe(u8, "char *"),
+        .wstring => alloc.dupe(u8, "uint16_t *"),
+        .fixed_pt => alloc.dupe(u8, "double"),
+        .map => seqElemKeyC(alloc, type_prefix, tr),
+    };
+}
 
 /// Deduplication key for a sequence element type, and the base of the
 /// sequence typedef name (`key ++ "_seq"`). Shared by the header and `_cdr.c`

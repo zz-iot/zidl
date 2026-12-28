@@ -49,8 +49,8 @@ Ordinary output pairs a `.h` header with a `_cdr.c` codec source file.
 ## src/backend/cpp.zig
 
 **Output:** One `.hpp` file plus a companion `_cdr.cpp` source file. With
-`--generate-interfaces`, also emits an `_impl.cpp` source file for C ABI-backed
-interface implementations.
+`--generate-interfaces --cpp-generate-impl`, also emits `_impl.hpp`/`_impl.cpp`
+with C ABI-backed interface implementations.
 
 **Key decisions:**
 - C++11 baseline. Features such as `std::optional`, views, `--cpp-generate-impl` and PMR containers
