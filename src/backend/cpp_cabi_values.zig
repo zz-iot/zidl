@@ -99,7 +99,6 @@ pub const ValueConv = struct {
             .named => |td| switch (td) {
                 .typedef => |t| try self.require(t.type_ref),
                 .struct_ => |s| try self.requireStruct(s, s.qualified_name),
-                .exception => |e| try self.requireStruct(e.as_struct, e.qualified_name),
                 .union_ => |u| try self.requireUnion(u),
                 .bitset => |b| try self.requireBitset(b),
                 else => {},
@@ -306,8 +305,9 @@ pub const ValueConv = struct {
         try w.print(a, "ZIDL_C_UNUSED inline void zidl_c_free({s} &) {{}}\n\n", .{c});
     }
 
+    /// Its own fields only: neither the C nor the C++ type holds a base
+    /// bitset's.
     fn bitsetFields(self: *ValueConv, b: *const ir.Bitset, dst: []const u8, src: []const u8) !void {
-        if (b.base) |base| if (base == .bitset) try self.bitsetFields(base.bitset, dst, src);
         for (b.fields) |f| for (f.names) |n| {
             try self.defs.print(self.alloc, "    {s}.{s} = {s}.{s};\n", .{ dst, n, src, n });
         };
@@ -343,9 +343,9 @@ fn unsupportedPath(tr: ir.TypeRef, path: *[64]usize, depth: usize) ?[]const u8 {
                 .typedef => |t| return unsupportedPath(t.type_ref, path, next),
                 .enum_, .bitmask, .bitset => return null,
                 .native => return "native types",
-                .interface => return "interfaces inside a value",
+                // The analyzer refuses an exception as a type.
+                .interface, .exception => return "interfaces inside a value",
                 .struct_ => |s| return membersUnsupported(s, path, next),
-                .exception => |e| return membersUnsupported(e.as_struct, path, next),
                 .union_ => |u| {
                     if (unsupportedPath(u.discriminant, path, next)) |r| return r;
                     for (u.cases) |cas| if (unsupportedPath(cas.type_ref, path, next)) |r| return r;

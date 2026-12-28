@@ -9655,6 +9655,45 @@ test "cpp_backend: a listener's value argument is converted from its C mirror, n
     ));
 }
 
+test "cpp_backend: a bitset converts field by field" {
+    var res = try testGenConcreteImpl(
+        \\module M {
+        \\    bitset Low { bitfield<3> a; };
+        \\    bitset Flags : Low { bitfield<4> b; bitfield<2> c; };
+        \\    struct Holder { Flags f; long tail; };
+        \\    interface I {
+        \\        Holder get();
+        \\        void put(in Holder h, out Flags o);
+        \\    };
+        \\};
+    );
+    defer res.deinit();
+    const src = res.src.items;
+    // Its own fields: neither type holds the base's.
+    try testing.expect(has(src, "inline void zidl_c_to(const ::M::Flags &v, M_Flags &c) {\n    c.b = v.b;\n    c.c = v.c;\n"));
+    try testing.expect(has(src, "inline void zidl_c_from(const M_Flags &c, ::M::Flags &v) {\n    v.b = c.b;\n    v.c = c.c;\n"));
+    try testing.expect(has(src, "inline void zidl_c_free(M_Flags &) {}"));
+    // The struct holding one converts it like any member.
+    try testing.expect(has(src, "zidl_c_to(v.f, c.f);"));
+}
+
+test "cpp_backend: a native or interface member makes its value unforwardable" {
+    try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
+        \\module M {
+        \\    native N;
+        \\    struct SN { N handle; };
+        \\    interface I { void put(in SN s); };
+        \\};
+    ));
+    try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
+        \\module M {
+        \\    interface J { void g(); };
+        \\    struct SI { J peer; };
+        \\    interface I { void put(in SI s); };
+        \\};
+    ));
+}
+
 test "cpp_backend: a struct in-param is converted into a guarded C local" {
     var res = try testGenConcreteImpl(
         \\module DDS {
