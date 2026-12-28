@@ -1,0 +1,32 @@
+// A listener callback struct is defined after the types its callbacks take:
+// each kind of parameter type here broke the header when the struct came
+// first. The listener is forward-declared for the entity that takes it.
+module Q {
+    @callback interface Listener;
+    interface Entity { void set_listener(in Listener lis); };
+
+    enum Color { RED, BLUE };
+    typedef Color ColorAlias;
+    struct Point { long x; long y; };
+    typedef Point PointAlias;
+    typedef PointAlias PointPair[2];
+    union Pick switch (long) { case 1: long n; case 2: Point at; };
+    typedef Pick PickTrio[3];
+    bitset Bits { bitfield<3> low; bitfield<5> high; };
+    typedef Bits BitsAlias;
+    bitmask Flags { FLAG_A, FLAG_B };
+    typedef Flags FlagsAlias;
+    native Handle;
+    typedef Handle HandleAlias;
+    typedef sequence<long> Longs;
+
+    @callback interface BaseListener { void on_base(in ColorAlias c); };
+    @callback interface Listener : BaseListener {
+        void on_points(in PointPair pair, in PointAlias one);
+        void on_picks(in PickTrio picks);
+        void on_bits(in Bits b, in BitsAlias ba);
+        void on_flags(in FlagsAlias f);
+        void on_handle(in Handle h, in HandleAlias ha);
+        void on_longs(in Longs items);
+    };
+};

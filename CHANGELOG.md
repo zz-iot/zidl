@@ -9,9 +9,11 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
-- **A C listener callback may take a typedef'd parameter:** the header
-  declares the alias before the listener struct that uses it, where it
-  failed to compile with an unknown type name.
+- **A C listener callback may take any parameter type:** the header
+  forward-declares each listener struct and defines it after the types its
+  callbacks take, where an alias, an array of structs or unions, a bitset or
+  a native type failed to compile. A listener's split-file header now holds
+  its struct.
 
 - **Generated Java no longer imports `java.util.List` or `ArrayList`;** it
   names them in full, so split-file output compiles when an IDL type is
