@@ -141,6 +141,16 @@ module Mir {
         WideCase wcase;
     };
 
+    // A listener the provider calls with each value it is passed in:
+    // C++ converts each from C's layout.
+    @callback interface Watcher {
+        void on_lone(in Lone l);
+        void on_node(in Node n);
+        void on_bounded(in Bounded b);
+        void on_texts(in Texts t);
+        void on_flag(in Flag f);
+    };
+
     interface Echo {
         Holder echo_holder(in Holder h, inout Holder io, out Holder o);
         Mixed echo_mixed(in Mixed m, inout Mixed io, out Mixed o);

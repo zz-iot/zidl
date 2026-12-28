@@ -151,7 +151,7 @@ metadata availability.
 ## C++ Backend (`-b cpp`)
 
 **Reference**: [`backend_cpp.md`](backend_cpp.md)  
-**Output**: `.hpp` + `_cdr.cpp` (`_impl.cpp` when `--generate-interfaces` is enabled)  
+**Output**: `.hpp` + `_cdr.cpp` (`_impl.hpp` + `_impl.cpp` with `--generate-interfaces --cpp-generate-impl`)  
 **Runtime**: `zidl-cdr` (included in this repo)  
 C++11 is the baseline. Optional fields, views, `--cpp-generate-impl` and PMR containers require C++17.
 

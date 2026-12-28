@@ -48,8 +48,8 @@ test "the Zig C ABI lays out every C header type as C does" {
     }
     // Inner, Plain, Nothing, Scalar, Mixed, ByKind, Flag, MixedSeq,
     // InnerAlias, Base, Holder, Node, Bag, Wide, WideChild, Boxed, Bounded,
-    // Pointed, Lone, Ext.
-    try std.testing.expectEqual(@as(usize, 23), checked);
+    // Pointed, Lone, Ext, Watcher.
+    try std.testing.expectEqual(@as(usize, 24), checked);
 }
 
 fn same(comptime CT: type, comptime ZT: type, comptime path: []const u8, comptime depth: usize) !void {
@@ -102,6 +102,8 @@ fn same(comptime CT: type, comptime ZT: type, comptime path: []const u8, comptim
 
 /// What a C pointer to `CChild` and Zig pointer type `ZT` point at.
 fn sameTarget(comptime CChild: type, comptime ZT: type, comptime path: []const u8, comptime depth: usize) !void {
+    // A listener's callback: its parameters are each checked as types.
+    if (@typeInfo(CChild) == .@"fn") return;
     const zp = switch (@typeInfo(ZT)) {
         .pointer => |p| p,
         .optional => |o| @typeInfo(o.child).pointer,
