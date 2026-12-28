@@ -2248,11 +2248,13 @@ pub fn build(b: *std.Build) void {
             run_py.addFileArg(b.path(dir ++ "vectors.txt"));
             for ([_][]const u8{
                 "packages/zidl-cdr-python/src/zidl_cdr/__init__.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/constants.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/errors.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/fixed.py",
                 "packages/zidl-cdr-python/src/zidl_cdr/float128.py",
+                "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
                 "packages/zidl-cdr-python/src/zidl_cdr/reader.py",
                 "packages/zidl-cdr-python/src/zidl_cdr/writer.py",
-                "packages/zidl-cdr-python/src/zidl_cdr/key_hash.py",
-                "packages/zidl-cdr-python/src/zidl_cdr/types.py",
             }) |path| run_py.addFileInput(b.path(path));
             projection_step.dependOn(&run_py.step);
         }
@@ -2281,6 +2283,17 @@ pub fn build(b: *std.Build) void {
             run.addArg("ExceptionTest");
             run.expectExitCode(0);
             exception_step.dependOn(&run.step);
+
+            // Split files: the fixture's top-level type `List` must not
+            // clash with java.util.List.
+            const gen_split = gens.run();
+            gen_split.addArgs(&.{ "-b", "java", "--split-files", "--java-package", "fixture", "-o" });
+            const split_dir = gen_split.addOutputDirectoryArg("exceptions-java-split");
+            gen_split.addFileArg(b.path(dir ++ "fixture.idl"));
+            const compile_split = javaCommand(b, &.{ maybe_javac.?, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            _ = compile_split.addOutputDirectoryArg("exceptions-java-split-classes");
+            for ([_][]const u8{ "FixtureCdrUtils", "List", "Leaf", "Fault" }) |name| compile_split.addFileArg(split_dir.path(b, b.fmt("{s}.java", .{name})));
+            exception_step.dependOn(&compile_split.step);
         }
         if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
             const gen_py = gens.run();

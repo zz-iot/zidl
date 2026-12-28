@@ -9,6 +9,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Generated Java no longer imports `java.util.List` or `ArrayList`;** it
+  names them in full, so split-file output compiles when an IDL type is
+  called `List` or `ArrayList`.
+
 - **Java and Python exceptions are generated as final structs,** as C, C++,
   Zig and Rust ones are: a Java exception is its struct's class extending
   `RuntimeException`, a Python one its dataclass deriving from `Exception`.
