@@ -48,6 +48,7 @@ pub const PythonBackend = struct {
         // Before any output is written.
         if (!opts.no_typesupport) {
             try codec_validation.validateWithOptions(self.alloc, spec, .{ .reject_long_double = false });
+            try checkCodecNames(opts, spec.items);
         }
         const io = std.Io.Threaded.global_single_threaded.io();
 
@@ -364,6 +365,35 @@ pub fn generateFile(
         .out = out,
     };
     try gen.emitFile();
+}
+
+/// Codec methods and constants every struct (and exception) class defines.
+/// A dataclass field of the same name would replace them; the optional
+/// selection helpers step aside instead (see `supportsPythonSelection`).
+const struct_codec_names = [_][]const u8{
+    "EXTENSIBILITY",        "HAS_KEY",                   "KEY_HASH_FORCE_MD5",
+    "serialize",            "deserialize",               "to_cdr",
+    "from_cdr",             "serialize_key",             "deserialize_key",
+    "serialize_key_holder", "serialize_key_value",       "deserialize_key_value",
+    "compute_key_hash",     "compute_key_hash_from_cdr", "compute_key_hash_from_cdr_key_only",
+    "copy_key_fields_from", "process_sample_from_cdr",   "project_key_from_cdr",
+};
+
+fn checkCodecNames(opts: interface.Options, items: []const ir.ModuleItem) !void {
+    for (items) |item| switch (item) {
+        .module => |m| try checkCodecNames(opts, m.items),
+        .type_decl => |td| try checkDeclCodecNames(opts, td),
+        .const_ => {},
+    };
+}
+
+fn checkDeclCodecNames(opts: interface.Options, td: ir.TypeDecl) !void {
+    switch (td) {
+        .struct_ => |st| try opts.checkMemberNames("Python", st, &struct_codec_names, "codec attribute", error.GeneratedNameCollision),
+        .exception => |ex| try opts.checkMemberNames("Python", ex.as_struct, &struct_codec_names, "codec attribute", error.GeneratedNameCollision),
+        .interface => |iface| for (iface.type_decls) |nested| try checkDeclCodecNames(opts, nested),
+        else => {},
+    }
 }
 
 /// Whether a file declares a mutable struct or union, whose codecs need the
@@ -3490,6 +3520,7 @@ fn genPy(alloc: std.mem.Allocator, source: []const u8, opts: interface.Options) 
     defer ir_spec.deinit();
     if (!opts.no_typesupport) {
         try codec_validation.validateWithOptions(alloc, &ir_spec, .{ .reject_long_double = false });
+        try checkCodecNames(opts, ir_spec.items);
     }
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
@@ -3629,6 +3660,26 @@ test "python: selective traversal of nested types, aliases and nonprimitive arra
         "getattr(P_Inner, \"_skip_cdr\", P_Inner.deserialize)(_r)", "_r.skip_wstring()",                       "_r.skip(16 * 2)",
         "_r.read_count(bound=4, elem_min_size=8)",                  "_r.read_count(bound=8, elem_min_size=1)", "cls.deserialize_selected(_r, cls.KEY_FIELD_MASK)",
     }) |line| try testing.expect(std.mem.indexOf(u8, out, line) != null);
+}
+
+test "python: a member named after a codec attribute is rejected, not shadowed" {
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "struct S { long serialize; };",
+        "struct S { long to_cdr; };",
+        "struct S { long HAS_KEY; };",
+        "exception E { long from_cdr; };",
+        "module M { exception E { long compute_key_hash; }; };",
+        "interface I { struct S { long deserialize; }; };",
+    }) |idl| try testing.expectError(error.GeneratedNameCollision, genPy(alloc, idl, .{ .input_stem = "names" }));
+    // Without codecs there is nothing to shadow; selection helpers step aside.
+    for ([_]struct { []const u8, interface.Options }{
+        .{ "exception E { long serialize; };", .{ .input_stem = "names", .no_typesupport = true } },
+        .{ "@final struct S { @key long id; long field_index; };", .{ .input_stem = "names" } },
+    }) |case| {
+        const out = try genPy(alloc, case[0], case[1]);
+        alloc.free(out);
+    }
 }
 
 test "python: keyword escaping and dynamic codec rejection" {
