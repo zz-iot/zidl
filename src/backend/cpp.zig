@@ -4132,7 +4132,7 @@ const ConcreteImplGenerator = struct {
             // header, so std::mutex/std::unordered_map must already be
             // complete types by the time this file's own class bodies are
             // parsed -- not just by the time the .cpp implementing them is.
-            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include <atomic>\n#include <deque>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <unordered_map>\n#include <vector>\n\n",
+            "#include \"{s}.hpp\"\n#include \"{s}.h\"\n#include <atomic>\n#include <deque>\n#include <memory>\n#include <memory_resource>\n#include <mutex>\n#include <new>\n#include <optional>\n#include <unordered_map>\n#include <vector>\n\n",
             .{ self.opts.input_stem, self.opts.input_stem },
         );
         if (spec.import_files.len != 0) {
@@ -5636,12 +5636,17 @@ const ConcreteImplGenerator = struct {
 
     // ── Listener bridge implementations (source) ──────────────────────────────
 
-    /// The C++ local a listener's `in` value argument is converted into.
-    fn emitListenerValueDecl(self: *ConcreteImplGenerator, p: ir.Parameter) !void {
+    /// The C++ local a listener's `in` value argument is converted into:
+    /// an empty `std::optional` when `deferred`, built where its failure can
+    /// be caught.
+    fn emitListenerValueDecl(self: *ConcreteImplGenerator, p: ir.Parameter, deferred: bool) !void {
         try self.values.require(p.type_ref);
         const cpp_t = try self.typeRefToCpp(p.type_ref);
         defer self.alloc.free(cpp_t);
-        try self.srcPrint("    {s} _arg_{s}{{}};\n", .{ cpp_t, p.name });
+        if (deferred)
+            try self.srcPrint("    std::optional<{s}> _arg_{s};\n", .{ cpp_t, p.name })
+        else
+            try self.srcPrint("    {s} _arg_{s}{{}};\n", .{ cpp_t, p.name });
     }
 
     fn emitListenerBridgeMethods(self: *ConcreteImplGenerator, _ns: []const u8, iface: *const ir.Interface) !void {
@@ -5731,7 +5736,9 @@ const ConcreteImplGenerator = struct {
                         },
                         else => {},
                     }
-                    if (listenerValueParam(p)) try self.emitListenerValueDecl(p);
+                    // Empty until built in the try block below: a default
+                    // value (a long @default string, say) can allocate.
+                    if (listenerValueParam(p)) try self.emitListenerValueDecl(p, true);
                 }
                 try self.srcWrite("#if defined(__cpp_exceptions)\n    try {\n#endif\n");
                 for (op.params) |p| {
@@ -5749,7 +5756,7 @@ const ConcreteImplGenerator = struct {
                         .string, .wstring => try self.srcPrint("    _arg_{[p]s} = {[p]s};\n", .{ .p = p.name }),
                         else => {},
                     }
-                    if (listenerValueParam(p)) try self.srcPrint("    zidl_c_from(*{[p]s}, _arg_{[p]s});\n", .{ .p = p.name });
+                    if (listenerValueParam(p)) try self.srcPrint("    zidl_c_from(*{[p]s}, _arg_{[p]s}.emplace());\n", .{ .p = p.name });
                 }
                 try self.srcPrint("#if defined(__cpp_exceptions)\n    }} catch (...) {{\n        {s}(2);\n        return;\n    }}\n    try {{\n#endif\n", .{report});
             } else if (self.opts.handle_retire_query.len > 0) {
@@ -5768,7 +5775,7 @@ const ConcreteImplGenerator = struct {
                 }
             }
             if (report.len == 0) for (op.params) |p| if (listenerValueParam(p)) {
-                try self.emitListenerValueDecl(p);
+                try self.emitListenerValueDecl(p, false);
                 try self.srcPrint("    zidl_c_from(*{[p]s}, _arg_{[p]s});\n", .{ .p = p.name });
             };
             try self.srcPrint("    static_cast<_Reg*>(d)->owner->{s}(", .{op.name});
@@ -5814,7 +5821,7 @@ const ConcreteImplGenerator = struct {
                                 try self.srcWrite(p.name);
                             } else if (listenerValueParam(p)) {
                                 // Converted from its C mirror above.
-                                try self.srcPrint("std::move(_arg_{s})", .{p.name});
+                                try self.srcPrint("std::move({s}_arg_{s})", .{ if (report.len > 0) "*" else "", p.name });
                             } else {
                                 try self.srcPrint("/* TODO({s}) */ {s}", .{ p.name, p.name });
                             }
@@ -9634,7 +9641,9 @@ test "cpp_backend: a listener's value argument is converted from its C mirror, n
         // failure in building is reported for.
         var res = try testGenConcreteImplOpts(idl, .{ .listener_failure_report = "rep" });
         defer res.deinit();
-        try testing.expect(has(res.src.items, "    ::M::Ev _arg_e{};\n#if defined(__cpp_exceptions)\n    try {\n#endif\n    zidl_c_from(*e, _arg_e);\n#if defined(__cpp_exceptions)\n    } catch (...) {\n        rep(2);\n"));
+        // Constructed there too: a default value can allocate.
+        try testing.expect(has(res.src.items, "    std::optional<::M::Ev> _arg_e;\n#if defined(__cpp_exceptions)\n    try {\n#endif\n    zidl_c_from(*e, _arg_e.emplace());\n#if defined(__cpp_exceptions)\n    } catch (...) {\n        rep(2);\n"));
+        try testing.expect(has(res.src.items, "->on_ev(std::move(*_arg_e), k);"));
     }
     // A value C++ cannot convert is refused by name.
     try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
