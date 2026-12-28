@@ -47,6 +47,13 @@ static void on_later(const Q_LaterAlias *one, void *data) {
     ++calls;
 }
 
+static void on_far(const Q_SpotAlias *spot, const Q_ChoiceAlias *choice, const Q_Spots *spots,
+                   const Far_Choice_seq *choices, void *data) {
+    assert(spot->x == 21 && choice->_d == 2 && choice->_u.at.x == 22 && spots->_length == 1 &&
+           spots->_buffer[0].x == 21 && choices->_length == 1 && choices->_buffer[0]._u.at.x == 22 && data == &calls);
+    ++calls;
+}
+
 int main(void) {
     Q_Listener l;
     memset(&l, 0, sizeof l);
@@ -59,6 +66,7 @@ int main(void) {
     l.on_handle = on_handle;
     l.on_longs = on_longs;
     l.on_later = on_later;
+    l.on_far = on_far;
 
     Q_PointPair pair;
     memset(&pair, 0, sizeof pair);
@@ -86,14 +94,29 @@ int main(void) {
     items._buffer = nums;
 
     l.on_base(Q_Color_BLUE, l.listener_data);
-    l.on_points(&pair, &one, l.listener_data);
-    l.on_picks(&picks, l.listener_data);
+    /* C before C23 adds const to a pointer to an array only by a cast. */
+    l.on_points((const Q_PointPair *)&pair, &one, l.listener_data);
+    l.on_picks((const Q_PickTrio *)&picks, l.listener_data);
     l.on_bits(b, ba, l.listener_data);
     l.on_flags((Q_FlagsAlias)(Q_Flags_FLAG_A | Q_Flags_FLAG_B), l.listener_data);
     l.on_handle(&h, &ha, l.listener_data);
     l.on_longs(&items, l.listener_data);
     Q_LaterAlias outer = {12, 13};
     l.on_later(&outer, l.listener_data);
-    assert(calls == 8);
+    Q_SpotAlias spot = {21};
+    Q_ChoiceAlias choice;
+    memset(&choice, 0, sizeof choice);
+    choice._d = 2;
+    choice._u.at.x = 22;
+    Q_Spots spots;
+    memset(&spots, 0, sizeof spots);
+    spots._maximum = spots._length = 1;
+    spots._buffer = &spot;
+    Far_Choice_seq choices;
+    memset(&choices, 0, sizeof choices);
+    choices._maximum = choices._length = 1;
+    choices._buffer = &choice;
+    l.on_far(&spot, &choice, &spots, &choices, l.listener_data);
+    assert(calls == 9);
     return 0;
 }

@@ -142,7 +142,14 @@ pub fn generateHeader(
         var it3 = gen.enum_emitted.keyIterator();
         while (it3.next()) |k| alloc.free(k.*);
         gen.enum_emitted.deinit(alloc);
+        if (gen.local_composites) |*set| {
+            var it4 = set.keyIterator();
+            while (it4.next()) |k| alloc.free(k.*);
+            set.deinit(alloc);
+        }
     }
+    gen.local_composites = .empty;
+    try gen.collectLocalComposites(spec.items);
     try gen.emitHeader(spec);
 }
 
@@ -201,6 +208,11 @@ const Generator = struct {
     forward_decl_emitted: std.StringHashMapUnmanaged(void),
     /// C names of enums/bitmasks already emitted in pass-0.
     enum_emitted: std.StringHashMapUnmanaged(void),
+    /// Single-file output: C names of the structs, unions and exceptions
+    /// this file declares. Any other is an imported one, which its included
+    /// header declares, so it is never forward-declared here. Null in split
+    /// output (see `declaredByDependencyHeader`).
+    local_composites: ?std.StringHashMapUnmanaged(void) = null,
     /// When true, wrap each sequence typedef in `#ifndef`/`#define`/`#endif`
     /// guards so that multiple split headers defining the same typedef can be
     /// safely included together.  Always true: prevents conflicts when multiple
@@ -1219,6 +1231,23 @@ const Generator = struct {
         try self.forward_decl_emitted.put(self.alloc, k, {});
     }
 
+    /// Fills `local_composites` from this file's declarations.
+    fn collectLocalComposites(self: *Generator, items: []const ir.ModuleItem) !void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.collectLocalComposites(m.items),
+            .type_decl => |td| switch (td) {
+                .struct_, .exception, .union_ => {
+                    const c_name = try self.prefixedCName(ir.typeDeclQualifiedName(td));
+                    errdefer self.alloc.free(c_name);
+                    const gop = try self.local_composites.?.getOrPut(self.alloc, c_name);
+                    if (gop.found_existing) self.alloc.free(c_name);
+                },
+                else => {},
+            },
+            .const_ => {},
+        };
+    }
+
     fn emitForwardDeclIfStruct(self: *Generator, tr: ir.TypeRef) !void {
         switch (tr) {
             .named => |td| switch (td) {
@@ -1230,6 +1259,7 @@ const Generator = struct {
                     defer self.alloc.free(c_name);
                     if (self.forward_decl_emitted.get(c_name) != null) return;
                     if (self.declaredByDependencyHeader(c_name)) return;
+                    if (self.local_composites) |set| if (!set.contains(c_name)) return;
                     const k = try self.alloc.dupe(u8, c_name);
                     errdefer self.alloc.free(k);
                     try self.forward_decl_emitted.put(self.alloc, k, {});

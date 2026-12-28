@@ -23,6 +23,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **C: a typedef of a struct or union forward-declared in IDL compiles:** the
   header forward-declares the struct before the alias.
 
+- **C: a header that imports another no longer repeats its types'
+  typedefs** for an alias, a sequence or a listener parameter of an imported
+  struct or union. C99 rejects the repeat (`-pedantic`).
+
 - **Generated Java no longer imports `java.util.List` or `ArrayList`;** it
   names them in full, so split-file output compiles when an IDL type is
   called `List` or `ArrayList`.

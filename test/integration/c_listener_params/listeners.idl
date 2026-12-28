@@ -1,6 +1,8 @@
 // A listener callback struct is defined after the types its callbacks take:
 // each kind of parameter type here broke the header when the struct came
 // first. The listener is forward-declared for the entity that takes it.
+import "imported.idl";
+
 module Q {
     @callback interface Listener;
     interface Entity { void set_listener(in Listener lis); };
@@ -19,6 +21,10 @@ module Q {
     native Handle;
     typedef Handle HandleAlias;
     typedef sequence<long> Longs;
+    // Aliases and sequences of imported types.
+    typedef Far::Spot SpotAlias;
+    typedef Far::Choice ChoiceAlias;
+    typedef sequence<Far::Spot> Spots;
     // Aliased while still only forward-declared (IDL 4.2 §7.4.1.4.4.4.4);
     // complete before the listener takes it.
     struct Later;
@@ -33,6 +39,7 @@ module Q {
         void on_flags(in FlagsAlias f);
         void on_handle(in Handle h, in HandleAlias ha);
         void on_longs(in Longs items);
+        void on_far(in SpotAlias one_spot, in ChoiceAlias one_choice, in Spots spot_list, in sequence<Far::Choice> choice_list);
         void on_later(in LaterAlias one);
     };
 };
