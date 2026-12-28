@@ -5,7 +5,13 @@ import "imported.idl";
 
 module Q {
     @callback interface Listener;
-    interface Entity { void set_listener(in Listener lis); };
+    interface Entity {
+        // A sequence of a struct declared in the interface: forward-declared
+        // for its buffer pointer, though no header imports it.
+        struct Note { long x; };
+        void set_listener(in Listener lis);
+        void post(in sequence<Note> notes);
+    };
 
     enum Color { RED, BLUE };
     typedef Color ColorAlias;

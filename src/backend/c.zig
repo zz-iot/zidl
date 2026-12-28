@@ -1231,21 +1231,27 @@ const Generator = struct {
         try self.forward_decl_emitted.put(self.alloc, k, {});
     }
 
-    /// Fills `local_composites` from this file's declarations.
+    /// Fills `local_composites` from this file's declarations, those nested
+    /// in its interfaces included.
     fn collectLocalComposites(self: *Generator, items: []const ir.ModuleItem) !void {
         for (items) |item| switch (item) {
             .module => |m| try self.collectLocalComposites(m.items),
-            .type_decl => |td| switch (td) {
-                .struct_, .exception, .union_ => {
-                    const c_name = try self.prefixedCName(ir.typeDeclQualifiedName(td));
-                    errdefer self.alloc.free(c_name);
-                    const gop = try self.local_composites.?.getOrPut(self.alloc, c_name);
-                    if (gop.found_existing) self.alloc.free(c_name);
-                },
-                else => {},
-            },
+            .type_decl => |td| try self.collectLocalComposite(td),
             .const_ => {},
         };
+    }
+
+    fn collectLocalComposite(self: *Generator, td: ir.TypeDecl) !void {
+        switch (td) {
+            .struct_, .exception, .union_ => {
+                const c_name = try self.prefixedCName(ir.typeDeclQualifiedName(td));
+                errdefer self.alloc.free(c_name);
+                const gop = try self.local_composites.?.getOrPut(self.alloc, c_name);
+                if (gop.found_existing) self.alloc.free(c_name);
+            },
+            .interface => |iface| for (iface.type_decls) |nested| try self.collectLocalComposite(nested),
+            else => {},
+        }
     }
 
     fn emitForwardDeclIfStruct(self: *Generator, tr: ir.TypeRef) !void {
