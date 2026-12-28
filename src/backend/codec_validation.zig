@@ -10,7 +10,11 @@ pub const Options = struct {
     reject_dynamic: bool = true,
     reject_long_double: bool = true,
     check_interface_types: bool = false,
+    /// The Zig C ABI mirrors are in use, by `--zig-generate-c-api` or by
+    /// callback interfaces alone: they convert a binary128 member or case.
     zig_c_abi_scalar_binary128: bool = false,
+    /// `--zig-generate-c-api`: the exported functions are generated too.
+    zig_c_abi_exports: bool = false,
     zig_map_keys: bool = false,
 };
 
@@ -62,7 +66,7 @@ const Visitor = struct {
                 .typedef => |td_alias| {
                     // The Zig C ABI emits a free function for a sequence
                     // typedef even when no other declaration uses it.
-                    if (self.opts.zig_c_abi_scalar_binary128 and td_alias.type_ref == .sequence) {
+                    if (self.opts.zig_c_abi_exports and td_alias.type_ref == .sequence) {
                         const seq = td_alias.type_ref.sequence;
                         if (td_alias.dimensions.len == 0) if (sequenceElement(td_alias.type_ref)) |elem| if (elem == .named and (elem.named == .struct_ or elem.named == .union_)) {
                             // Its free function frees mirrors.

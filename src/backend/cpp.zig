@@ -357,6 +357,10 @@ const Generator = struct {
         if (self.opts.cpp_namespace.len > 0) {
             try self.print("\n}} // namespace {s}\n", .{self.opts.cpp_namespace});
         }
+        // Here, with or without the codec, once every type they copy is
+        // defined.
+        var lifecycle = CdrGenerator{ .alloc = self.alloc, .opts = self.opts, .out = self.out };
+        try lifecycle.emitInlineLifecycleItems(spec.items);
         if (!self.opts.pragma_once) {
             try self.print("#endif // {s}\n", .{guard});
         }
@@ -1713,6 +1717,9 @@ fn viewsEnabledCpp(opts: interface.Options) bool {
 }
 
 const CdrGenerator = struct {
+    /// Writing a union's special members into its header, as `inline`
+    /// definitions: the header is complete without the codec.
+    inline_lifecycle: bool = false,
     /// Nesting depth of the collection whose element code is being emitted;
     /// suffixes loop locals so nested loops never shadow (see cdr_skip.collName).
     coll_depth: u32 = 0,
@@ -1864,10 +1871,8 @@ const CdrGenerator = struct {
         switch (td) {
             .struct_ => |s| try self.emitStructFns(s),
             .exception => |e| try self.emitStructFns(e.as_struct),
-            .union_ => |u| {
-                try self.emitUnionFns(u);
-                if (unionNeedsCppLifetime(u)) try self.emitUnionLifecycleFns(u);
-            },
+            // Its special members are in its header.
+            .union_ => |u| try self.emitUnionFns(u),
             else => {},
         }
     }
@@ -3244,6 +3249,7 @@ const CdrGenerator = struct {
     }
 
     fn emitUnionDestroyActive(self: *CdrGenerator, u: *const ir.Union, cpp_qname: []const u8) anyerror!void {
+        try self.writeInlinePrefix();
         try self.print("void {s}::_destroy_active() noexcept {{\n", .{cpp_qname});
         try self.printI("switch ({s}_disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
         self.indent_depth += 1;
@@ -3261,6 +3267,7 @@ const CdrGenerator = struct {
     }
 
     fn emitUnionConstructDefault(self: *CdrGenerator, u: *const ir.Union, cpp_qname: []const u8) anyerror!void {
+        try self.writeInlinePrefix();
         try self.print("void {s}::_construct_default() {{\n", .{cpp_qname});
         try self.printI("switch ({s}_disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
         self.indent_depth += 1;
@@ -3278,6 +3285,7 @@ const CdrGenerator = struct {
     }
 
     fn emitUnionCopyConstructFrom(self: *CdrGenerator, u: *const ir.Union, cpp_qname: []const u8) anyerror!void {
+        try self.writeInlinePrefix();
         try self.print("void {s}::_copy_construct_from(const {s} &other) {{\n", .{ cpp_qname, cpp_qname });
         try self.printI("switch ({s}other._disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
         self.indent_depth += 1;
@@ -3312,6 +3320,7 @@ const CdrGenerator = struct {
     /// `.move_construct` instead of `.copy` -- see `operator=`'s use of this
     /// in `emitUnionLifecycleFns` for why: unlike a copy, this can't throw.
     fn emitUnionMoveConstructFrom(self: *CdrGenerator, u: *const ir.Union, cpp_qname: []const u8) anyerror!void {
+        try self.writeInlinePrefix();
         try self.print("void {s}::_move_construct_from({s} &other) {{\n", .{ cpp_qname, cpp_qname });
         try self.printI("switch ({s}other._disc) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
         self.indent_depth += 1;
@@ -3344,6 +3353,27 @@ const CdrGenerator = struct {
 
     /// Emit the special member functions and `_d()` declared (for a
     /// lifetime-needing union) in Generator.emitUnion.
+    fn writeInlinePrefix(self: *CdrGenerator) !void {
+        if (self.inline_lifecycle) try self.write("inline ");
+    }
+
+    /// Every union's special members in `items`, as `inline` definitions
+    /// for its header, which must already define each type they copy.
+    fn emitInlineLifecycleItems(self: *CdrGenerator, items: []const ir.ModuleItem) anyerror!void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.emitInlineLifecycleItems(m.items),
+            .type_decl => |td| try self.emitInlineLifecycle(td),
+            .const_ => {},
+        };
+    }
+
+    fn emitInlineLifecycle(self: *CdrGenerator, td: ir.TypeDecl) anyerror!void {
+        if (td != .union_ or !unionNeedsCppLifetime(td.union_)) return;
+        self.inline_lifecycle = true;
+        defer self.inline_lifecycle = false;
+        try self.emitUnionLifecycleFns(td.union_);
+    }
+
     fn emitUnionLifecycleFns(self: *CdrGenerator, u: *const ir.Union) anyerror!void {
         const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{u.qualified_name});
         defer self.alloc.free(cpp_qname);
@@ -3355,18 +3385,21 @@ const CdrGenerator = struct {
         try self.emitUnionCopyConstructFrom(u, cpp_qname);
         try self.emitUnionMoveConstructFrom(u, cpp_qname);
 
+        try self.writeInlinePrefix();
         try self.print("{s}::{s}() {{\n", .{ cpp_qname, u.name });
         self.indent_depth += 1;
         try self.writeI("_construct_default();\n");
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("{s}::{s}({s} v, int) : _disc(v) {{\n", .{ cpp_qname, u.name, disc_cpp });
         self.indent_depth += 1;
         try self.writeI("_construct_default();\n");
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("{s}::{s}(const {s} &other) : _disc(other._disc) {{\n", .{ cpp_qname, u.name, cpp_qname });
         self.indent_depth += 1;
         try self.writeI("_copy_construct_from(other);\n");
@@ -3381,12 +3414,14 @@ const CdrGenerator = struct {
         // members can only be one of those). So this is never a
         // throwing-copy fallback the way std::move(other) would be for a
         // type with no move ctor of its own.
+        try self.writeInlinePrefix();
         try self.print("{s}::{s}({s} &&other) noexcept : _disc(other._disc) {{\n", .{ cpp_qname, u.name, cpp_qname });
         self.indent_depth += 1;
         try self.writeI("_move_construct_from(other);\n");
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("{s} &{s}::operator=({s} &&other) noexcept {{\n", .{ cpp_qname, cpp_qname, cpp_qname });
         self.indent_depth += 1;
         try self.writeI("if (this != &other) {\n");
@@ -3400,6 +3435,7 @@ const CdrGenerator = struct {
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("{s} &{s}::operator=(const {s} &other) {{\n", .{ cpp_qname, cpp_qname, cpp_qname });
         self.indent_depth += 1;
         try self.writeI("if (this != &other) {\n");
@@ -3420,12 +3456,14 @@ const CdrGenerator = struct {
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("{s}::~{s}() {{\n", .{ cpp_qname, u.name });
         self.indent_depth += 1;
         try self.writeI("_destroy_active();\n");
         self.indent_depth -= 1;
         try self.write("}\n\n");
 
+        try self.writeInlinePrefix();
         try self.print("void {s}::_d({s} v) {{\n", .{ cpp_qname, disc_cpp });
         self.indent_depth += 1;
         try self.writeI("if (v != _disc) {\n");
@@ -7094,6 +7132,9 @@ fn generateTypeHeader(
         defer alloc.free(stem);
         if (!std.mem.eql(u8, stem, type_stem)) try gen.print("#include \"{s}.hpp\"\n", .{stem});
     }
+    // After them: they define the types a case copies.
+    var lifecycle = CdrGenerator{ .alloc = alloc, .opts = opts, .out = gen.out };
+    try lifecycle.emitInlineLifecycle(td);
     if (!opts.pragma_once) {
         try gen.print("#endif // {s}\n", .{guard});
     }
@@ -7555,14 +7596,23 @@ test "cpp_backend: union with only trivial cases keeps the plain unnamed union" 
 }
 
 test "cpp_backend cdr: non-trivial union gets _destroy_active/_construct_default/_copy_construct_from with a label for every case" {
-    var out = try testGenCdr(
+    // In the header, inline: it is complete without the codec.
+    var out = try testGen(
         \\union Var switch (long) { case 0: long i; default: string s; };
     , "var");
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "void ::Var::_destroy_active() noexcept {"));
-    try testing.expect(has(s, "void ::Var::_construct_default() {"));
-    try testing.expect(has(s, "void ::Var::_copy_construct_from(const ::Var &other) {"));
+    try testing.expect(has(s, "inline void ::Var::_destroy_active() noexcept {"));
+    try testing.expect(has(s, "inline void ::Var::_construct_default() {"));
+    try testing.expect(has(s, "inline void ::Var::_copy_construct_from(const ::Var &other) {"));
+    try testing.expect(has(s, "inline ::Var::~Var() {"));
+    try testing.expect(has(s, "inline void ::Var::_d(int32_t v) {"));
+    var cdr = try testGenCdr(
+        \\union Var switch (long) { case 0: long i; default: string s; };
+    , "var");
+    defer cdr.deinit(testing.allocator);
+    try testing.expect(!has(cdr.items, "::Var::_destroy_active()"));
+    try testing.expect(!has(cdr.items, "::Var::~Var()"));
     // Every case needs its own label, even the trivial one -- omitting it
     // would let discriminant 0 fall through into `default:` at runtime and
     // wrongly placement-new/destroy a std::string over the int's bit
@@ -7589,7 +7639,7 @@ test "cpp_backend cdr: union deserialize wraps each case body in its own scope" 
 }
 
 test "cpp_backend cdr: non-trivial union operator= copies into a temporary before touching *this" {
-    var out = try testGenCdr(
+    var out = try testGen(
         \\union Var switch (long) { case 0: long i; default: string s; };
     , "var");
     defer out.deinit(testing.allocator);
@@ -7602,7 +7652,7 @@ test "cpp_backend cdr: non-trivial union operator= copies into a temporary befor
     // then risked the throw -- leaving _disc naming a case whose storage
     // was never actually constructed.
     try testing.expect(has(s,
-        \\::Var &::Var::operator=(const ::Var &other) {
+        \\inline ::Var &::Var::operator=(const ::Var &other) {
         \\        if (this != &other) {
         \\            ::Var tmp(other);
         \\            _destroy_active();
@@ -7612,7 +7662,7 @@ test "cpp_backend cdr: non-trivial union operator= copies into a temporary befor
     // The move into *this must use std::string's move ctor (noexcept),
     // never its copy ctor (which can throw) -- that's what makes everything
     // after the temporary's construction safe.
-    try testing.expect(has(s, "void ::Var::_move_construct_from(::Var &other) {"));
+    try testing.expect(has(s, "inline void ::Var::_move_construct_from(::Var &other) {"));
     try testing.expect(has(s, "new (&(_u._s)) std::string(std::move(other._u._s));"));
 }
 
@@ -7633,7 +7683,7 @@ test "cpp_backend: non-trivial union gets a real noexcept move ctor/assign" {
 }
 
 test "cpp_backend cdr: a union used as another union's case gets a real move, not a throwing-copy fallback" {
-    var out = try testGenCdr(
+    var out = try testGen(
         \\union Inner switch (long) { case 0: long i; default: string s; };
         \\union Outer switch (long) { case 0: long i; default: Inner nested; };
     , "outer");
@@ -7643,7 +7693,7 @@ test "cpp_backend cdr: a union used as another union's case gets a real move, no
     // per-union, so this just confirms Outer's own move-from delegates via
     // std::move -- which only avoids Inner's copy ctor because Inner has a
     // real move ctor to bind to).
-    try testing.expect(has(s, "void ::Outer::_move_construct_from(::Outer &other) {"));
+    try testing.expect(has(s, "inline void ::Outer::_move_construct_from(::Outer &other) {"));
     try testing.expect(has(s, "new (&(_u._nested)) ::Inner(std::move(other._u._nested));"));
 }
 
@@ -10608,8 +10658,8 @@ test "cpp_backend: @external members are zidl::external, declared ahead and chec
     try testing.expect(has(c, "::zidl::external<::X::Leaf> _tmp; _tmp.emplace();\n"));
     try testing.expect(has(c, "_v->big(std::move(_tmp));\n"));
     // A default union may not allocate: its default case may lead back to it.
-    try testing.expect(has(c, "new (&(_u._big)) ::zidl::external<::X::Leaf>();\n"));
-    try testing.expect(has(c, "new (&(_u._big)) ::zidl::external<::X::Leaf>(other._u._big);\n"));
+    try testing.expect(has(h, "new (&(_u._big)) ::zidl::external<::X::Leaf>();\n"));
+    try testing.expect(has(h, "new (&(_u._big)) ::zidl::external<::X::Leaf>(other._u._big);\n"));
     // A mutable union's data selecting the case without its member.
     try testing.expect(has(c, "{ ::zidl::external<::X::Leaf> _e; _e.emplace(); _v->big(std::move(_e)); }\n"));
 

@@ -9,6 +9,15 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **C++: a union's special members are `inline` in its header,** not in
+  `_cdr.cpp`: a program that uses the types without the codec, or with
+  `--no-typesupport`, links (it failed with undefined constructors and `_d`).
+- **Zig: a `long double` in a type no callback takes is allowed beside
+  `@callback` interfaces without `--zig-generate-c-api`,** as it is with it.
+  Generation used to fail for the whole file.
+
+## v0.6.7-zig.0.17.1 — 2026-12-28
+
 - **C++ C ABI (`--cpp-generate-impl`) forwards every value:** structs,
   exceptions, unions, bitsets, sequences, arrays, bounded and wide strings,
   `@optional` and `@external` members, in `in`, `inout`, `out`, results and

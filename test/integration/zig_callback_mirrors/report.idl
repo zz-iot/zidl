@@ -40,6 +40,19 @@ module cbm {
         @optional long levels[2];
     };
 
+    // long double members and cases, which no callback takes: with
+    // callbacks but no C API they cross nothing, and still encode.
+    union Pick switch (octet) {
+        case 1: long whole;
+        case 2: long double wide;
+    };
+
+    struct Precise {
+        long double value;
+        Pick chosen;
+        long double few[2];
+    };
+
     @callback interface ReportListener {
         void on_report(in Report value, in long count);
         void on_alias(in ReportAlias value);
