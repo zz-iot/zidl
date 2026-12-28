@@ -291,10 +291,10 @@ const Generator = struct {
             try self.scanItemsForEntityTypedefs(spec.items);
         }
 
-        // Sequence pre-scan: emit sequence struct definitions.
-        // For struct-typed element types, a forward typedef is emitted inline by
-        // ensureSeqTypedef so `DDS_SampleInfo *_buffer` compiles.
-        try self.scanItemsForSeqs(spec.items);
+        // Sequence structs are emitted by the source-order walk, each just
+        // before the first declaration that uses it, once its element type
+        // is (a struct element not yet defined is forward-declared by
+        // ensureSeqTypedef, so `DDS_SampleInfo *_buffer` compiles).
 
         // Pass 1 (interfaces, part b): forward-declare listener callback
         // structs, which entity functions take by pointer; each is defined at
@@ -363,21 +363,15 @@ const Generator = struct {
             // Enums: emit the typedef so enum values are usable in seq buffers.
             .enum_ => |e| try self.emitEnum(e),
             .bitmask => |bm| try self.emitBitmask(bm),
+            // Self-contained, like enums: declared before any sequence or
+            // listener that takes one.
+            .bitset => |bs| try self.emitBitset(bs),
+            .native => |n| try self.emitNative(n),
             else => {},
         }
     }
 
     // ── Sequence pre-scan ─────────────────────────────────────────────────────
-
-    fn scanItemsForSeqs(self: *Generator, items: []const ir.ModuleItem) !void {
-        for (items) |item| {
-            switch (item) {
-                .module => |m| try self.scanItemsForSeqs(m.items),
-                .type_decl => |td| try self.scanTypeDeclForSeqs(td),
-                .const_ => {},
-            }
-        }
-    }
 
     fn scanTypeDeclForSeqs(self: *Generator, td: ir.TypeDecl) !void {
         switch (td) {
@@ -511,7 +505,11 @@ const Generator = struct {
         for (items) |item| {
             switch (item) {
                 .module => |m| try self.emitModule(m),
-                .type_decl => |td| try self.emitTypeDecl(td),
+                .type_decl => |td| {
+                    // The sequences it uses, as split output does per header.
+                    try self.scanTypeDeclForSeqs(td);
+                    try self.emitTypeDecl(td);
+                },
                 .const_ => |c| try self.emitConst(c),
             }
         }
@@ -965,6 +963,9 @@ const Generator = struct {
     fn emitBitset(self: *Generator, bs: *const ir.Bitset) !void {
         const c_name = try self.prefixedCName(bs.qualified_name);
         defer self.alloc.free(c_name);
+        // Pass 0 may have emitted it.
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        try self.markDeclared(c_name);
 
         try self.print("typedef struct {s}_s {{\n", .{c_name});
         for (bs.fields) |field| {
@@ -1016,6 +1017,9 @@ const Generator = struct {
         const c_name = try self.prefixedCName(n.qualified_name);
         defer self.alloc.free(c_name);
 
+        // Pass 0 may have emitted it.
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        try self.markDeclared(c_name);
         try self.print("typedef void *{s}; /* @native */\n\n", .{c_name});
     }
 

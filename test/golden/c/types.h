@@ -26,16 +26,6 @@ typedef uint64_t Spread;
 typedef struct Greeter_s *Greeter;
 typedef struct AdvancedGreeter_s *AdvancedGreeter;
 
-#ifndef INT32_T_SEQ_DEFINED
-#define INT32_T_SEQ_DEFINED
-typedef struct {
-    uint32_t _maximum;
-    uint32_t _length;
-    int32_t *_buffer;
-    bool _release;
-} int32_t_seq;
-#endif
-
 typedef struct Point_s {
     int32_t x;
     int32_t y;
@@ -66,6 +56,16 @@ extern const uint8_t Point_type_objects[172];
 
 /* Initialize uninitialized storage using IDL defaults and zero values. */
 void Point_default(Point *_v);
+
+#ifndef INT32_T_SEQ_DEFINED
+#define INT32_T_SEQ_DEFINED
+typedef struct {
+    uint32_t _maximum;
+    uint32_t _length;
+    int32_t *_buffer;
+    bool _release;
+} int32_t_seq;
+#endif
 
 typedef struct Sample_s {
     uint32_t id;
