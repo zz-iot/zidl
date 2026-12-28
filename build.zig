@@ -1661,6 +1661,49 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // A C listener callback struct is defined after the types its callbacks
+    // take, in single-file and split headers, for C and C++ consumers.
+    {
+        const step = b.step("test-c-listener-params", "Compile and call C listener callbacks over aliased, array, union, bitset and native parameters");
+        test_step.dependOn(step);
+        const fixture = "test/integration/c_listener_params/";
+        for ([_]bool{ false, true }) |split| {
+            // The imported file's own header(s), which the importing header
+            // includes and must not repeat.
+            const imp = gens.run();
+            imp.addArgs(&.{ "-b", "c", "--generate-interfaces" });
+            if (split) imp.addArg("--split-files");
+            imp.addArg("-o");
+            const imp_dir = imp.addOutputDirectoryArg(if (split) "c-listener-params-imported-split" else "c-listener-params-imported");
+            imp.addFileArg(b.path(fixture ++ "imported.idl"));
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "c", "--generate-interfaces" });
+            if (split) gen.addArg("--split-files");
+            gen.addArg("-I");
+            gen.addDirectoryArg(b.path(fixture));
+            gen.addFileInput(b.path(fixture ++ "imported.idl"));
+            gen.addArg("-o");
+            const dir = gen.addOutputDirectoryArg(if (split) "c-listener-params-split" else "c-listener-params");
+            gen.addFileArg(b.path(fixture ++ "listeners.idl"));
+            for ([_]bool{ false, true }) |cpp| {
+                const m = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true, .link_libcpp = cpp });
+                // Split: the listener's own header, included alone.
+                const header = if (split) "-DLISTENER_HEADER=\"Q_Listener.h\"" else "-DLISTENER_HEADER=\"listeners.h\"";
+                m.addCSourceFile(.{
+                    .file = b.path(fixture ++ "test.c"),
+                    // -pedantic: C99 rejects a repeated typedef only there.
+                    .flags = if (cpp) &.{ "-std=c++11", "-Wall", "-Wextra", "-pedantic", "-Werror", header } else &.{ "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Werror", header },
+                    .language = if (cpp) .cpp else .c,
+                });
+                m.addIncludePath(dir);
+                m.addIncludePath(imp_dir);
+                m.addIncludePath(b.path("packages/zidl-cdr/include"));
+                const check = b.addExecutable(.{ .name = b.fmt("c-listener-params-{s}-{s}", .{ if (split) "split" else "single", if (cpp) "cpp" else "c" }), .root_module = m });
+                step.dependOn(&b.addRunArtifact(check).step);
+            }
+        }
+    }
+
     // C bounded string aliases must remain inline storage in C and C++ consumers.
     {
         const step = b.step("test-c-bounded-typedefs", "Check bounded string typedef storage and decoding");

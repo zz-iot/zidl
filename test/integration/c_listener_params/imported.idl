@@ -1,0 +1,6 @@
+// Imported by listeners.idl: its header declares these, so the importing
+// header must not declare them again (C99 rejects a repeated typedef).
+module Far {
+    struct Spot { long x; };
+    union Choice switch (long) { case 1: long a; case 2: Spot at; };
+};

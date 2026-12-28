@@ -142,7 +142,14 @@ pub fn generateHeader(
         var it3 = gen.enum_emitted.keyIterator();
         while (it3.next()) |k| alloc.free(k.*);
         gen.enum_emitted.deinit(alloc);
+        if (gen.local_composites) |*set| {
+            var it4 = set.keyIterator();
+            while (it4.next()) |k| alloc.free(k.*);
+            set.deinit(alloc);
+        }
     }
+    gen.local_composites = .empty;
+    try gen.collectLocalComposites(spec.items);
     try gen.emitHeader(spec);
 }
 
@@ -201,6 +208,11 @@ const Generator = struct {
     forward_decl_emitted: std.StringHashMapUnmanaged(void),
     /// C names of enums/bitmasks already emitted in pass-0.
     enum_emitted: std.StringHashMapUnmanaged(void),
+    /// Single-file output: C names of the structs, unions and exceptions
+    /// this file declares. Any other is an imported one, which its included
+    /// header declares, so it is never forward-declared here. Null in split
+    /// output (see `declaredByDependencyHeader`).
+    local_composites: ?std.StringHashMapUnmanaged(void) = null,
     /// When true, wrap each sequence typedef in `#ifndef`/`#define`/`#endif`
     /// guards so that multiple split headers defining the same typedef can be
     /// safely included together.  Always true: prevents conflicts when multiple
@@ -284,10 +296,10 @@ const Generator = struct {
         // ensureSeqTypedef so `DDS_SampleInfo *_buffer` compiles.
         try self.scanItemsForSeqs(spec.items);
 
-        // Pass 1 (interfaces, part b): forward-declare status struct types used
-        // in listener callback signatures, then emit listener callback structs.
+        // Pass 1 (interfaces, part b): forward-declare listener callback
+        // structs, which entity functions take by pointer; each is defined at
+        // its place in source order, once its parameters' types are.
         if (self.opts.generate_interfaces) {
-            try self.scanItemsForStatusForwardDecls(spec.items);
             try self.scanItemsForListenerStructs(spec.items);
         }
 
@@ -586,6 +598,7 @@ const Generator = struct {
         if (was_forward_declared) {
             try self.print("struct {s}_s {{\n", .{c_name});
         } else {
+            try self.markDeclared(c_name);
             try self.print("typedef struct {s}_s {{\n", .{c_name});
         }
         if (s.base) |base| {
@@ -861,6 +874,7 @@ const Generator = struct {
         if (was_forward_declared) {
             try self.print("struct {s}_s {{\n", .{c_name});
         } else {
+            try self.markDeclared(c_name);
             try self.print("typedef struct {s}_s {{\n", .{c_name});
         }
         try self.print("    {s}{s}_d;\n", .{ disc_c, ptrSep(disc_c) });
@@ -980,6 +994,10 @@ const Generator = struct {
 
         // Sequence element aliases may already have been emitted by the pre-scan.
         if (self.forward_decl_emitted.get(c_name) == null) {
+            // An alias of a struct or union forward-declared in IDL and
+            // defined later (IDL 4.2 §7.4.1.4.4.4.4).
+            try self.emitForwardDeclIfStruct(t.type_ref);
+            try self.markDeclared(c_name);
             try self.emitMemberDecl(t.type_ref, c_name, t.dimensions, "typedef ");
             try self.write("\n");
         }
@@ -1015,10 +1033,15 @@ const Generator = struct {
             return;
         }
 
-        // Listener structs and entity opaque typedefs are emitted in the
-        // pre-scan passes inside emitHeader; only free function declarations
-        // remain for non-listener interfaces here.
-        if (isListenerInterface(iface)) return;
+        // A listener is a callback struct, forward-declared by the pre-scan
+        // and defined here, after the types its callbacks take. Entity opaque
+        // typedefs are emitted in the pre-scan; only free function
+        // declarations remain for them here.
+        if (isListenerInterface(iface)) {
+            try self.emitListenerStruct(iface);
+            try self.emitInterfaceCastDecls(iface);
+            return;
+        }
 
         var ops = std.ArrayListUnmanaged(ir.Operation).empty;
         defer ops.deinit(self.alloc);
@@ -1192,34 +1215,43 @@ const Generator = struct {
         if (any) try self.write("\n");
     }
 
-    /// Pre-scan pass 1b: emit forward struct typedefs for any named struct/exception
-    /// types used as status parameters in listener callback signatures.
-    /// These appear in DDS_*Listener struct definitions before the full struct
-    /// definitions are emitted in the main pass.
-    fn scanItemsForStatusForwardDecls(self: *Generator, items: []const ir.ModuleItem) !void {
-        for (items) |item| {
-            switch (item) {
-                .module => |m| try self.scanItemsForStatusForwardDecls(m.items),
-                .type_decl => |td| switch (td) {
-                    .interface => |iface| if (isListenerInterface(iface)) {
-                        for (iface.operations) |op| {
-                            for (op.params) |p| {
-                                try self.emitForwardDeclIfStruct(p.type_ref);
-                            }
-                        }
-                    },
-                    else => {},
-                },
-                .const_ => {},
-            }
-        }
-    }
-
     /// True when `c_name` is declared by an included dependency header (split
     /// mode) rather than by this header -- see `split_self_c_name`.
     fn declaredByDependencyHeader(self: *const Generator, c_name: []const u8) bool {
         const own = self.split_self_c_name orelse return false;
         return !std.mem.eql(u8, own, c_name);
+    }
+
+    /// Records that `c_name`'s typedef is written, so a later forward
+    /// declaration of it is skipped (C99 rejects a repeated typedef).
+    fn markDeclared(self: *Generator, c_name: []const u8) !void {
+        if (self.forward_decl_emitted.get(c_name) != null) return;
+        const k = try self.alloc.dupe(u8, c_name);
+        errdefer self.alloc.free(k);
+        try self.forward_decl_emitted.put(self.alloc, k, {});
+    }
+
+    /// Fills `local_composites` from this file's declarations, those nested
+    /// in its interfaces included.
+    fn collectLocalComposites(self: *Generator, items: []const ir.ModuleItem) !void {
+        for (items) |item| switch (item) {
+            .module => |m| try self.collectLocalComposites(m.items),
+            .type_decl => |td| try self.collectLocalComposite(td),
+            .const_ => {},
+        };
+    }
+
+    fn collectLocalComposite(self: *Generator, td: ir.TypeDecl) !void {
+        switch (td) {
+            .struct_, .exception, .union_ => {
+                const c_name = try self.prefixedCName(ir.typeDeclQualifiedName(td));
+                errdefer self.alloc.free(c_name);
+                const gop = try self.local_composites.?.getOrPut(self.alloc, c_name);
+                if (gop.found_existing) self.alloc.free(c_name);
+            },
+            .interface => |iface| for (iface.type_decls) |nested| try self.collectLocalComposite(nested),
+            else => {},
+        }
     }
 
     fn emitForwardDeclIfStruct(self: *Generator, tr: ir.TypeRef) !void {
@@ -1233,6 +1265,7 @@ const Generator = struct {
                     defer self.alloc.free(c_name);
                     if (self.forward_decl_emitted.get(c_name) != null) return;
                     if (self.declaredByDependencyHeader(c_name)) return;
+                    if (self.local_composites) |set| if (!set.contains(c_name)) return;
                     const k = try self.alloc.dupe(u8, c_name);
                     errdefer self.alloc.free(k);
                     try self.forward_decl_emitted.put(self.alloc, k, {});
@@ -1294,21 +1327,26 @@ const Generator = struct {
         try self.write("\n");
     }
 
-    /// Pre-scan pass 2: emit full callback struct definitions for listener interfaces.
+    /// Pre-scan pass 2: forward-declare the callback struct of each listener
+    /// interface; `emitInterface` defines it.
     fn scanItemsForListenerStructs(self: *Generator, items: []const ir.ModuleItem) !void {
+        var any = false;
         for (items) |item| {
             switch (item) {
                 .module => |m| try self.scanItemsForListenerStructs(m.items),
                 .type_decl => |td| switch (td) {
                     .interface => |iface| if (isListenerInterface(iface)) {
-                        try self.emitListenerStruct(iface);
-                        try self.emitInterfaceCastDecls(iface);
+                        const c_name = try self.prefixedCName(iface.qualified_name);
+                        defer self.alloc.free(c_name);
+                        try self.print("typedef struct {s} {s};\n", .{ c_name, c_name });
+                        any = true;
                     },
                     else => {},
                 },
                 .const_ => {},
             }
         }
+        if (any) try self.write("\n");
     }
 
     /// Emit the C callback struct for a listener interface.
@@ -1323,7 +1361,7 @@ const Generator = struct {
         try self.collectInterfaceMembers(iface, &ops, &attrs);
 
         try self.print("/* IDL listener interface: {s} */\n", .{c_name});
-        try self.print("typedef struct {s} {{\n", .{c_name});
+        try self.print("struct {s} {{\n", .{c_name});
         try self.write("    void *listener_data;\n");
         for (ops.items) |op| try self.emitListenerCallbackField(&op);
         // Trailing (not right after listener_data — some backends build these
@@ -1353,7 +1391,7 @@ const Generator = struct {
         // binding recover its listener object from the callee without racing
         // a concurrent replacement that releases the registration.
         try self.write("    void (*retain_listener_data)(void *listener_data);\n");
-        try self.print("}} {s};\n\n", .{c_name});
+        try self.write("};\n\n");
     }
 
     /// Emit one function-pointer field of a listener callback struct.
@@ -5271,15 +5309,21 @@ fn generateTypeHeader(
     // Sequence typedefs for this type.
     try gen.scanTypeDeclForSeqs(td);
 
-    // For non-listener entity interfaces: emit the opaque handle typedef here so that
-    // the free function declarations below compile when this header is included standalone.
-    // (In the single-file path this typedef is emitted by scanItemsForEntityTypedefs.)
+    // For entity interfaces: emit the opaque handle typedef here so that
+    // the free function declarations below compile when this header is included standalone;
+    // for listeners, the typedef of the callback struct `emitInterface` defines.
+    // (In the single-file path these are emitted by scanItemsForEntityTypedefs and
+    // scanItemsForListenerStructs.)
     if (opts.generate_interfaces) {
         switch (td) {
-            .interface => |iface| if (!isListenerInterface(iface)) {
+            .interface => |iface| {
                 const c_name = try gen.prefixedCName(iface.qualified_name);
                 defer alloc.free(c_name);
-                try gen.print("typedef struct {s}_s *{s};\n\n", .{ c_name, c_name });
+                if (isListenerInterface(iface)) {
+                    try gen.print("typedef struct {s} {s};\n\n", .{ c_name, c_name });
+                } else {
+                    try gen.print("typedef struct {s}_s *{s};\n\n", .{ c_name, c_name });
+                }
             },
             else => {},
         }
@@ -6068,7 +6112,9 @@ test "c_backend: listener interface emits callback struct not free functions" {
     try testing.expect(has(s, "void *listener_data;"));
     try testing.expect(has(s, "void (*on_change)(Entity e, void *listener_data);"));
     // Trailing fields, release hook then identity, after every callback.
-    try testing.expect(has(s, "    void (*release_listener_data)(void *listener_data);\n    void *listener_identity;\n    void (*retain_listener_data)(void *listener_data);\n} EntityListener;"));
+    try testing.expect(has(s, "    void (*release_listener_data)(void *listener_data);\n    void *listener_identity;\n    void (*retain_listener_data)(void *listener_data);\n};"));
+    try testing.expect(has(s, "typedef struct EntityListener EntityListener;"));
+    try testing.expect(has(s, "struct EntityListener {"));
     // Listener must NOT get an opaque typedef
     try testing.expect(!has(s, "typedef struct EntityListener_s *EntityListener;"));
     try testing.expect(!has(s, "EntityListener_enable"));
@@ -6101,8 +6147,34 @@ test "c_backend: listener callback struct references entity types declared above
     const s = out.items;
     // Writer opaque handle typedef comes before the listener struct (pre-scan pass 1)
     const writer_pos = std.mem.indexOf(u8, s, "typedef struct Writer_s *Writer;") orelse return error.NotFound;
-    const listener_pos = std.mem.indexOf(u8, s, "typedef struct DataListener {") orelse return error.NotFound;
+    const listener_pos = std.mem.indexOf(u8, s, "struct DataListener {") orelse return error.NotFound;
     try testing.expect(writer_pos < listener_pos);
+}
+
+test "c_backend: a listener callback's typedef'd parameters are declared above its struct, once" {
+    var out = try testGenIfaceHeader(
+        \\module Q {
+        \\  enum E { A, B };
+        \\  typedef E ET;
+        \\  struct S { long v; };
+        \\  typedef S SA;
+        \\  typedef SA SAA;
+        \\  typedef sequence<long> LS;
+        \\  @callback interface L { void on(in ET t1, in SAA s, in LS items); };
+        \\};
+    , "alias_params");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    const listener_pos = std.mem.indexOf(u8, s, "struct Q_L {") orelse return error.NotFound;
+    // Forward-declared ahead of the types; defined after them.
+    const forward_pos = std.mem.indexOf(u8, s, "typedef struct Q_L Q_L;") orelse return error.NotFound;
+    try testing.expect(forward_pos < (std.mem.indexOf(u8, s, "typedef Q_E Q_ET;") orelse return error.NotFound));
+    for ([_][]const u8{ "typedef Q_E Q_ET;", "typedef Q_S Q_SA;", "typedef Q_SA Q_SAA;", "typedef int32_t_seq Q_LS;" }) |decl| {
+        const at = std.mem.indexOf(u8, s, decl) orelse return error.NotFound;
+        try testing.expect(at < listener_pos);
+        // Written once: C99 rejects a repeated typedef.
+        try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, decl));
+    }
 }
 
 test "c_backend: all primitives in struct" {

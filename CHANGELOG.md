@@ -9,9 +9,29 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **A C listener callback may take any parameter type:** the header
+  forward-declares each listener struct and defines it after the types its
+  callbacks take, where an alias, an array of structs or unions, a bitset or
+  a native type failed to compile. A listener's split-file header now holds
+  its struct.
+
+- **An operation's parameter or result, or an attribute, may not be of a
+  struct or union that is only forward-declared there** (IDL 4.2
+  §7.4.1.4.4.4.4: until defined, it may only be a sequence's element). zidl
+  now reports this, where the generated code failed to compile.
+
+- **C: a typedef of a struct or union forward-declared in IDL compiles:** the
+  header forward-declares the struct before the alias.
+
+- **C: a header that imports another no longer repeats its types'
+  typedefs** for an alias, a sequence or a listener parameter of an imported
+  struct or union. C99 rejects the repeat (`-pedantic`).
+
 - **Generated Java no longer imports `java.util.List` or `ArrayList`;** it
   names them in full, so split-file output compiles when an IDL type is
   called `List` or `ArrayList`.
+
+## v0.6.6-zig.0.17.1 — 2026-12-28
 
 - **Java and Python exceptions are generated as final structs,** as C, C++,
   Zig and Rust ones are: a Java exception is its struct's class extending
@@ -20,9 +40,11 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   do, and they get the same codecs (`serialize`/`deserializeFrom`, and
   `to_cdr`/`from_cdr`), encoding as an equivalent final struct does. Java
   ones ignored `@optional` and `@default`, and neither had codecs.
+
 - **Python rejects a struct or exception member named after a codec
   attribute** (`serialize`, `to_cdr`, `HAS_KEY`, ...) with a diagnostic,
   where it silently replaced the method and broke encoding.
+
 - **`@external` crosses the Zig, Python and Rust C ABIs**
   (`--zig-generate-c-api`, `--generate-interfaces`), as struct members and
   union cases, `@optional` or not: each points at its C value, as the C
@@ -31,17 +53,21 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   refuse `@external` members, naming them. The C-ABI mirrors test now counts
   every block the Python, Rust and Java bindings allocate on the C side
   through zidl_cdr, as it did for C's.
+
 - **Zig C-ABI mirrors compile `long double` in more places**: a union case
   of `sequence<long double>` is a `zidl_cdr.Float128Sequence`, as a struct
   member's is, and a union case of a `long double` array typedef holds
   `zidl_cdr.Float128` elements.
+
 - **Rust emits C mirrors for a type that recurs** (through a sequence of
   itself, or an `@external` member or case) in a file no interface of its
   own uses, so another file can import it; such types were skipped.
+
 - **Python's C-ABI conversions release what a failed element holds**: a
   sequence counts an element before converting it, so cleanup frees what it
   had converted, and a failing sequence or array element no longer leaks a
   reference to it and its container.
+
 - **Rust and Python C-ABI bindings pass unions** (`--generate-interfaces`),
   as members, sequence elements, parameters and results, and `long double`
   inside structs, unions and sequences. A `long double` parameter, result or
@@ -50,6 +76,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   the derived struct's were numbered after the base's. Rust's and Python's
   bindings now round-trip `test/integration/c_abi_mirrors` through a Zig
   provider.
+
 - **Rust and Python C-ABI fixes across files and on failure.** A Rust file
   emits C mirrors for a union no interface of its own uses, so another file
   can import it, and a struct deriving from another file's struct converts
@@ -61,6 +88,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   and callbacks too, emits its binary128 helpers for a callback's
   `sequence<long double>`, and no longer leaks a reference when converting a
   struct member or union value fails.
+
 - **Java's JNI bridge marshals values recursively** (`--generate-interfaces`):
   unions, derived structs, `@optional` members of any type, arrays of any
   element, `long double`, `@external` members and cases, and structs and
@@ -83,6 +111,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   file's bridge to call. Primitive arrays cross in one JNI call, or one per
   256 elements where C stores the element narrower (a `char`). Java
   round-trips `test/integration/c_abi_mirrors` too.
+
 - **Zig C-ABI mirrors cover unions and nest.** A union crossing the C ABI
   (`--zig-generate-c-api`, or a callback's) gets an `extern` mirror and a
   `_free` export; `@optional` structs, unions, sequences and strings get
@@ -97,6 +126,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   sequence, as a parameter or result is a generation error, not a wrong
   layout. A copy that runs out of memory frees what it copied rather than
   handing back a static string to be freed.
+
 - **Breaking: Zig, C++ and Python TypeObject constants moved into an
   `_xtypes` namespace,** so members may take their names: Zig
   `T._xtypes.type_information` (and `type_objects`, `type_object`,
@@ -104,33 +134,43 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   and `type_objects`, Python `T._xtypes.TYPE_INFORMATION` and `TYPE_OBJECTS`.
   IDL strips an identifier's leading underscore, so no member can be named
   `_xtypes`; `TypeObjectGeneratedNameCollision` is gone.
+
 - **Exceptions are generated as final structs** in C, C++, Zig and Rust, so
   their members take `@optional`, `@external` and `@default` as a struct's do,
   and get the same codecs and free, deinit or clone functions. C++ exceptions
   still derive from `std::exception`, and Rust ones implement `Error`. Neither
   gets TypeObject constants. Zig and Rust exceptions had no codecs before, and
   C, C++ and Zig ones ignored those annotations.
+
 - **An exception used as a type is an error.** It may appear only in a raises
   expression (IDL 4.2 §7.4.3.4.2), not as a member's, element's, typedef's,
   parameter's or return type.
+
 - **An exception's member IDs are XTypes ones,** as its members are encoded
   as a final struct's (XCDR1 writes an optional member's ID): `@id` above
   `0x0fffffff`, or a repeated one, is now an error there too.
+
+## v0.6.5-zig.0.17.1 — 2026-12-26
+
 - **Rust holds `@external` members in a `Box`,** `Option<Box<T>>` when
   optional, so the XTypes TypeObject IDL now generates and compiles in Rust,
   split files included. A type whose default value would hold itself through
   one (a non-optional member, or a union's first case) is an error.
+
 - **C++ holds `@external` members as `zidl::external<T>`,** a
   `std::shared_ptr<T>` whose copies are deep (new `zidl_external.hpp`), so the
   XTypes TypeObject IDL now generates and compiles in C++, split files
   included. An optional external member is absent when empty; serializing an
   unset non-optional one fails with `ZIDL_CDR_INVALID`. C++ views and
   `--generate-interfaces` reject external members.
+
 - **A C++ struct with a member named `default_value`** (the XTypes
   `AnnotationParameter`s') keeps it and goes without the generated
   `default_value()` helper, which clashed with it; `T{}` is the same value.
+
 - **C external arrays** include their element's header in split files; one
   whose element is defined after it is an error.
+
 - **C holds `@external` members as pointers.** A struct or union is pointed at
   by its tag, so the XTypes TypeObject IDL now generates and compiles in C,
   split files included. An optional external member is absent when NULL and
@@ -138,6 +178,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   them, and serializing an unset non-optional one fails with
   `ZIDL_CDR_INVALID`. Rust and Python `--generate-interfaces` bindings, which
   share C's layout, reject external members.
+
 - **`@external` members.** A type may contain itself through one (XTypes 1.3
   §7.2.2.4.9), so the XTypes TypeObject IDL now generates; a member of a type
   not yet complete that is neither external nor a sequence's element is an
@@ -147,38 +188,50 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   Rust still holds external members by value, and rejects a type that contains
   itself through one. Plugins receive `is_external` on members, and
   `@external` is no longer among their raw annotations.
+
 - **A Zig union whose case is a struct owning memory no longer frees an
   undefined value** when the case's decode fails.
+
 - **Bitmask bit values take `@position`.** Each backend's bit constants and the
   TypeObject's bit flags (ordered by position) follow it; a bit without one sits
   just after the bit before it (IDL 4.2 §7.4.13.4.3.3). A position outside the
   bitmask's bits or held twice, or a `@bit_bound` outside 1 to 64, is an error.
   Plugins receive `bit_positions` beside `bits`. C, C++ and Java bit constants
   past bit 31 no longer overflow.
+
 - **Python and Rust generation no longer stops on a struct holding a `wstring`
   bounded at 16 or more:** sizing its key overflowed.
+
+## v0.6.4-zig.0.17.1 — 2026-12-23
+
 - **Python and Rust mutable types encode in XCDR1.** Generated mutable structs
   and unions write and read PL_CDR parameter lists in both byte orders,
   including key-only payloads and skipping, so every backend now supports them.
   The runtimes' `emheader`/`with_emheader`, `read_member` and `member_scope`
   work in either version, beside new mutable framing scopes and `skip_mutable`.
   Both runtimes move to API 4, which generated mutable types require.
+
 - **Java mutable types encode in XCDR1.** Generated mutable structs and unions
   write and read PL_CDR parameter lists through new Java runtime calls
   (`Cdr.beginMemberWrite`, `Cdr.nextMember` and their pairs, API 4), including
   key-only payloads and skipping. `detectXcdr` accepts the PL_CDR encapsulation.
   Generated mutable types require runtime API 4.
+
 - **C and C++ mutable types encode in XCDR1.** Generated mutable structs and
   unions write and read PL_CDR parameter lists, as Zig's do, through new C
   runtime calls (`zidl_cdr_begin_member_write`, `zidl_cdr_next_member_read` and
   their pairs). Key-only payloads, views and builders follow, and readers
   accept the same variations.
 
+## v0.6.3-zig.0.17.1 — 2026-12-23
+
 - **Zig mutable types encode in XCDR1.** Mutable structs and unions write and
   read PL_CDR parameter lists (XTypes 1.3 §7.4.1.2), including key-only payloads
   and skipping. A mutable top-level type gets the PL_CDR identifier. Readers also
   accept short headers, lengths padded to 4 and PID_IGNORE. An unknown
   must-understand member makes a sample unreadable.
+
+## v0.6.2-zig.0.17.1 — 2026-12-21
 
 - Java reports collisions with generated fields (#176), union discriminator
   getters and enclosing Java names. Fields can still share names with
@@ -203,15 +256,20 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   on its struct, view or builder (#176). The diagnostic identifies the member
   and the conflicting declaration before any files for that input are written.
 
+## v0.6.1-zig.0.17.1 — 2026-12-20
+
 - **Selective CDR decoding for Rust topics.** Select fields in one pass with
   `field_index`, `KEY_FIELD_MASK` and `deserialize_selected`. Key projection and
   hashing skip non-key fields on supported layouts.
+
 - **Plugin requests report field mask support.** Check `has_field_mask` on each
   struct before generating selective reads. A missing flag means plugins
   should use the full decoder for compatibility with older generators.
+
 - **Selective CDR decoding for Python topics.** Final and appendable non-nested Python
   structs now emit `KEY_FIELD_MASK`, `field_index`, and `deserialize_selected` (with
   subclasses opting out of selection hiding inherited base helpers).
+
 - **Java backend fixes.**
   - Gate `KEY_FIELD_MASK`, `fieldIndex`, and `deserializeSelected` on selectable structs so
     keyed `@mutable` and `@nested` structs project keys via `deserializeFrom` rather than
@@ -222,6 +280,7 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   - Marshal `fixed<D,S>` struct members as `double` under `--generate-interfaces` and return
     a diagnostic error (`UnsupportedJavaInterfaceType`) instead of panicking for unsupported
     JNI struct member shapes (`#172`).
+
 - **Plugin requests say which structs have TypeObject constants.** Each struct in a
   `PluginRequest` now carries `has_type_metadata`: whether the core backend emits its XTypes
   TypeInformation and TypeObjects constants, so a middleware plugin's wrappers can register

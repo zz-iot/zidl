@@ -352,8 +352,19 @@ pub const Analyzer = struct {
         if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
         const named = (try self.resolveNamedType(&ts.scoped_name)) orelse return;
         if (try self.isExternal(annotations)) return;
-        // Through aliases: one of a sequence ends at the sequence, but one of
-        // an incomplete type (or an array of it) is still incomplete.
+        if (self.incompleteTarget(named)) |sym| try self.addDiag(
+            .incomplete_member_type,
+            span,
+            "'{s}' is not yet defined here, so a member of it would contain itself: make the member @external, or a sequence of it (IDL 4.2 §7.4.1.4.4.4.4, XTypes 1.3 §7.2.2.4.9)",
+            .{sym.name},
+        );
+    }
+
+    /// The incomplete struct or union (one forward declared, or still being
+    /// defined) that `named` is, through aliases, or null. An alias of a
+    /// sequence ends at the sequence, but one of an incomplete type (or an
+    /// array of it) is still incomplete.
+    fn incompleteTarget(self: *Analyzer, named: Symbol) ?Symbol {
         var sym = named;
         var hops: usize = 0;
         while (sym.tag == .typedef_dcl and hops < max_alias_hops) : (hops += 1) {
@@ -367,11 +378,21 @@ pub const Analyzer = struct {
             } else false,
             else => false,
         };
-        if (incomplete) try self.addDiag(
-            .incomplete_member_type,
+        return if (incomplete) sym else null;
+    }
+
+    /// Resolves the type of an operation's parameter or result, or of an
+    /// attribute (`what`). IDL 4.2 §7.4.1.4.4.4.4: an incomplete struct or
+    /// union may appear only as a sequence's element. (An alias of one is
+    /// accepted, as a member's is, and checked where it is used.)
+    fn resolveCompleteType(self: *Analyzer, ts: *const ast.TypeSpec, what: []const u8, span: ast.Span) !void {
+        if (ts.* != .scoped_name) return self.resolveTypeSpec(ts);
+        const named = (try self.resolveNamedType(&ts.scoped_name)) orelse return;
+        if (self.incompleteTarget(named)) |sym| try self.addDiag(
+            .incomplete_type_use,
             span,
-            "'{s}' is not yet defined here, so a member of it would contain itself: make the member @external, or a sequence of it (IDL 4.2 §7.4.1.4.4.4.4, XTypes 1.3 §7.2.2.4.9)",
-            .{sym.name},
+            "'{s}' is not yet defined here, and until it is it may be only a sequence's element, not {s}: define it first (IDL 4.2 §7.4.1.4.4.4.4)",
+            .{ sym.name, what },
         );
     }
 
@@ -992,14 +1013,14 @@ pub const Analyzer = struct {
 
     fn analyzeOpDcl(self: *Analyzer, op: *const ast.OpDcl, parent: *Scope) !void {
         if (!op.is_void) {
-            try self.resolveTypeSpec(&op.return_type);
+            try self.resolveCompleteType(&op.return_type, "an operation's result", op.span);
         }
         _ = try self.defineSymbol(parent, .operation, op.name, op.span, null);
         const param_scope = try self.openAnonymousScope(.operation_params, op.span);
         try self.pushScope(param_scope);
         defer self.popScope();
         for (op.params) |*param| {
-            try self.resolveTypeSpec(&param.type_spec);
+            try self.resolveCompleteType(&param.type_spec, "a parameter", param.span);
             if (param.name) |n| _ = try self.defineSymbol(param_scope, .param_dcl, n, param.span, null);
         }
         if (op.raises) |*r| {
@@ -1013,13 +1034,13 @@ pub const Analyzer = struct {
         try self.pushScope(param_scope);
         defer self.popScope();
         for (op.params) |*param| {
-            try self.resolveTypeSpec(&param.type_spec);
+            try self.resolveCompleteType(&param.type_spec, "a parameter", param.span);
             if (param.name) |n| _ = try self.defineSymbol(param_scope, .param_dcl, n, param.span, null);
         }
     }
 
     fn analyzeReadonlyAttr(self: *Analyzer, ra: *const ast.ReadonlyAttrDcl, parent: *Scope) !void {
-        try self.resolveTypeSpec(&ra.type_spec);
+        try self.resolveCompleteType(&ra.type_spec, "an attribute", ra.span);
         switch (ra.declarator) {
             .with_raises => |*wr| {
                 _ = try self.defineSymbol(parent, .readonly_attribute, wr.name, wr.span, null);
@@ -1034,7 +1055,7 @@ pub const Analyzer = struct {
     }
 
     fn analyzeAttr(self: *Analyzer, a: *const ast.AttrDcl, parent: *Scope) !void {
-        try self.resolveTypeSpec(&a.type_spec);
+        try self.resolveCompleteType(&a.type_spec, "an attribute", a.span);
         switch (a.declarator) {
             .with_raises => |*wr| {
                 _ = try self.defineSymbol(parent, .attribute, wr.name, wr.span, null);
@@ -2302,6 +2323,41 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         defer a.deinit();
         try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
         try testing.expectEqual(DiagnosticKind.incomplete_member_type, a.diagnostics.items[0].kind);
+    }
+}
+
+test "analyzer: a parameter, result or attribute may not be of an incomplete type" {
+    // Defined first, or reached through a sequence: complete enough.
+    var ok = try parseAndAnalyze(
+        \\struct S;
+        \\typedef S Alias;
+        \\typedef sequence<S> SSeq;
+        \\interface Early { void put(in SSeq items, in sequence<Alias> more); };
+        \\struct S { long x; };
+        \\interface Late { S get(in S sv, in Alias a); attribute Alias at; readonly attribute S ro; };
+        \\@callback interface L { void on(in S sv); };
+    ,
+        testing.allocator,
+    );
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
+
+    const bad = [_][]const u8{
+        "struct S; @callback interface L { void on(in S sv); }; struct S { long x; };",
+        "union U; interface I { void put(inout U uv); }; union U switch (long) { case 1: long a; };",
+        "struct S; interface I { oneway void put(in S sv); }; struct S { long x; };",
+        "struct S; interface I { S get(); }; struct S { long x; };",
+        "struct S; interface I { attribute S at; }; struct S { long x; };",
+        "struct S; interface I { readonly attribute S ro; }; struct S { long x; };",
+        // Through an alias, and an array alias.
+        "struct S; typedef S Alias; interface I { void put(in Alias a); }; struct S { long x; };",
+        "struct S; typedef S Pair[2]; interface I { void put(in Pair p); }; struct S { long x; };",
+    };
+    for (bad) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.incomplete_type_use, a.diagnostics.items[0].kind);
     }
 }
 
