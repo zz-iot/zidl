@@ -16,7 +16,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   returning a default value without calling C now call it; a type that
   cannot cross (maps, `any`, native types, interfaces inside a value,
   sequences of listeners, array results) fails generation with the member
-  named. A typedef of an interface passes as the interface.
+  named. A typedef of an interface passes as the interface. A listener's
+  struct or union argument is converted from C's layout, where it was cast
+  (wrong for any member whose layout differs, such as a string or an
+  `@external` one).
 
 - **C++ `--generate-interfaces` without `--cpp-generate-impl` no longer writes
   `_impl.cpp`:** its classes called `zidl_<Interface>_<op>` functions no

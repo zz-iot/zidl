@@ -153,7 +153,9 @@ pub const ValueConv = struct {
             if (m.annotations.is_external) {
                 try w.print(a, "    zidl_c_ext_to(v.{s}, c.{s});\n", .{ m.name, m.name });
             } else if (hasPresentBit(m)) {
-                try w.print(a, "    if (v.{[n]s}) {{ zidl_c_to(*v.{[n]s}, c.{[n]s}); c._present |= 1ULL << {[b]d}u; }}\n", .{ .n = m.name, .b = bit });
+                // The bit first: a copy that runs out of memory part way is
+                // still freed with the rest.
+                try w.print(a, "    if (v.{[n]s}) {{ c._present |= 1ULL << {[b]d}u; zidl_c_to(*v.{[n]s}, c.{[n]s}); }}\n", .{ .n = m.name, .b = bit });
             } else {
                 try w.print(a, "    zidl_c_to(v.{s}, c.{s});\n", .{ m.name, m.name });
             }

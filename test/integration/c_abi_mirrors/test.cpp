@@ -2,6 +2,8 @@
 // mirrors.idl's types through the Zig provider (provider.zig), as test.c does
 // from C. Values compare by their CDR encoding, which holds every member.
 #include <cstdlib>
+#include <memory>
+#include <new>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -14,6 +16,9 @@ extern "C" {
 void *test_mirrors_echo(void);
 bool test_mirrors_allocator_is_clean(void);
 void test_mirrors_count_c_allocations(void);
+void test_mirrors_fail_c_allocation(size_t n);
+size_t test_mirrors_c_blocks_live(void);
+void test_mirrors_watch(const Mir_Watcher *w);
 }
 
 // Always evaluated, unlike assert: several checks make the calls under test.
@@ -39,6 +44,7 @@ MIR_SERIALIZE(Bounded)
 MIR_SERIALIZE(Names)
 MIR_SERIALIZE(Texts)
 MIR_SERIALIZE(Ext)
+MIR_SERIALIZE(Lone)
 
 template <class T> static std::vector<uint8_t> enc(int (*serialize)(ZidlCdrWriter *, const T *), const T &v) {
     ZidlCdrWriter w;
@@ -216,12 +222,53 @@ static Ext ext(bool optionals, int32_t choice, int depth) {
     return e;
 }
 
+// What the provider reports through the listener: each value as C++
+// converted it from C's layout.
+struct Seen : ::Mir::WatcherBase {
+    int calls = 0;
+    Lone lone;
+    Node node;
+    Bounded bounded;
+    Texts texts;
+    Flag flag;
+    void on_lone(Lone l) override { lone = std::move(l), ++calls; }
+    void on_node(Node n) override { node = std::move(n), ++calls; }
+    void on_bounded(Bounded b) override { bounded = std::move(b), ++calls; }
+    void on_texts(Texts t) override { texts = std::move(t), ++calls; }
+    void on_flag(Flag f) override { flag = std::move(f), ++calls; }
+};
+
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+// Fails each C allocation a call's conversions make, in turn: every C value
+// made so far is freed, and the call throws without being made. Ends at the
+// first n the conversions finish before.
+template <class F> static void fail_each(F call) {
+    for (size_t n = 1;; ++n) {
+        test_mirrors_fail_c_allocation(n);
+        bool threw = false;
+        try {
+            call();
+        } catch (const std::bad_alloc &) {
+            threw = true;
+        }
+        test_mirrors_fail_c_allocation(0);
+        CHECK(test_mirrors_c_blocks_live() == 0);
+        if (!threw) break;
+        CHECK(n < 100000);
+    }
+}
+#endif
+
 int main() {
     // From here on the C values either side allocates are counted.
     test_mirrors_count_c_allocations();
     {
         EchoImpl impl(static_cast<Mir_Echo>(test_mirrors_echo()));
         Echo &echo = impl;
+        // The provider reports what it is passed to this listener.
+        auto seen = std::make_shared<Seen>();
+        const Mir_Watcher watcher = ::Mir::WatcherBase::c_listener(seen);
+        test_mirrors_watch(&watcher);
 
         for (const Mixed &m : mixeds()) {
             Mixed io = m, out;
@@ -247,7 +294,9 @@ int main() {
         yes._d(true), yes.yes("yes");
         no._d(false), no.no(42);
         CHECK(SAME(Flag, echo.echo_flag(yes), yes));
+        CHECK(SAME(Flag, seen->flag, yes));
         CHECK(SAME(Flag, echo.echo_flag(no), no));
+        CHECK(SAME(Flag, seen->flag, no));
         Scalar i, d;
         i._d(1), i.i(-5);
         d._d(2), d.d(-0.25);
@@ -281,6 +330,7 @@ int main() {
 
         const Node n = node(3, 1);
         CHECK(SAME(Node, echo.echo_node(n), n));
+        CHECK(SAME(Node, seen->node, n));
         Bag bag;
         bag.k = 7;
         bag.xs = inners(3);
@@ -292,6 +342,7 @@ int main() {
                 const Bounded b = bounded(optionals, c);
                 Bounded io = b, out;
                 CHECK(SAME(Bounded, echo.echo_bounded(b, io, out), b));
+                CHECK(SAME(Bounded, seen->bounded, b));
                 CHECK(SAME(Bounded, out, b));
                 // The provider adds one to the first bounded element.
                 CHECK(io.few[0] == b.few[0] + 1);
@@ -311,6 +362,7 @@ int main() {
                 const Texts t = texts(optionals, c);
                 Texts io = t, out;
                 CHECK(SAME(Texts, echo.echo_texts(t, io, out), t));
+                CHECK(SAME(Texts, seen->texts, t));
                 CHECK(SAME(Texts, out, t));
                 // The provider upper-cases the inout's first unit.
                 CHECK(io.wcode == L"Four");
@@ -325,6 +377,8 @@ int main() {
                 const Ext e = ext(optionals, choice, 2);
                 Ext io = e, out;
                 CHECK(SAME(Ext, echo.echo_ext(e, io, out), e));
+                // An @external member reaches the listener too.
+                CHECK(SAME(Lone, seen->lone, e.solo));
                 CHECK(SAME(Ext, out, e));
                 // The provider adds one to what io's held points at.
                 CHECK(io.held->n == e.held->n + 1);
@@ -332,6 +386,35 @@ int main() {
                 CHECK(SAME(Ext, io, e));
             }
         }
+        CHECK(seen->calls == 2 + 1 + 6 + 6 + 10);
+
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        // Running out of C memory part way through a conversion, at each
+        // allocation in turn: optionals, externals, unions, sequences and
+        // wide strings, nested.
+        const Holder h = holder(true);
+        fail_each([&] {
+            Holder io = h, out;
+            (void)echo.echo_holder(h, io, out);
+        });
+        const Ext e = ext(true, 1, 2);
+        fail_each([&] {
+            Ext io = e, out;
+            (void)echo.echo_ext(e, io, out);
+        });
+        const Texts t = texts(true, 2);
+        fail_each([&] {
+            Texts io = t, out;
+            (void)echo.echo_texts(t, io, out);
+        });
+        const Bounded b = bounded(true, 2);
+        fail_each([&] {
+            Bounded io = b, out;
+            (void)echo.echo_bounded(b, io, out);
+        });
+#endif
+        test_mirrors_watch(nullptr);
+        watcher.release_listener_data(watcher.listener_data);
     }
     CHECK(test_mirrors_allocator_is_clean());
     std::puts("c++ c_abi_mirrors: all checks passed");

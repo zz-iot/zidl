@@ -296,7 +296,9 @@ values and results are copied back, and the C values are then freed through
 the zidl-cdr allocator, so a program using them links zidl-cdr. Top-level
 string results are borrowed from the provider and copied, not freed. Map,
 `any`, native and value-type members, and interfaces inside a value, are
-refused at generation with the member named.
+refused at generation with the member named. A listener's `in` struct, union
+or sequence argument is converted the same way, from C's value into the C++
+one it is called with.
 
 Wide strings cross as UTF-16, one unit per `wchar_t`: a `wchar_t` past U+FFFF
 becomes a surrogate pair, one past U+10FFFF becomes U+FFFD, and a bounded

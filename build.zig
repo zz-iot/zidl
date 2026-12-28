@@ -2965,7 +2965,8 @@ pub fn build(b: *std.Build) void {
                 linkCdr(cpp_mod, cdr_library);
                 const cpp_round_trip = b.addExecutable(.{ .name = variant.name, .root_module = cpp_mod });
                 const run = b.addRunArtifact(cpp_round_trip);
-                run.expectStdOutEqual("c++ c_abi_mirrors: all checks passed\n");
+                // A failed check aborts; stdout's line ending is the platform's.
+                run.expectExitCode(0);
                 mirrors_step.dependOn(&run.step);
             }
         }

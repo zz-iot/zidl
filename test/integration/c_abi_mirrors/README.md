@@ -20,7 +20,11 @@
    `-b java --generate-interfaces`), linked to the same provider.
 4. `test.cpp` does the same through C++'s (`-b cpp --generate-interfaces
    --cpp-generate-impl`), comparing values by their C++ CDR encoding, built
-   with and without exceptions and RTTI.
+   with and without exceptions and RTTI. The provider also reports some of
+   the values it is passed to a C++ `Watcher` listener, as C's layout, and
+   the test compares what the listener received. Built with exceptions, it
+   fails each C allocation a call's conversions make, in turn, and checks
+   nothing is left allocated.
 
 ## Readiness matrix
 
@@ -59,7 +63,7 @@ cell is a test to write, and a **gap** a bug to fix.
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | error | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
 | scalar, string, enum, bitmask | `out`, `inout` | untested | untested | untested | error | untested | untested |
-| enum, bitmask, struct, union, string, scalar | listener `in` parameter | untested | untested | untested | ok | untested | untested |
+| enum, bitmask, struct, union, string, scalar | listener `in` parameter | untested | untested | ok (struct, union) | ok | untested | untested |
 | sequence, array, `fixed`, listener | listener parameter | untested | untested | untested | error | untested | untested |
 | any type | listener `out`, `inout`, result | untested | untested | untested | error | untested | untested |
 

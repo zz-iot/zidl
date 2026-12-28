@@ -5636,6 +5636,14 @@ const ConcreteImplGenerator = struct {
 
     // ── Listener bridge implementations (source) ──────────────────────────────
 
+    /// The C++ local a listener's `in` value argument is converted into.
+    fn emitListenerValueDecl(self: *ConcreteImplGenerator, p: ir.Parameter) !void {
+        try self.values.require(p.type_ref);
+        const cpp_t = try self.typeRefToCpp(p.type_ref);
+        defer self.alloc.free(cpp_t);
+        try self.srcPrint("    {s} _arg_{s}{{}};\n", .{ cpp_t, p.name });
+    }
+
     fn emitListenerBridgeMethods(self: *ConcreteImplGenerator, _ns: []const u8, iface: *const ir.Interface) !void {
         _ = _ns;
         const c_name = try cNameOf(self.alloc, iface.qualified_name);
@@ -5687,6 +5695,7 @@ const ConcreteImplGenerator = struct {
 
         // Trampoline static implementations
         for (ops.items) |op| {
+            for (op.params) |p| if (listenerValueParam(p)) if (cabi_values.unsupportedReason(p.type_ref)) |why| return self.reportUnforwardable(iface.qualified_name, op.name, why);
             try self.srcPrint("void {s}Base::s_{s}(", .{ iface.name, op.name });
             for (op.params, 0..) |p, i| {
                 if (i > 0) try self.srcWrite(", ");
@@ -5722,6 +5731,7 @@ const ConcreteImplGenerator = struct {
                         },
                         else => {},
                     }
+                    if (listenerValueParam(p)) try self.emitListenerValueDecl(p);
                 }
                 try self.srcWrite("#if defined(__cpp_exceptions)\n    try {\n#endif\n");
                 for (op.params) |p| {
@@ -5739,6 +5749,7 @@ const ConcreteImplGenerator = struct {
                         .string, .wstring => try self.srcPrint("    _arg_{[p]s} = {[p]s};\n", .{ .p = p.name }),
                         else => {},
                     }
+                    if (listenerValueParam(p)) try self.srcPrint("    zidl_c_from(*{[p]s}, _arg_{[p]s});\n", .{ .p = p.name });
                 }
                 try self.srcPrint("#if defined(__cpp_exceptions)\n    }} catch (...) {{\n        {s}(2);\n        return;\n    }}\n    try {{\n#endif\n", .{report});
             } else if (self.opts.handle_retire_query.len > 0) {
@@ -5756,6 +5767,10 @@ const ConcreteImplGenerator = struct {
                     }
                 }
             }
+            if (report.len == 0) for (op.params) |p| if (listenerValueParam(p)) {
+                try self.emitListenerValueDecl(p);
+                try self.srcPrint("    zidl_c_from(*{[p]s}, _arg_{[p]s});\n", .{ .p = p.name });
+            };
             try self.srcPrint("    static_cast<_Reg*>(d)->owner->{s}(", .{op.name});
             for (op.params, 0..) |p, i| {
                 if (i > 0) try self.srcWrite(", ");
@@ -5797,11 +5812,11 @@ const ConcreteImplGenerator = struct {
                                 // enum/bitmask/bitset) — passed straight through,
                                 // no dereference, no cast needed.
                                 try self.srcWrite(p.name);
+                            } else if (listenerValueParam(p)) {
+                                // Converted from its C mirror above.
+                                try self.srcPrint("std::move(_arg_{s})", .{p.name});
                             } else {
-                                // status structs: reinterpret_cast to C++ type
-                                const cpp_t = try self.typeRefToCpp(p.type_ref);
-                                defer self.alloc.free(cpp_t);
-                                try self.srcPrint("reinterpret_cast<const ::{s}&>(*{s})", .{ cpp_t[2..], p.name });
+                                try self.srcPrint("/* TODO({s}) */ {s}", .{ p.name, p.name });
                             }
                         },
                     },
@@ -6276,6 +6291,14 @@ fn paramToCTypeStr(alloc: std.mem.Allocator, p: ir.Parameter) ![]u8 {
         },
         else => alloc.dupe(u8, "void*"),
     };
+}
+
+/// Whether a listener receives `p` as a C value to convert: an `in`
+/// struct, union or other non-scalar named type, not an interface.
+fn listenerValueParam(p: ir.Parameter) bool {
+    if (p.mode != .in_ or p.type_ref != .named or typeRefIsCScalar(p.type_ref)) return false;
+    const r = resolveTypeRef(p.type_ref);
+    return !(r == .named and r.named == .interface) and r != .string and r != .wstring;
 }
 
 /// True when `tr` resolves, possibly through a chain of typedefs, to a C
@@ -9149,7 +9172,7 @@ test "cpp_backend: a struct value crosses the C ABI through its mirror, in and i
     try testing.expect(has(src, "    DDS_Status _c_s{};\n    zidl_c_guard<DDS_Status> _g_s(_c_s);\n    zidl_c_to(s, _c_s);\n    DDS_Foo_get_status(ptr_, &_c_s);\n    zidl_c_from(_c_s, s);\n"));
     try testing.expect(has(src, "    zidl_c_to(s, _c_s);\n    DDS_Foo_set_status(ptr_, &_c_s);\n}"));
     // An @optional member sets and reads its _present bit.
-    try testing.expect(has(src, "if (v.n) { zidl_c_to(*v.n, c.n); c._present |= 1ULL << 0u; }"));
+    try testing.expect(has(src, "if (v.n) { c._present |= 1ULL << 0u; zidl_c_to(*v.n, c.n); }"));
     try testing.expect(has(src, "if (c._present & (1ULL << 0u)) zidl_c_free(c.n);"));
     try testing.expect(!has(src, "reinterpret_cast<const ::DDS::Count*>"));
     try testing.expect(!has(src, "TODO"));
@@ -9591,6 +9614,38 @@ test "cpp_backend: a primitive's typedef in-param passes as the primitive" {
     try testing.expect(!has(src, "_c_h"));
 }
 
+test "cpp_backend: a listener's value argument is converted from its C mirror, not cast" {
+    const idl =
+        \\module M {
+        \\    struct Ev { @external long x; long tail; };
+        \\    @callback interface Lsn { void on_ev(in Ev e, in long k); };
+        \\    interface Src { void set_listener(in Lsn l); };
+        \\};
+    ;
+    {
+        var res = try testGenConcreteImpl(idl);
+        defer res.deinit();
+        const src = res.src.items;
+        try testing.expect(has(src, "void LsnBase::s_on_ev(const M_Ev* e, int32_t k, void* d) {\n    ::M::Ev _arg_e{};\n    zidl_c_from(*e, _arg_e);\n    static_cast<_Reg*>(d)->owner->on_ev(std::move(_arg_e), k);\n"));
+        try testing.expect(!has(src, "reinterpret_cast<const ::M::Ev&>"));
+    }
+    {
+        // With a failure report, the conversion is one of the arguments a
+        // failure in building is reported for.
+        var res = try testGenConcreteImplOpts(idl, .{ .listener_failure_report = "rep" });
+        defer res.deinit();
+        try testing.expect(has(res.src.items, "    ::M::Ev _arg_e{};\n#if defined(__cpp_exceptions)\n    try {\n#endif\n    zidl_c_from(*e, _arg_e);\n#if defined(__cpp_exceptions)\n    } catch (...) {\n        rep(2);\n"));
+    }
+    // A value C++ cannot convert is refused by name.
+    try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
+        \\module M {
+        \\    struct Ev { map<long, long> m; };
+        \\    @callback interface Lsn { void on_ev(in Ev e); };
+        \\    interface Src { void set_listener(in Lsn l); };
+        \\};
+    ));
+}
+
 test "cpp_backend: a struct in-param is converted into a guarded C local" {
     var res = try testGenConcreteImpl(
         \\module DDS {
@@ -9630,8 +9685,8 @@ test "cpp_backend: nested @optional members convert through each struct's own _p
     );
     defer res.deinit();
     const src = res.src.items;
-    try testing.expect(has(src, "    if (v.name) { zidl_c_to(*v.name, c.name); c._present |= 1ULL << 0u; }\n"));
-    try testing.expect(has(src, "    if (v.inner) { zidl_c_to(*v.inner, c.inner); c._present |= 1ULL << 0u; }\n"));
+    try testing.expect(has(src, "    if (v.name) { c._present |= 1ULL << 0u; zidl_c_to(*v.name, c.name); }\n"));
+    try testing.expect(has(src, "    if (v.inner) { c._present |= 1ULL << 0u; zidl_c_to(*v.inner, c.inner); }\n"));
     try testing.expect(has(src, "        zidl_c_value_t<decltype(*v.inner)> _t{};\n        zidl_c_from(c.inner, _t);\n        v.inner = std::move(_t);\n    } else {\n        v.inner.reset();\n"));
     try testing.expect(has(src, "    if (c._present & (1ULL << 0u)) zidl_c_free(c.inner);\n"));
     // The C call borrows the converted copy, not the C++ string.
