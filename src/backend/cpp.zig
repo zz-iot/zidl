@@ -3375,7 +3375,11 @@ const CdrGenerator = struct {
     }
 
     fn emitUnionLifecycleFns(self: *CdrGenerator, u: *const ir.Union) anyerror!void {
-        const cpp_qname = try std.fmt.allocPrint(self.alloc, "::{s}", .{u.qualified_name});
+        // In its header, outside `--cpp-namespace`'s namespace.
+        const cpp_qname = if (self.opts.cpp_namespace.len > 0)
+            try std.fmt.allocPrint(self.alloc, "::{s}::{s}", .{ self.opts.cpp_namespace, u.qualified_name })
+        else
+            try std.fmt.allocPrint(self.alloc, "::{s}", .{u.qualified_name});
         defer self.alloc.free(cpp_qname);
         const disc_cpp = try cppTypeStr(self.alloc, self.opts, u.discriminant);
         defer self.alloc.free(disc_cpp);
@@ -7636,6 +7640,14 @@ test "cpp_backend cdr: union deserialize wraps each case body in its own scope" 
     // past this one's initialization ("jump to case label" in gcc/clang).
     try testing.expect(has(s, "case 0:\n        {\n"));
     try testing.expect(has(s, "default:\n        {\n"));
+}
+
+test "cpp_backend: a union's special members are named in --cpp-namespace's namespace" {
+    var out = try testGenOpts("union U switch (long) { case 1: string s; default: long n; };", "u", .{ .cpp_namespace = "app" });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "inline void ::app::U::_destroy_active() noexcept {"));
+    try testing.expect(has(out.items, "inline ::app::U::U() {"));
+    try testing.expect(!has(out.items, "inline void ::U::"));
 }
 
 test "cpp_backend cdr: non-trivial union operator= copies into a temporary before touching *this" {
