@@ -9,6 +9,21 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Zig C ABI: wide strings cross in C's layout:** a bounded `wstring` as
+  `uint16_t[N + 1]`, an unbounded one as a `uint16_t *`, in members, union
+  cases, arrays, `@optional` members and sequences. They crossed in Zig's
+  native layout, silently wrong in a struct, and a union holding one failed
+  to compile.
+
+- **Java: an unsigned `octet`/`uint8` or `unsigned short` constant past the
+  signed range** (such as `0xF1` or `40000`) is cast from its bits, where
+  javac rejected it as a lossy conversion.
+
+- **C: a sequence struct is emitted just before its first use, after its
+  element type,** and bitsets and native types are declared up front like
+  enums. A sequence of an array alias of a struct or union, of a bitset, or
+  of a native type failed to compile.
+
 - **A C listener callback may take any parameter type:** the header
   forward-declares each listener struct and defines it after the types its
   callbacks take, where an alias, an array of structs or unions, a bitset or

@@ -49,7 +49,7 @@ cell is a test to write, and a **gap** a bug to fix.
 | `@external` | member, `@optional` member | ok | ok | error | ok | ok | ok |
 | `@external` | union case | ok | ok | error | ok | ok | ok |
 | struct | `in`, `inout`, `out`, result | ok | ok | gap: the C++ method is a stub | ok | ok | ok |
-| `wstring`, bounded `string` and `wstring` | member | untested | untested | untested | ok | untested | untested |
+| `wstring`, bounded `wstring` | member, case, array element, `@optional`, sequence element | ok | ok | untested | ok | ok | ok |
 | `wstring` | parameter, result, attribute | untested | untested | untested | error | untested | untested |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | untested | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
