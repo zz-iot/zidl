@@ -548,10 +548,10 @@ pub const Frame = struct {
         defer if (_read_window_0) |*_window| _window.close();
         errdefer if (_read_window_0) |*_window| _window.cancel();
         _frame: {
-        if (reader.remaining() == 0) break :_frame;
-        out.seq_num = try reader.readU32();
-        if (reader.remaining() == 0) break :_frame;
-        out.topic = try reader.readString(allocator);
+            if (reader.remaining() == 0) break :_frame;
+            out.seq_num = try reader.readU32();
+            if (reader.remaining() == 0) break :_frame;
+            out.topic = try reader.readString(allocator);
         }
     }
 
@@ -567,10 +567,10 @@ pub const Frame = struct {
         defer if (_read_window_1) |*_window| _window.close();
         errdefer if (_read_window_1) |*_window| _window.cancel();
         _frame: {
-        if (reader.remaining() == 0) break :_frame;
-        out.seq_num = try reader.readU32();
-        if (reader.remaining() == 0) break :_frame;
-        out.topic = try reader.readString(allocator);
+            if (reader.remaining() == 0) break :_frame;
+            out.seq_num = try reader.readU32();
+            if (reader.remaining() == 0) break :_frame;
+            out.topic = try reader.readString(allocator);
         }
     }
 
@@ -599,18 +599,18 @@ pub const Frame = struct {
         defer if (_read_window_2) |*_window| _window.close();
         errdefer if (_read_window_2) |*_window| _window.cancel();
         _frame: {
-        if (reader.remaining() == 0) break :_frame;
-        if (want & (1 << 0) != 0) {
-            out.seq_num = try reader.readU32();
-        } else {
-            _ = try reader.readU32();
-        }
-        if (reader.remaining() == 0) break :_frame;
-        if (want & (1 << 1) != 0) {
-            out.topic = try reader.readString(allocator);
-        } else {
-            try reader.skipString();
-        }
+            if (reader.remaining() == 0) break :_frame;
+            if (want & (1 << 0) != 0) {
+                out.seq_num = try reader.readU32();
+            } else {
+                _ = try reader.readU32();
+            }
+            if (reader.remaining() == 0) break :_frame;
+            if (want & (1 << 1) != 0) {
+                out.topic = try reader.readString(allocator);
+            } else {
+                try reader.skipString();
+            }
         }
     }
     pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {
@@ -678,9 +678,9 @@ pub const Beacon = struct {
         defer if (_read_window_3) |*_window| _window.close();
         errdefer if (_read_window_3) |*_window| _window.cancel();
         _frame: {
-        out.id = try reader.readU32();
-        if (reader.remaining() == 0) break :_frame;
-        out.payload = try reader.readString(allocator);
+            out.id = try reader.readU32();
+            if (reader.remaining() == 0) break :_frame;
+            out.payload = try reader.readString(allocator);
         }
     }
 
@@ -760,17 +760,17 @@ pub const Beacon = struct {
         defer if (_read_window_5) |*_window| _window.close();
         errdefer if (_read_window_5) |*_window| _window.cancel();
         _frame: {
-        if (want & (1 << 0) != 0) {
-            out.id = try reader.readU32();
-        } else {
-            _ = try reader.readU32();
-        }
-        if (reader.remaining() == 0) break :_frame;
-        if (want & (1 << 1) != 0) {
-            out.payload = try reader.readString(allocator);
-        } else {
-            try reader.skipString();
-        }
+            if (want & (1 << 0) != 0) {
+                out.id = try reader.readU32();
+            } else {
+                _ = try reader.readU32();
+            }
+            if (reader.remaining() == 0) break :_frame;
+            if (want & (1 << 1) != 0) {
+                out.payload = try reader.readString(allocator);
+            } else {
+                try reader.skipString();
+            }
         }
     }
     pub fn deinitSelected(self: *@This(), want: FieldMask, alloc: std.mem.Allocator) void {

@@ -9130,9 +9130,11 @@ const Generator = struct {
     /// their defaults (XTypes 1.3 §7.2.4.4.8, Table 19): the reader's type may
     /// have more members than the writer's. The frame ends at the DHEADER in
     /// XCDR2, and in XCDR1 at the enclosing parameter or the payload's end.
+    /// Opens the block a member check breaks out of; its contents indent one more level.
     fn emitFrameEndOpen(self: *Generator) !void {
         try self.ind();
         try self.write("        _frame: {\n");
+        self.depth += 1;
     }
 
     fn emitFrameEndCheck(self: *Generator, extra: []const u8) !void {
@@ -9141,6 +9143,7 @@ const Generator = struct {
     }
 
     fn emitFrameEndClose(self: *Generator) !void {
+        self.depth -= 1;
         try self.ind();
         try self.write("        }\n");
     }
