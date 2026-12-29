@@ -502,6 +502,12 @@ const Generator = struct {
         try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) {{ io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }}\n", .{visibility});
+        // `string<N>`: a reader can't construct a longer value, nor a writer
+        // send one; N counts bytes without the terminating NUL.
+        try self.ind();
+        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }}\n", .{visibility});
+        try self.ind();
+        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) {{ if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) {{ io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }}\n", .{visibility});
     }
@@ -2870,7 +2876,7 @@ const Generator = struct {
                     try self.print("{s}{{ String _keyString = {s};\n", .{ extra, access });
                     try self.ind();
                     if (tr == .wstring) {
-                        if (bound) |n| try self.print("{s}  if (_keyString.length() > {d}) throw new IllegalArgumentException(\"wide key exceeds bound\");\n", .{ extra, n });
+                        if (javaStringBound(bound)) |n| try self.print("{s}  if (_keyString.length() > {d}) throw new IllegalArgumentException(\"wide key exceeds bound\");\n", .{ extra, n });
                         try self.print("{s}  if (_keyString.length() > Integer.MAX_VALUE / 2) throw new IllegalArgumentException(\"wide key length overflow\");\n", .{extra});
                         try self.ind();
                         try self.print("{s}  _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(_keyString.length() * 2);\n", .{extra});
@@ -2879,7 +2885,7 @@ const Generator = struct {
                     } else {
                         try self.print("{s}  byte[] _keyBytes = _keyString.getBytes(java.nio.charset.StandardCharsets.UTF_8);\n", .{extra});
                         try self.ind();
-                        if (bound) |n| try self.print("{s}  if (_keyBytes.length > {d}) throw new IllegalArgumentException(\"string key exceeds bound\");\n", .{ extra, n });
+                        if (javaStringBound(bound)) |n| try self.print("{s}  if (_keyBytes.length > {d}) throw new IllegalArgumentException(\"string key exceeds bound\");\n", .{ extra, n });
                         try self.print("{s}  if (_keyBytes.length == Integer.MAX_VALUE) throw new IllegalArgumentException(\"string key length overflow\");\n", .{extra});
                         try self.ind();
                         try self.print("{s}  _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(_keyBytes.length + 1); _buf.put(_keyBytes); _buf.put((byte)0);\n", .{extra});
@@ -2889,7 +2895,7 @@ const Generator = struct {
                     return;
                 }
                 if (tr == .wstring) {
-                    if (bound) |n| {
+                    if (javaStringBound(bound)) |n| {
                         try self.ind();
                         try self.print("{s}if ({s}.length() > {d}) throw new IllegalArgumentException(\"wide string exceeds bound\");\n", .{ extra, access, n });
                     }
@@ -2898,7 +2904,9 @@ const Generator = struct {
                     return;
                 }
                 try self.ind();
-                try self.print(
+                if (javaStringBound(bound)) |n| {
+                    try self.print("{s}_cdrWriteString(_buf, _cdrBase, {s}, {d});\n", .{ extra, access, n });
+                } else try self.print(
                     "{s}_cdrWriteString(_buf, _cdrBase, {s});\n",
                     .{ extra, access },
                 );
@@ -3041,16 +3049,18 @@ const Generator = struct {
             .wstring => |bound| {
                 try self.ind();
                 try self.print("{s}{{ String _wide = _cdrReadWstring(_buf, _cdrBase);\n", .{extra});
-                if (bound) |n| {
+                if (javaStringBound(bound)) |n| {
                     try self.ind();
                     try self.print("{s}  if (_wide.length() > {d}) throw new IllegalArgumentException(\"wide string exceeds bound\");\n", .{ extra, n });
                 }
                 try self.ind();
                 try self.print("{s}  {s} = _wide; }}\n", .{ extra, out_expr });
             },
-            .string => {
+            .string => |bound| {
                 try self.ind();
-                try self.print(
+                if (javaStringBound(bound)) |n| {
+                    try self.print("{s}{s} = _cdrReadString(_buf, _cdrBase, {d});\n", .{ extra, out_expr, n });
+                } else try self.print(
                     "{s}{s} = _cdrReadString(_buf, _cdrBase);\n",
                     .{ extra, out_expr },
                 );
@@ -3102,12 +3112,13 @@ const Generator = struct {
                     defer self.alloc.free(e_java);
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(e.annotations), extra);
-                    try self.print("{s} = {s}.valueOf((int) {s});\n", .{ out_expr, e_java, enumGetExpr(e.annotations) });
+                    try self.print("{s} = {s}.valueOf({s});\n", .{ out_expr, e_java, enumIntExpr(e.annotations) });
                 },
                 .bitmask => |bm| {
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(bm.annotations), extra);
-                    try self.print("{s} = ({s}) {s};\n", .{ out_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations) });
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
+                    try self.print("{s} = ({s}) ({s} & 0x{x}L);\n", .{ out_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -3209,9 +3220,11 @@ const Generator = struct {
             .wstring => {
                 try self.emitSequenceElemDeserializeViaTemp(elem_tr, seq_expr, extra);
             },
-            .string => {
+            .string => |bound| {
                 try self.ind();
-                try self.print(
+                if (javaStringBound(bound)) |n| {
+                    try self.print("{s}{s}.add(_cdrReadString(_buf, _cdrBase, {d}));\n", .{ extra, seq_expr, n });
+                } else try self.print(
                     "{s}{s}.add(_cdrReadString(_buf, _cdrBase));\n",
                     .{ extra, seq_expr },
                 );
@@ -3222,12 +3235,12 @@ const Generator = struct {
                     defer self.alloc.free(e_java);
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(e.annotations), extra);
-                    try self.print("{s}.add({s}.valueOf((int) {s}));\n", .{ seq_expr, e_java, enumGetExpr(e.annotations) });
+                    try self.print("{s}.add({s}.valueOf({s}));\n", .{ seq_expr, e_java, enumIntExpr(e.annotations) });
                 },
                 .bitmask => |bm| {
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(bm.annotations), extra);
-                    try self.print("{s}.add(({s}) {s});\n", .{ seq_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations) });
+                    try self.print("{s}.add(({s}) ({s} & 0x{x}L));\n", .{ seq_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -3984,6 +3997,25 @@ fn enumGetExpr(ann: ir.EnumAnnotations) []const u8 {
         4 => "_buf.getInt()",
         else => "_buf.getLong()",
     };
+}
+
+/// A received enum value as the `int` its `valueOf` takes. An 8-byte value
+/// outside `int`'s range names no enumerator, so it is clamped to one that
+/// doesn't rather than cut to its low bits, which might.
+fn enumIntExpr(ann: ir.EnumAnnotations) []const u8 {
+    return switch (enumWireBytes(ann)) {
+        1 => "(int) (_buf.get() & 0xFF)",
+        2 => "(int) (_buf.getShort() & 0xFFFF)",
+        4 => "(int) _buf.getInt()",
+        else => "(int) Math.max(-1L, Math.min(_buf.getLong(), (long) Integer.MAX_VALUE))",
+    };
+}
+
+/// A string bound a Java check needs: none past `int`'s range, which no Java
+/// string reaches.
+fn javaStringBound(bound: ?u64) ?u64 {
+    const n = bound orelse return null;
+    return if (n >= std.math.maxInt(i32)) null else n;
 }
 
 fn bitmaskJavaType(ann: ir.EnumAnnotations) []const u8 {
@@ -10373,6 +10405,39 @@ test "java: CDR enum field" {
     , "test", "_out.c = Color.valueOf((int) _buf.getInt());");
 }
 
+test "java: decoding keeps named bitmask bits; string<N> is bounded both ways" {
+    const alloc = testing.allocator;
+    const idl =
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\struct S { Perm p; sequence<Perm> ps; string<4> name; sequence<string<4>> names; };
+    ;
+    try testGen(alloc, idl, "test", "_out.p = (int) ((_buf.get() & 0xFF) & 0x3L);");
+    try testGen(alloc, idl, "test", "_out.ps.add((int) ((_buf.get() & 0xFF) & 0x3L));");
+    try testGen(alloc, idl, "test", "_out.name = _cdrReadString(_buf, _cdrBase, 4);");
+    try testGen(alloc, idl, "test", "_out.names.add(_cdrReadString(_buf, _cdrBase, 4));");
+    try testGen(alloc, idl, "test", "_cdrWriteString(_buf, _cdrBase, this.name, 4);");
+}
+
+test "java: an 8-byte enum value past int's range names no enumerator" {
+    try testGen(testing.allocator,
+        \\@bit_bound(64) enum Wide { A, B };
+        \\struct S { Wide e; };
+    , "test", "_out.e = Wide.valueOf((int) Math.max(-1L, Math.min(_buf.getLong(), (long) Integer.MAX_VALUE)));");
+}
+
+test "java: string bounds past int's range need no check" {
+    const alloc = testing.allocator;
+    const idl =
+        \\struct S { string<2147483648> s; wstring<2147483648> w; string<8> b; };
+    ;
+    try testGen(alloc, idl, "test", "_cdrWriteString(_buf, _cdrBase, this.s);");
+    try testGen(alloc, idl, "test", "_out.s = _cdrReadString(_buf, _cdrBase);");
+    try testGen(alloc, idl, "test", "_cdrWriteString(_buf, _cdrBase, this.b, 8);");
+    const out = try genJava(alloc, idl, .{ .input_stem = "test" });
+    defer alloc.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "2147483648") == null);
+}
+
 test "java: CDR enum and bitmask wire width follows @bit_bound" {
     // XTypes encodes enums/bitmasks in 1/2/4/8 bytes by @bit_bound; Java used
     // to write every one as a 4-byte int.
@@ -10387,7 +10452,7 @@ test "java: CDR enum and bitmask wire width follows @bit_bound" {
     try testGen(alloc, idl, "test", "_out.e = Small.valueOf((int) (_buf.get() & 0xFF));");
     try testGen(alloc, idl, "test", "_buf.put((byte)(int)(this.f));");
     try testGen(alloc, idl, "test", "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this.w));");
-    try testGen(alloc, idl, "test", "_out.fs.add((int) (_buf.get() & 0xFF));");
+    try testGen(alloc, idl, "test", "_out.fs.add((int) ((_buf.get() & 0xFF) & 0x3L));");
 }
 
 test "java: CDR no typesupport" {

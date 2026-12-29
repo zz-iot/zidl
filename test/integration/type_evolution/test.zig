@@ -25,10 +25,11 @@ fn decode(comptime T: type, comptime mode: Mode, bytes: []const u8, out: []u8) !
     if (mode == .selected) {
         try T.deserializeSelected(&reader, ~@as(T.FieldMask, 0), &v, testing.allocator);
     } else try T.deserializeInto(&v, &reader, testing.allocator);
+    // A decoded value always writes again, so an error is the decoder's.
     var w = zidl_cdr.RuntimeWriter.initFixed(out, reader.xcdr_version, .little);
-    try w.writeBytes(&.{ bytes[0], bytes[1], 0, 0 });
+    w.writeBytes(&.{ bytes[0], bytes[1], 0, 0 }) catch |err| std.debug.panic("write again: {t}", .{err});
     w.resetPayload();
-    try T.serialize(&w, v);
+    T.serialize(&w, v) catch |err| std.debug.panic("write again: {t}", .{err});
     return w.len;
 }
 
@@ -129,6 +130,17 @@ test "a missing optional is absent though a fresh value has its default" {
             try testing.expect(v.a == 7 and v.x == null and v.tail == 99);
             for (v.modes) |k| try testing.expect(k == .K1);
         }
+    }
+}
+
+test "strict validation accepts padding the options count" {
+    for ([_]u8{ 1, 2 }) |version| {
+        var buffer: [2048]u8 = undefined;
+        const row = try rowNamed("padding_final", version, &buffer);
+        var reader = try zidl_cdr.CdrReader.init(row.in);
+        var v: E.PadW = .{};
+        try E.PadW.deserializeValidated(&v, &reader, testing.allocator);
+        try testing.expect(v.a == 7 and v.o == 1);
     }
 }
 

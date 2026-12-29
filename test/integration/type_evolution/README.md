@@ -29,6 +29,11 @@ The rows cover:
 - unions with a case the reader lacks, or one that falls in its default arm;
 - trailing padding counted by the encapsulation options (§7.6.3.1.2), and options
   that claim padding an unaligned payload can't have.
+- values a reader can't construct (Table 18): an enum value or enum union
+  discriminator its enum doesn't name, and a string over its bound in a member,
+  an array, a sequence or a union arm; and bitmask bits the reader doesn't name,
+  which it drops. A writer's enum and bitmask have other names than the
+  reader's, `Wide` for `Kind`, because both versions share one IDL module.
 
 A missing member is only detectable where the writer's data ends. That's the
 DHEADER's frame in XCDR2. In XCDR1 it's the enclosing parameter's, or for a

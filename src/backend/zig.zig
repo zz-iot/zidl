@@ -1472,8 +1472,10 @@ const Generator = struct {
                         },
                         else => "readU32",
                     };
+                    const enum_type = try self.qualNameToZig(e.qualified_name);
+                    defer self.alloc.free(enum_type);
                     try self.ind();
-                    try self.print("{s}{s} = @fromBackingInt(@intCast(try reader.{s}()));\n", .{ extra, out_expr, method });
+                    try self.print("{s}{s} = try zidl_cdr.knownEnumerator({s}, try reader.{s}());\n", .{ extra, out_expr, enum_type, method });
                 },
                 else => {
                     try self.ind();
@@ -8810,8 +8812,10 @@ const Generator = struct {
                         },
                         else => "readU32",
                     };
+                    const enum_type = try self.qualNameToZig(e.qualified_name);
+                    defer self.alloc.free(enum_type);
                     try self.ind();
-                    try self.print("{s}{s} = @fromBackingInt(@intCast(try reader.{s}()));\n", .{ extra, out_expr, method });
+                    try self.print("{s}{s} = try zidl_cdr.knownEnumerator({s}, try reader.{s}());\n", .{ extra, out_expr, enum_type, method });
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -8832,8 +8836,9 @@ const Generator = struct {
                         },
                         else => "readU32",
                     };
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
                     try self.ind();
-                    try self.print("{s}{s} = try reader.{s}();\n", .{ extra, out_expr, method });
+                    try self.print("{s}{s} = (try reader.{s}()) & 0x{x};\n", .{ extra, out_expr, method, cdr_skip.bitmaskMask(bm) });
                 },
                 .union_ => {
                     const zig_type = try self.typeRefToZig(tr);
@@ -8886,8 +8891,10 @@ const Generator = struct {
                         },
                         else => "readU32",
                     };
+                    const enum_type = try self.qualNameToZig(e.qualified_name);
+                    defer self.alloc.free(enum_type);
                     try self.ind();
-                    try self.print("{s}{s}.appendAssumeCapacity(@fromBackingInt(@intCast(try reader.{s}())));\n", .{ extra, seq_expr, method });
+                    try self.print("{s}{s}.appendAssumeCapacity(try zidl_cdr.knownEnumerator({s}, try reader.{s}()));\n", .{ extra, seq_expr, enum_type, method });
                 },
                 .typedef => |t| {
                     // Scalar and aggregate typedefs append like their target;
@@ -8913,7 +8920,7 @@ const Generator = struct {
                         else => "readU32",
                     };
                     try self.ind();
-                    try self.print("{s}{s}.appendAssumeCapacity(try reader.{s}());\n", .{ extra, seq_expr, method });
+                    try self.print("{s}{s}.appendAssumeCapacity((try reader.{s}()) & 0x{x});\n", .{ extra, seq_expr, method, cdr_skip.bitmaskMask(bm) });
                 },
                 .union_ => {
                     const zig_type = try self.typeRefToZig(elem_tr);
@@ -10918,7 +10925,7 @@ test "zig_backend: union with an enum discriminator converts through the backing
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "try writer.writeU32(@backingInt(value._d));"));
-    try testing.expect(has(s, "_d = @fromBackingInt(@intCast(try reader.readU32()));"));
+    try testing.expect(has(s, "_d = try zidl_cdr.knownEnumerator("));
 }
 
 test "zig_backend: union CDR appendable adds DHEADER" {
@@ -11305,7 +11312,7 @@ test "zig_backend: serialize enum field" {
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "try writer.writeU32(@backingInt(value.c));"));
-    try testing.expect(has(s, "out.c = @fromBackingInt(@intCast(try reader.readU32()));"));
+    try testing.expect(has(s, "out.c = try zidl_cdr.knownEnumerator("));
 }
 
 test "zig_backend: serialize array field" {
@@ -11461,7 +11468,7 @@ test "zig_backend: serialize bitmask member" {
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "try writer.writeU32(value.f);"));
-    try testing.expect(has(s, "out.f = try reader.readU32();"));
+    try testing.expect(has(s, "out.f = (try reader.readU32()) & 0x3;"));
     try testing.expect(!has(s, ".serialize(writer, value.f)"));
 }
 
@@ -11473,7 +11480,7 @@ test "zig_backend: serialize bitmask<16> member uses writeU16" {
     defer out.deinit(testing.allocator);
     const s = out.items;
     try testing.expect(has(s, "try writer.writeU16(value.f);"));
-    try testing.expect(has(s, "out.f = try reader.readU16();"));
+    try testing.expect(has(s, "out.f = (try reader.readU16()) & 0x3;"));
 }
 
 test "zig_backend: union member in struct uses .serialize()/.deserializeInto()" {
@@ -11611,7 +11618,7 @@ test "zig_backend: serialize sequence of enums" {
     // Write loop: enum backing integer
     try testing.expect(has(s, "try writer.writeU32(@backingInt(_se));"));
     // Read loop: direct assignment into buffer element
-    try testing.expect(has(s, "_se.* = @fromBackingInt(@intCast(try reader.readU32()));"));
+    try testing.expect(has(s, "_se.* = try zidl_cdr.knownEnumerator("));
 }
 
 test "zig_backend: typedef needsAllocator recurses correctly" {

@@ -3042,13 +3042,20 @@ const Generator = struct {
                     const q = try self.qualifiedToRust(e.qualified_name);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(e.annotations.bit_bound);
-                    try self.printI("let {s} = {s}::from_raw(_r.{s}()? as i32);\n", .{ var_name, q, unsignedReadFn(width) });
+                    // Only one of the enumerators: a reader can't construct another
+                    // value (XTypes 1.3 Table 18). Matched before narrowing, and
+                    // inline, so enums imported from older output decode too.
+                    try self.printI("let {s} = {{ let _raw = _r.{s}()?; match _raw {{ ", .{ var_name, unsignedReadFn(width) });
+                    for (e.enumerators, 0..) |en, i| try self.print("{s}{d}", .{ if (i == 0) "" else " | ", en.value });
+                    if (e.enumerators.len > 0) try self.print(" => {s}::from_raw(_raw as i32), ", .{q});
+                    try self.print("_ => ::core::result::Result::Err(::zidl_cdr::CdrError::InvalidData)?, }} }};\n", .{});
                 },
                 .bitmask => |bm| {
                     const q = try self.qualifiedToRust(bm.qualified_name);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(bm.annotations.bit_bound);
-                    try self.printI("let {s} = {s}::from_bits(_r.{s}()?);\n", .{ var_name, q, unsignedReadFn(width) });
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
+                    try self.printI("let {s} = {s}::from_bits(_r.{s}()? & 0x{x});\n", .{ var_name, q, unsignedReadFn(width), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| try self.emitReadArray(t.type_ref, t.dimensions, var_name),
                 else => return error.UnsupportedOpaqueCdrValue,
@@ -3342,6 +3349,29 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Point") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub const HAS_KEY: bool = true;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn compute_key_hash") != null);
+}
+
+test "rust backend: decoding rejects unknown enumerators and keeps named bitmask bits" {
+    const testing = std.testing;
+    const src =
+        \\enum Color { RED, GREEN, BLUE };
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\@final struct S { Color c; Perm p; };
+    ;
+    const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "s" });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "let _raw = _r.read_u32()?; match _raw { 0 | 1 | 2 => Color::from_raw(_raw as i32), _ => ::core::result::Result::Err(::zidl_cdr::CdrError::InvalidData)?, } };") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "Perm::from_bits(_r.read_u8()? & 0x3);") != null);
+}
+
+test "rust backend: a wide enum's value is matched before it narrows" {
+    const testing = std.testing;
+    const code = try parseAndGenerateRust(testing.allocator,
+        \\@bit_bound(64) enum Wide { A, B };
+        \\@final struct S { Wide e; };
+    , .{ .input_stem = "s" });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "let _raw = _r.read_u64()?; match _raw { 0 | 1 => Wide::from_raw(_raw as i32),") != null);
 }
 
 test "rust backend: skipped imports can use older generated codecs" {

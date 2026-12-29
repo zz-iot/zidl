@@ -335,7 +335,7 @@ static int Sample_deserialize_bounded_impl(ZidlCdrReader *_r, ::Sample *_v) {
         _rc = zidl_cdr_read_primitives(_r, _v->nums.data(), _sl, 4u); if (_rc) return _rc;
     }
     _rc = zidl_cdr_read_primitives(_r, &(_v->arr)[0], 3u, 4u); if (_rc) return _rc;
-    { uint32_t _ev; _rc = zidl_cdr_read_u32(_r, &_ev); if (_rc) return _rc; _v->clr = static_cast<::Color>(_ev); }
+    { uint32_t _ev; _rc = zidl_cdr_read_u32(_r, &_ev); if (_rc) return _rc; if (_ev > 2u) return ZIDL_CDR_INVALID; _v->clr = static_cast<::Color>(_ev); }
     _rc = Point_deserialize(_r, &_v->nested);
     if (_rc) return _rc;
     return ZIDL_CDR_OK;
@@ -713,7 +713,7 @@ static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
         if (_rc) return _rc;
     }
     if (_want & (1ull << 15)) {
-        { uint32_t _ev; _rc = zidl_cdr_read_u32(_r, &_ev); if (_rc) return _rc; _v->clr = static_cast<::Color>(_ev); }
+        { uint32_t _ev; _rc = zidl_cdr_read_u32(_r, &_ev); if (_rc) return _rc; if (_ev > 2u) return ZIDL_CDR_INVALID; _v->clr = static_cast<::Color>(_ev); }
     } else {
         { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
         if (_rc) return _rc;

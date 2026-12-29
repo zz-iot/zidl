@@ -15,14 +15,19 @@ public final class EvolutionTest {
         return b;
     }
 
-    /** Decodes `bytes` as the named type, whole or selected, and writes it again with their header. */
-    static byte[] roundTrip(String name, byte[] bytes, int version, boolean selected) throws Exception {
+    /** Decodes `bytes` as the named type, whole or selected. */
+    static Object decode(String name, byte[] bytes, int version, boolean selected) throws Exception {
         ByteBuffer b = ByteBuffer.wrap(bytes).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
         b.limit(io.zidl.cdr.Cdr.payloadEnd(bytes));
         b.position(4);
-        Object o = selected
+        return selected
             ? type(name).getMethod("deserializeSelected", ByteBuffer.class, int.class, int.class, long.class).invoke(null, b, 4, version, -1L)
             : type(name).getMethod("deserializeFrom", ByteBuffer.class, int.class, int.class).invoke(null, b, 4, version);
+    }
+
+    /** Decodes `bytes` and writes the value again with their header. */
+    static byte[] roundTrip(String name, byte[] bytes, int version, boolean selected) throws Exception {
+        Object o = decode(name, bytes, version, selected);
         ByteBuffer w = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
         w.put(bytes, 0, 2);
         w.put((byte)0);
@@ -55,7 +60,7 @@ public final class EvolutionTest {
                 String mode = what + reader + " selected=" + selected;
                 if (f[5].equals("ERR")) {
                     try {
-                        roundTrip(reader, in, version, selected);
+                        decode(reader, in, version, selected);
                     } catch (InvocationTargetException e) {
                         check(e.getCause() instanceof RuntimeException, mode + ": " + e.getCause());
                         continue;
@@ -67,6 +72,18 @@ public final class EvolutionTest {
             count++;
         }
         check(count > 40, "vector count");
+        // A writer can't send a string over its bound either.
+        Object over = type("StrR").getConstructor().newInstance();
+        type("StrR").getMethod("set_s", String.class).invoke(over, "abcde");
+        for (int version = 1; version <= 2; version++) {
+            ByteBuffer w = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
+            try {
+                over.getClass().getMethod("serialize", ByteBuffer.class, int.class, int.class).invoke(over, w, 0, version);
+                throw new AssertionError("over-bound string serialized");
+            } catch (InvocationTargetException e) {
+                check(e.getCause() instanceof IllegalArgumentException, "over-bound string: " + e.getCause());
+            }
+        }
         System.out.println("type evolution Java: all checks passed");
     }
 }

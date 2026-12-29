@@ -206,7 +206,7 @@ fn main() {
         label: "hello-Ω😀".into(),
         amount: "12345678901234567890123456.78901".parse::<Fixed<31, 5>>().unwrap(),
         entity_guid: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-        state: PyFeat::Status::from_raw(777), // unknown wire enum value preserved!
+        state: PyFeat::Status::UNKNOWN,
         small: PyFeat::SmallEnum::B,
         perms: PyFeat::Perm::READ | PyFeat::Perm::EXEC,
         bit_flags: PyFeat::Bits {
@@ -233,7 +233,10 @@ fn main() {
             // Inheritance falls back to full decoding even for an empty mask.
             let mut reader = zidl_cdr::CdrReader::from_bytes(&wire).unwrap();
             assert_eq!(PyFeat::Derived::deserialize_selected(&mut reader, 0).unwrap(), sample);
-            assert_eq!(decoded.state.as_raw(), 777);
+            // A reader can't construct an enum value its type doesn't name
+            // (XTypes 1.3 Table 18), though a writer can send one.
+            let unknown = PyFeat::Derived { state: PyFeat::Status::from_raw(777), ..sample.clone() };
+            assert!(PyFeat::Derived::from_cdr(&unknown.to_cdr(ver, order).unwrap()).is_err());
 
             // Key hash & projection & checked processing parity
             let h_direct = sample.compute_key_hash().unwrap();
@@ -292,10 +295,17 @@ fn main() {
     };
     assert_eq!(eu_err.as_msg(), Some(&"boom".to_string()));
     let eu_def = PyFeat::EnumUnion {
-        d: PyFeat::Status::from_raw(99),
+        d: PyFeat::Status::UNKNOWN,
         value: PyFeat::EnumUnionValue::fallback(2.5),
     };
     assert_eq!(eu_def.as_fallback(), Some(&2.5));
+    let eu_unknown = PyFeat::EnumUnion {
+        d: PyFeat::Status::from_raw(99),
+        value: PyFeat::EnumUnionValue::fallback(2.5),
+    };
+    for ver in [XcdrVersion::Xcdr1, XcdrVersion::Xcdr2] {
+        assert!(PyFeat::EnumUnion::from_cdr(&eu_unknown.to_cdr(ver, ByteOrder::Big).unwrap()).is_err());
+    }
     for u in [eu_err, eu_def] {
         for ver in [XcdrVersion::Xcdr1, XcdrVersion::Xcdr2] {
             let bytes = u.to_cdr(ver, ByteOrder::Big).unwrap();

@@ -170,7 +170,7 @@ public class Sample implements java.io.Serializable {
         _cdrAlign(_buf, _cdrBase, 4); _buf.putFloat(this.f32_val);
         _cdrAlign(_buf, _cdrBase, _xcdrVersion == 1 ? 8 : 4); _buf.putDouble(this.f64_val);
         _cdrWriteString(_buf, _cdrBase, this.str);
-        _cdrWriteString(_buf, _cdrBase, this.bstr);
+        _cdrWriteString(_buf, _cdrBase, this.bstr, 32);
         _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(this.nums.size());
         for (Integer _e : this.nums) {
             _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(_e);
@@ -197,7 +197,7 @@ public class Sample implements java.io.Serializable {
         _cdrAlign(_buf, _cdrBase, 4); _out.f32_val = _buf.getFloat();
         _cdrAlign(_buf, _cdrBase, _xcdrVersion == 1 ? 8 : 4); _out.f64_val = _buf.getDouble();
         _out.str = _cdrReadString(_buf, _cdrBase);
-        _out.bstr = _cdrReadString(_buf, _cdrBase);
+        _out.bstr = _cdrReadString(_buf, _cdrBase, 32);
         int _n__out_nums = _cdrReadCount(_buf, _cdrBase, 2147483647);
         _out.nums = new java.util.ArrayList<>();
         for (int _i__out_nums = 0; _i__out_nums < _n__out_nums; _i__out_nums++) {
@@ -412,7 +412,7 @@ public class Sample implements java.io.Serializable {
             _cdrSkipString(_buf, _cdrBase);
         }
         if ((_want & (1L << 12)) != 0) {
-            _out.bstr = _cdrReadString(_buf, _cdrBase);
+            _out.bstr = _cdrReadString(_buf, _cdrBase, 32);
         } else {
             _cdrSkipString(_buf, _cdrBase);
         }

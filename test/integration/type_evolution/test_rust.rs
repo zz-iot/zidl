@@ -9,8 +9,9 @@ fn hex(s: &str) -> Vec<u8> {
 macro_rules! write_again {
     ($t:ty, $v:expr, $r:expr) => {{
         let mut w = CdrWriter::new($r.version(), $r.order());
-        w.write_encap(<$t>::EXTENSIBILITY)?;
-        $v.serialize(&mut w)?;
+        // A decoded value always writes again, so an error is the decoder's.
+        w.write_encap(<$t>::EXTENSIBILITY).expect("write again");
+        $v.serialize(&mut w).expect("write again");
         Ok(w.into_bytes())
     }};
 }
@@ -53,6 +54,8 @@ types!(
     MutE, MutN, MutR, MutR2, MutRD, MutW, MutWlite, MutWmu,
     PadAR selected, PadAW selected, PadW selected, SeqApp1 selected, SeqApp2 selected, SeqApp3 selected,
     UnDR selected, UnR selected, UnW selected,
+    EnW selected, EnR selected, BmW selected, BmR selected, UnKW selected, UnKR selected,
+    StrW selected, StrR selected, UnSW selected, UnSR selected,
 );
 
 fn main() {
