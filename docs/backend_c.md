@@ -337,14 +337,18 @@ fresh storage, and `Foo_apply_defaults`, which sets those members again:
 
 ```c
 void Cfg_default(Cfg *v);
-void Cfg_apply_defaults(Cfg *v);
+int Cfg_apply_defaults(Cfg *v);
 ```
+
+`Foo_apply_defaults` returns `ZIDL_CDR_OVERFLOW` when it can't allocate a
+default string, and `ZIDL_CDR_OK` otherwise.
 
 A member's default is its `@default` value or, for an enum, its default
 literal: the `@default_literal` enumerator, or else the first (XTypes 1.3
 Table 9). A nested struct's members take their own defaults. For an
 `@optional` member, `Foo_apply_defaults` writes the default only when the
-presence bit is clear.
+presence bit is clear. Arrays of an enum take its default literal in each
+element.
 
 ### Members missing from a sample
 
@@ -354,8 +358,9 @@ type can leave out members (XTypes 1.3 §7.2.4.4.8). `Foo_deserialize` and the
 writer's data ends: the DHEADER's frame in XCDR2, a parameter's in a mutable
 struct, or the end of the payload for a top-level XCDR1 sample. Only members
 after the last key member may be missing; a sample without a key member is
-rejected as truncated. View strings that take a default point to a static
-literal.
+rejected as truncated. A missing `@optional` member is absent, even in a
+`Foo_default` value. `Foo_deserialize_selected` gives defaults only to the members
+it selects. View strings that take a default point to a static literal.
 
 ---
 

@@ -44,13 +44,13 @@ macro_rules! types {
 }
 
 types!(
-    App1 selected, App2 selected, App3 selected, App5 selected, AppD selected, AppN selected,
+    App1 selected, App2 selected, App3 selected, App5 selected, AppD selected, AppE selected, AppN selected,
     ArrApp1 selected, ArrApp2 selected, ArrApp3 selected, DerA selected,
     FHoldApp1 selected, FHoldApp2 selected, FHoldApp3 selected,
     HoldApp1 selected, HoldApp2 selected, HoldApp3 selected,
     MapApp1 selected, MapApp2 selected, MapApp3 selected,
     MDer, MHold1, MHold2, MHold3, MUnR selected, MUnW selected,
-    MutN, MutR, MutR2, MutRD, MutW, MutWlite, MutWmu,
+    MutE, MutN, MutR, MutR2, MutRD, MutW, MutWlite, MutWmu,
     PadAR selected, PadAW selected, PadW selected, SeqApp1 selected, SeqApp2 selected, SeqApp3 selected,
     UnDR selected, UnR selected, UnW selected,
 );

@@ -23,7 +23,16 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   Java runtime API level 5 adds `Cdr.payloadEnd`; generated key-hash and key
   projection methods from whole payloads require it.
 - **C: `Foo_deserialize` and views apply defaults themselves;** `@default` on a
-  non-optional member was already supported, and the docs now say so.
+  non-optional member was already supported, and the docs now say so. A default
+  string that can't be allocated fails the decode with `ZIDL_CDR_OVERFLOW`, and
+  `Foo_deserialize_selected` gives defaults only to the members it selects.
+- **C: `Foo_apply_defaults` returns `int`:** `ZIDL_CDR_OVERFLOW` when a default
+  string can't be allocated, which it used to skip silently. Callers that ignore
+  the result still compile.
+- **C and C++: an array of enums starts with the default literal in each
+  element,** directly or through a typedef, as the other backends already did.
+- **C++ and Zig: a missing `@optional` member is absent** after decoding, though
+  a fresh value has its `@default`.
 - **Java: a struct's array of structs, strings or enums starts with default
   elements,** as a union's did, instead of nulls that failed to serialize.
 - **Zig: a mutable struct that inherits members compiles;** its member handles

@@ -1466,6 +1466,7 @@ const Generator = struct {
             for (dims) |d| {
                 try self.print("[{d}]", .{d});
             }
+            try self.emitEnumArrayInit(type_ref, dims);
             try self.write(";\n");
         } else if (is_optional) {
             if (default_value) |dv| {
@@ -1482,9 +1483,57 @@ const Generator = struct {
         } else if (nonZeroDefaultEnumerator(type_ref)) |def| {
             // `{}` is zero, not the enum's default (XTypes 1.3 Table 9).
             try self.print("{s}{s} {s}{{{s}::{s}}};\n", .{ indent, cpp_type, name, cpp_type, def.name });
+        } else if (arrayTypedef(type_ref) != null and arrayEnumDefault(type_ref) != null) {
+            try self.print("{s}{s} {s}", .{ indent, cpp_type, name });
+            try self.emitEnumArrayInit(type_ref, &.{});
+            try self.write(";\n");
         } else {
             try self.print("{s}{s} {s}{{}};\n", .{ indent, cpp_type, name });
         }
+    }
+
+    fn arrayTypedef(type_ref: ir.TypeRef) ?*const ir.Typedef {
+        return cdr_skip.arrayTypedefOf(type_ref);
+    }
+
+    /// The enum and its non-zero default enumerator at the bottom of an array
+    /// typedef chain, or of a scalar member type.
+    fn arrayEnumDefault(type_ref: ir.TypeRef) ?struct { e: *const ir.Enum, def: *const ir.Enumerator } {
+        var elem = type_ref;
+        while (cdr_skip.arrayTypedefOf(elem)) |t| elem = t.type_ref;
+        const resolved = resolveTypeRef(elem);
+        if (resolved != .named or resolved.named != .enum_) return null;
+        const def = resolved.named.enum_.defaultEnumerator() orelse return null;
+        return if (def.value != 0) .{ .e = resolved.named.enum_, .def = def } else null;
+    }
+
+    /// `{...}` giving every element of an enum array its default literal,
+    /// which value-initialization (zero) wouldn't; nothing for other arrays.
+    fn emitEnumArrayInit(self: *Generator, type_ref: ir.TypeRef, dims: []const u64) !void {
+        const found = arrayEnumDefault(type_ref) orelse return;
+        var all = std.ArrayList(u64).empty;
+        defer all.deinit(self.alloc);
+        try all.appendSlice(self.alloc, dims);
+        var elem = type_ref;
+        while (cdr_skip.arrayTypedefOf(elem)) |t| {
+            try all.appendSlice(self.alloc, t.dimensions);
+            elem = t.type_ref;
+        }
+        const enum_type = try self.typeRefToCpp(elem);
+        defer self.alloc.free(enum_type);
+        const literal = try std.fmt.allocPrint(self.alloc, "{s}::{s}", .{ enum_type, found.def.name });
+        defer self.alloc.free(literal);
+        try self.emitEnumArrayLevel(all.items, literal);
+    }
+
+    fn emitEnumArrayLevel(self: *Generator, dims: []const u64, literal: []const u8) !void {
+        if (dims.len == 0) return self.write(literal);
+        try self.write("{");
+        for (0..dims[0]) |i| {
+            if (i > 0) try self.write(", ");
+            try self.emitEnumArrayLevel(dims[1..], literal);
+        }
+        try self.write("}");
     }
 
     /// The default enumerator of an enum member's type when its value is not
@@ -2268,6 +2317,7 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
             const absent_from = canonical.absentFrom(wire_fields);
+            if (appendable) try self.emitResetOptionals(wire_fields[absent_from..]);
             for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
                 if (appendable and k >= absent_from) try self.emitFrameEndCheck(false);
@@ -2351,6 +2401,18 @@ const CdrGenerator = struct {
     /// (XTypes 1.3 §7.2.4.4.8, Table 19).
     fn emitFrameEndCheck(self: *CdrGenerator, in_block: bool) !void {
         try self.writeI(if (in_block) "if (_r->pos >= _r->data_len) break;\n" else "if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;\n");
+    }
+
+    /// Optionals the writer's data may leave out start absent: a fresh value
+    /// engages an `@optional @default` member, and a missing one is absent
+    /// (XTypes 1.3 §7.2.4.4.8).
+    fn emitResetOptionals(self: *CdrGenerator, fields: []const canonical.Field) !void {
+        for (fields) |field| {
+            if (!field.member.annotations.is_optional) continue;
+            try self.openWireField(field, false, true);
+            try self.printI("_v->{s}.reset();\n", .{field.member.name});
+            try self.closeWireField(field, true);
+        }
     }
 
     fn hasRequiredExternal(wire_fields: []const canonical.Field) bool {
@@ -2459,6 +2521,7 @@ const CdrGenerator = struct {
 
             // Absent non-optional external members still get their values.
             const absent_from = canonical.absentFrom(wire_fields);
+            if (appendable) try self.emitResetOptionals(wire_fields[absent_from..]);
             const externals = appendable and hasRequiredExternal(wire_fields[absent_from..]);
             if (externals) {
                 try self.writeI("do {\n");
@@ -2670,6 +2733,10 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
             const absent_from = canonical.absentFromMembers(s.members);
+            // A missing optional is absent, though `{}` may engage its @default.
+            if (appendable) for (s.members[absent_from..]) |m| {
+                if (m.annotations.is_optional) try self.printI("_v->{s}.reset();\n", .{m.name});
+            };
             for (s.members, 0..) |m, idx| {
                 if (appendable and idx >= absent_from) try self.emitFrameEndCheck(false);
                 try self.printI("if (_want & (1ull << {d})) {{\n", .{idx});

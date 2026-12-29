@@ -106,6 +106,32 @@ test "readers decode their writers' values with the defaults of missing members"
     try testing.expect(count > 40);
 }
 
+fn valueOf(comptime T: type, name: []const u8, version: u8) !T {
+    var buffer: [2048]u8 = undefined;
+    const row = try rowNamed(name, version, &buffer);
+    var reader = try zidl_cdr.CdrReader.init(row.in);
+    var v: T = .{};
+    try T.deserializeInto(&v, &reader, testing.allocator);
+    return v;
+}
+
+test "a missing optional is absent though a fresh value has its default" {
+    for ([_]u8{ 1, 2 }) |version| {
+        try testing.expect((E.AppE{}).x == 7);
+        {
+            const v = try valueOf(E.AppE, "optional_and_enum_array_missing", version);
+            try testing.expect(v.a == 7 and v.x == null);
+            for (v.modes) |k| try testing.expect(k == .K1);
+            for (v.ks) |k| try testing.expect(k == .K1);
+        }
+        {
+            const v = try valueOf(E.MutE, "mutable_optional_and_enum_array_missing", version);
+            try testing.expect(v.a == 7 and v.x == null and v.tail == 99);
+            for (v.modes) |k| try testing.expect(k == .K1);
+        }
+    }
+}
+
 fn rowNamed(name: []const u8, version: u8, buffer: []u8) !Row {
     var lines = std.mem.tokenizeScalar(u8, @embedFile("vectors.txt"), '\n');
     while (lines.next()) |line| {
@@ -115,9 +141,9 @@ fn rowNamed(name: []const u8, version: u8, buffer: []u8) !Row {
     return error.NoRow;
 }
 
-fn viewOf(comptime T: type, name: []const u8, version: u8) !T.View {
-    var buffer: [2048]u8 = undefined;
-    const row = try rowNamed(name, version, &buffer);
+/// A view borrows from `buffer`, which holds the row's input.
+fn viewOf(comptime T: type, name: []const u8, version: u8, buffer: []u8) !T.View {
+    const row = try rowNamed(name, version, buffer);
     var reader = try zidl_cdr.CdrReader.init(row.in);
     var view: T.View = .{};
     try T.deserializeView(&view, &reader, testing.allocator);
@@ -126,44 +152,58 @@ fn viewOf(comptime T: type, name: []const u8, version: u8) !T.View {
 
 test "views take the same defaults" {
     for ([_]u8{ 1, 2 }) |version| {
+        var buffer: [2048]u8 = undefined;
         {
-            var v = try viewOf(E.App3, "app_missing", version);
+            var v = try viewOf(E.AppE, "optional_and_enum_array_missing", version, &buffer);
+            defer v.deinit(testing.allocator);
+            try testing.expect(v.a == 7 and v.x == null);
+            for (v.modes) |k| try testing.expect(k == .K1);
+            for (v.ks) |k| try testing.expect(k == .K1);
+        }
+        {
+            var v = try viewOf(E.MutE, "mutable_optional_and_enum_array_missing", version, &buffer);
+            defer v.deinit(testing.allocator);
+            try testing.expect(v.a == 7 and v.x == null and v.tail == 99);
+            for (v.modes) |k| try testing.expect(k == .K1);
+        }
+        {
+            var v = try viewOf(E.App3, "app_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.b == 0 and v.c == null and v.s.len == 0);
         }
         {
-            var v = try viewOf(E.AppD, "default_missing", version);
+            var v = try viewOf(E.AppD, "default_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.b == 5 and std.mem.eql(u8, v.s, "hi") and v.mode == .K1);
         }
         {
-            var v = try viewOf(E.AppN, "nested_default_missing", version);
+            var v = try viewOf(E.AppN, "nested_default_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.d.b == 5 and std.mem.eql(u8, v.d.s, "hi") and v.d.mode == .K1);
             for (v.ds) |d| try testing.expect(d.b == 5 and std.mem.eql(u8, d.s, "hi") and d.mode == .K1);
         }
         {
-            var v = try viewOf(E.MutRD, "mutable_default_missing", version);
+            var v = try viewOf(E.MutRD, "mutable_default_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.b == 5 and v.o == 7 and std.mem.eql(u8, v.s, "hi") and v.mode == .K1 and v.tail == 99);
         }
         {
-            var v = try viewOf(E.MutN, "mutable_nested_default_missing", version);
+            var v = try viewOf(E.MutN, "mutable_nested_default_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.d.b == 5 and std.mem.eql(u8, v.d.s, "hi") and v.d.mode == .K1 and v.tail == 99);
         }
         {
-            var v = try viewOf(E.DerA, "derived_missing", version);
+            var v = try viewOf(E.DerA, "derived_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v._base.a == 7 and v._base.d == 4 and v.b == 0 and v.c == 3);
         }
         {
-            var v = try viewOf(E.MHold3, "mutable_nested_missing", version);
+            var v = try viewOf(E.MHold3, "mutable_nested_missing", version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.x.a == 7 and v.x.b == 0 and v.x.s.len == 0 and v.tail == 99);
         }
         for ([_][]const u8{ "padding_missing", "padding_claimed" }) |name| {
-            var v = try viewOf(E.PadAR, name, version);
+            var v = try viewOf(E.PadAR, name, version, &buffer);
             defer v.deinit(testing.allocator);
             try testing.expect(v.a == 7 and v.o == 1 and v.p == 9);
         }

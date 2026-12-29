@@ -5450,6 +5450,7 @@ const Generator = struct {
                 try self.ind();
                 try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
             }
+            try self.emitClearOptionals(wire_fields);
             try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
@@ -5495,6 +5496,7 @@ const Generator = struct {
             }
             const absent_from = canonical.absentFrom(wire_fields);
             const framed = appendable and absent_from < wire_fields.len;
+            if (framed) try self.emitClearOptionals(wire_fields[absent_from..]);
             if (framed) try self.emitFrameEndOpen();
             for (wire_fields, 0..) |field, k| {
                 var m = field.member.*;
@@ -6260,7 +6262,12 @@ const Generator = struct {
         if (mutable) {
             // @mutable: read DHEADER for end pos, loop on EMHEADER-framed members.
             try self.emitMutableReadOpen();
-            if (wire_fields.len > 0) try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
+            if (wire_fields.len > 0) {
+                try self.ind();
+                try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
+            }
+            // Omitted optionals are absent, though their field default may be set.
+            try self.emitClearOptionals(wire_fields);
             try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
@@ -6311,6 +6318,7 @@ const Generator = struct {
             }
             const absent_from = canonical.absentFrom(wire_fields);
             const framed = appendable and absent_from < wire_fields.len;
+            if (framed) try self.emitClearOptionals(wire_fields[absent_from..]);
             if (framed) try self.emitFrameEndOpen();
 
             for (wire_fields, 0..) |field, k| {
@@ -6984,6 +6992,11 @@ const Generator = struct {
             }
             const absent_from = canonical.absentFromMembers(s.members);
             const framed = appendable and absent_from < s.members.len;
+            // A missing optional is absent, though its field default may be set.
+            if (framed) for (s.members[absent_from..]) |m| if (m.annotations.is_optional) {
+                try self.ind();
+                try self.print("        out.{s} = null;\n", .{m.name});
+            };
             if (framed) try self.emitFrameEndOpen();
             for (s.members, 0..) |m, idx| {
                 const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
@@ -9130,6 +9143,19 @@ const Generator = struct {
     /// their defaults (XTypes 1.3 §7.2.4.4.8, Table 19): the reader's type may
     /// have more members than the writer's. The frame ends at the DHEADER in
     /// XCDR2, and in XCDR1 at the enclosing parameter or the payload's end.
+    /// Optionals the writer's data may leave out start absent: an
+    /// `@optional @default` field defaults to present, and a missing one is
+    /// absent (XTypes 1.3 §7.2.4.4.8).
+    fn emitClearOptionals(self: *Generator, fields: []const canonical.Field) !void {
+        for (fields) |field| {
+            if (!field.member.annotations.is_optional) continue;
+            const path = try canonical.zigMemberPath(self.alloc, field);
+            defer self.alloc.free(path);
+            try self.ind();
+            try self.print("        out.{s} = null;\n", .{path});
+        }
+    }
+
     /// Opens the block a member check breaks out of; its contents indent one more level.
     fn emitFrameEndOpen(self: *Generator) !void {
         try self.ind();

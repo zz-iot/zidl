@@ -18,6 +18,8 @@
 #define STR_EQ(s, lit) ((s) == std::string_view(lit))
 #define STR_EMPTY(s) ((s).empty())
 #define KIND_K1 ::TypeEvolution::Kind::K1
+#define FRESH(n, v) TYPE(n) v{}
+#define OPT_ABSENT(v, m, bit) (!(v).m)
 #else
 #include "evolution.h"
 #define TYPE(n) TypeEvolution_##n
@@ -30,18 +32,20 @@
 #define STR_EQ(s, lit) ((s) != NULL && strcmp((s), (lit)) == 0)
 #define STR_EMPTY(s) ((s) == NULL || *(s) == 0)
 #define KIND_K1 TypeEvolution_Kind_K1
+#define FRESH(n, v) TYPE(n) v; TypeEvolution_##n##_default(&v)
+#define OPT_ABSENT(v, m, bit) (((v)._present & (1ull << (bit))) == 0)
 #endif
 
 /* Each reader and writer type: whether the C type has a _free, and whether it
  * has _deserialize_selected (top-level, not mutable). */
 #define TYPES(X) \
-    X(App1, 0, 1) X(App2, 0, 1) X(App3, 1, 1) X(App5, 0, 1) X(AppD, 1, 1) X(AppN, 1, 1) \
+    X(App1, 0, 1) X(App2, 0, 1) X(App3, 1, 1) X(App5, 0, 1) X(AppD, 1, 1) X(AppE, 0, 1) X(AppN, 1, 1) \
     X(ArrApp1, 0, 1) X(ArrApp2, 0, 1) X(ArrApp3, 1, 1) X(DerA, 0, 1) \
     X(FHoldApp1, 0, 1) X(FHoldApp2, 0, 1) X(FHoldApp3, 1, 1) \
     X(HoldApp1, 0, 1) X(HoldApp2, 0, 1) X(HoldApp3, 1, 1) \
     X(MapApp1, 1, 1) X(MapApp2, 1, 1) X(MapApp3, 1, 1) \
     X(MDer, 0, 0) X(MHold1, 0, 0) X(MHold2, 0, 0) X(MHold3, 1, 0) X(MUnR, 0, 1) X(MUnW, 0, 1) \
-    X(MutN, 1, 0) X(MutR, 0, 0) X(MutR2, 1, 0) X(MutRD, 1, 0) X(MutW, 1, 0) X(MutWlite, 0, 0) X(MutWmu, 0, 0) \
+    X(MutE, 0, 0) X(MutN, 1, 0) X(MutR, 0, 0) X(MutR2, 1, 0) X(MutRD, 1, 0) X(MutW, 1, 0) X(MutWlite, 0, 0) X(MutWmu, 0, 0) \
     X(PadAR, 0, 1) X(PadAW, 0, 1) X(PadW, 0, 1) X(SeqApp1, 1, 1) X(SeqApp2, 1, 1) X(SeqApp3, 1, 1) \
     X(UnDR, 1, 1) X(UnR, 1, 1) X(UnW, 1, 1)
 
@@ -167,6 +171,83 @@ static const Row *find(const char *name, int version) {
         assert(TypeEvolution_##n##_deserialize_view(&r_, &(view)) == 0); \
     } while (0)
 
+#define DECODE_OF(n, row_name, version, v) do { \
+        const Row *row_ = find(row_name, version); \
+        ZidlCdrReader r_; \
+        assert(zidl_cdr_reader_init(&r_, row_->in, row_->in_len) == 0); \
+        assert(TypeEvolution_##n##_deserialize(&r_, &(v)) == 0); \
+    } while (0)
+
+#ifndef __cplusplus
+static void *fail_alloc(void *ctx, size_t len, size_t alignment) {
+    (void)ctx; (void)len; (void)alignment;
+    return NULL;
+}
+static bool fail_resize(void *ctx, void *ptr, size_t old_len, size_t new_len, size_t alignment) {
+    (void)ctx; (void)ptr; (void)old_len; (void)new_len; (void)alignment;
+    return false;
+}
+static void no_free(void *ctx, void *ptr, size_t len, size_t alignment) {
+    (void)ctx; (void)ptr; (void)len; (void)alignment;
+}
+
+/* A default string that can't be allocated fails the decode, directly or in a
+ * nested struct, and `_apply_defaults` reports it. */
+static void check_default_allocation(void) {
+    static const ZidlAllocator failing = {NULL, fail_alloc, fail_resize, no_free};
+    zidl_cdr_set_allocator(&failing);
+    for (int version = 1; version <= 2; version++) {
+        ZidlCdrReader r;
+        const Row *row = find("default_missing", version);
+        assert(zidl_cdr_reader_init(&r, row->in, row->in_len) == 0);
+        TypeEvolution_AppD d = {0};
+        assert(TypeEvolution_AppD_deserialize(&r, &d) == ZIDL_CDR_OVERFLOW);
+        row = find("nested_default_missing", version);
+        assert(zidl_cdr_reader_init(&r, row->in, row->in_len) == 0);
+        TypeEvolution_AppN n = {0};
+        assert(TypeEvolution_AppN_deserialize(&r, &n) == ZIDL_CDR_OVERFLOW);
+    }
+    TypeEvolution_AppD d = {0};
+    assert(TypeEvolution_AppD_apply_defaults(&d) == ZIDL_CDR_OVERFLOW);
+    zidl_cdr_set_allocator(NULL);
+}
+#endif
+
+/* A fresh value (`Foo_default` in C) has the optional's @default present; a
+ * writer's sample without it leaves it absent. Enum arrays take the literal. */
+static void check_values(void) {
+    for (int version = 1; version <= 2; version++) {
+        {
+            FRESH(AppE, v);
+            assert(!OPT_ABSENT(v, x, 0));
+            DECODE_OF(AppE, "optional_and_enum_array_missing", version, v);
+            assert(v.a == 7 && OPT_ABSENT(v, x, 0));
+            for (int i = 0; i < 2; i++) assert(v.modes[i] == KIND_K1 && v.ks[i] == KIND_K1);
+        }
+        {
+            FRESH(MutE, v);
+            DECODE_OF(MutE, "mutable_optional_and_enum_array_missing", version, v);
+            assert(v.a == 7 && OPT_ABSENT(v, x, 0) && v.tail == 99);
+            for (int i = 0; i < 2; i++) assert(v.modes[i] == KIND_K1 && v.ks[i] == KIND_K1);
+        }
+#ifndef __cplusplus
+        {
+            /* Selected decoding gives defaults only to the selected members. */
+            const Row *row = find("default_missing", version);
+            ZidlCdrReader r;
+            assert(zidl_cdr_reader_init(&r, row->in, row->in_len) == 0);
+            TypeEvolution_AppD v = {0};
+            assert(TypeEvolution_AppD_deserialize_selected(&r, 1u, &v) == 0);
+            assert(v.a == 7 && v.b == 0 && v.s == NULL && v.mode == TypeEvolution_Kind_K0);
+            TypeEvolution_AppD_deinit_selected(&v, 1u);
+        }
+#endif
+    }
+#ifndef __cplusplus
+    check_default_allocation();
+#endif
+}
+
 /* Views take the same defaults for the members the writer's data leaves out. */
 static void check_views(void) {
     for (int version = 1; version <= 2; version++) {
@@ -213,6 +294,20 @@ static void check_views(void) {
             assert(v.x.a == 7 && v.x.b == 0 && STR_EMPTY(v.x.s) && v.tail == 99);
             VIEW_FREE(MHold3, &v);
         }
+        {
+            VIEW(AppE) v INIT;
+            VIEW_OF(AppE, "optional_and_enum_array_missing", version, v);
+            assert(v.a == 7 && OPT_ABSENT(v, x, 0));
+            for (int i = 0; i < 2; i++) assert(v.modes[i] == KIND_K1 && v.ks[i] == KIND_K1);
+            VIEW_FREE(AppE, &v);
+        }
+        {
+            VIEW(MutE) v INIT;
+            VIEW_OF(MutE, "mutable_optional_and_enum_array_missing", version, v);
+            assert(v.a == 7 && OPT_ABSENT(v, x, 0) && v.tail == 99);
+            for (int i = 0; i < 2; i++) assert(v.modes[i] == KIND_K1 && v.ks[i] == KIND_K1);
+            VIEW_FREE(MutE, &v);
+        }
         for (int claimed = 0; claimed < 2; claimed++) {
             VIEW(PadAR) v INIT;
             VIEW_OF(PadAR, claimed ? "padding_claimed" : "padding_missing", version, v);
@@ -226,6 +321,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     load(argv[1]);
     check_rows();
+    check_values();
     check_views();
     printf("type evolution %s: all checks passed\n",
 #ifdef __cplusplus

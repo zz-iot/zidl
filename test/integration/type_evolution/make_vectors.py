@@ -59,6 +59,8 @@ for n in '123':
     T['MapApp' + n] = Struct('final', [M('m', ('map', I32, app)), M('tail', I32)])
 T['AppD'] = AppD = Struct('appendable', [M('a', I32), M('b', I32, default=5), M('s', STR, default='hi'), M('mode', KIND)])
 T['AppN'] = Struct('appendable', [M('a', I32), M('d', AppD), M('ds', ('arr', AppD, 2))])
+KINDS = ('arr', KIND, 2)
+T['AppE'] = Struct('appendable', [M('a', I32), M('x', I32, optional=True), M('modes', KINDS), M('ks', KINDS)])
 T['MutW'] = Struct('mutable', [M('a', I32, 1), M('extra', STR, 5), M('tail', I32, 4)])
 T['MutWlite'] = Struct('mutable', [M('a', I32, 1), M('tail', I32, 4)])
 T['MutWmu'] = Struct('mutable', [M('a', I32, 1), M('mu', I32, 8, mu=True), M('tail', I32, 4)])
@@ -67,6 +69,8 @@ T['MutR2'] = Struct('mutable', [M('a', I32, 1), M('b', I32, 2), M('o', I32, 6, o
 T['MutRD'] = Struct('mutable', [M('a', I32, 1), M('b', I32, 2, default=5), M('o', U8, 3, default=7),
                                 M('s', STR, 7, default='hi'), M('mode', KIND, 10), M('tail', I32, 4)])
 T['MutN'] = Struct('mutable', [M('a', I32, 1), M('d', AppD, 2), M('tail', I32, 4)])
+T['MutE'] = Struct('mutable', [M('a', I32, 1), M('x', I32, 2, optional=True), M('modes', KINDS, 3),
+                               M('ks', KINDS, 5), M('tail', I32, 4)])
 for n in '123':
     T['MHold' + n] = Struct('mutable', [M('x', T['App' + n], 1), M('tail', I32, 2)])
 T['App5'] = Struct('appendable', [M(n, I32) for n in 'adbce'])
@@ -120,6 +124,12 @@ def primitive(t):
     return isinstance(t, tuple) and t[0] in ('i32', 'u8', 'f64', 'enum')
 
 
+def plain(t):
+    """A primitive type of §7.2.2.2: collections of them are undelimited (the
+    PARRAY/PSEQUENCE rules of §7.4.3.5), unlike collections of enums."""
+    return primitive(t) and t[0] != 'enum'
+
+
 class Wire:
     def __init__(self, version):
         self.v = version
@@ -146,7 +156,7 @@ class Wire:
 
     def framed(self, elem, body):
         """XCDR2 delimits collections of non-primitive elements (§7.4.3.5.2)."""
-        if self.v == 2 and not primitive(elem):
+        if self.v == 2 and not plain(elem):
             self.dheader(body)
         else:
             body()
@@ -195,7 +205,7 @@ class Wire:
                 for k, e in x.items():
                     self.put(t[1], k)
                     self.put(t[2], e)
-            self.framed(t[2] if primitive(t[1]) else t[1], body)
+            self.framed(t[2] if plain(t[1]) else t[1], body)
 
     def lc(self, t):
         """XCDR2 EMHEADER length codes: primitives by size, else a NEXTINT."""
@@ -300,11 +310,13 @@ case('map_extra', V2, 'MapApp2', {'m': {1: pairs[0]}, 'tail': 99}, 'MapApp1', {'
 case('map_missing', V2, 'MapApp1', {'m': {1: ones[0]}, 'tail': 99}, 'MapApp3', {'m': {1: ones[0]}, 'tail': 99})
 case('default_missing', V12, 'App1', app1, 'AppD', app1)
 case('nested_default_missing', V12, 'App1', app1, 'AppN', app1)
+case('optional_and_enum_array_missing', V12, 'App1', app1, 'AppE', app1)
 case('mutable_extra', V12, 'MutW', {'a': 7, 'extra': 'hello', 'tail': 99}, 'MutR', {'a': 7, 'tail': 99})
 mut = {'a': 7, 'tail': 99}
 case('mutable_missing', V12, 'MutWlite', mut, 'MutR2', mut)
 case('mutable_default_missing', V12, 'MutWlite', mut, 'MutRD', mut)
 case('mutable_nested_default_missing', V12, 'MutWlite', mut, 'MutN', mut)
+case('mutable_optional_and_enum_array_missing', V12, 'MutWlite', mut, 'MutE', mut)
 case('mutable_must_understand', V12, 'MutWmu', {'a': 7, 'mu': 5, 'tail': 99}, 'MutR', None)
 case('mutable_nested_extra', V12, 'MHold2', {'x': app2, 'tail': 99}, 'MHold1', {'x': app1, 'tail': 99})
 case('mutable_nested_missing', V12, 'MHold1', {'x': app1, 'tail': 99}, 'MHold3', {'x': app1, 'tail': 99})
