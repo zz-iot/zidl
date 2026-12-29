@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from decimal import Decimal
 import hashlib
 import os
@@ -163,7 +164,7 @@ def main() -> int:
         label="hello-\u2603-\U0001F600",
         amount=Decimal("-12345678901234567890123456.78901"),
         entity_guid=bytes(range(16)),
-        state=PyFeat.Status(99),  # unknown wire enum value!
+        state=PyFeat.Status.UNKNOWN,
         small=PyFeat.SmallEnum.B,
         perms=PyFeat.Perm.READ | PyFeat.Perm.EXEC,
         bit_flags=PyFeat.Bits(flag=True, mode=5, level=12, delta=-9),
@@ -176,7 +177,14 @@ def main() -> int:
             raw = sample.to_cdr(version=version, order=order)
             decoded = PyFeat.Derived.from_cdr(raw)
             assert decoded == sample
-            assert int(decoded.state) == 99
+            # A reader can't construct an enum value its type doesn't name
+            # (XTypes 1.3 Table 18), though a writer can send one.
+            unknown = dataclasses.replace(sample, state=PyFeat.Status(99))
+            try:
+                PyFeat.Derived.from_cdr(unknown.to_cdr(version=version, order=order))
+                raise AssertionError("unknown enum value decoded")
+            except zidl_cdr.CdrInvalidDataError:
+                pass
             assert str(decoded.amount) == "-12345678901234567890123456.78901"
 
             # Canonical key hash agreement across all entry points (full, from_cdr, key_only, checked).
@@ -223,8 +231,11 @@ def main() -> int:
     eu = PyFeat.EnumUnion(PyFeat.Status(77), 3.5)
     assert eu.fallback == 3.5
     for ver in (1, 2):
-        eu_dec = PyFeat.EnumUnion.from_cdr(eu.to_cdr(version=ver))
-        assert eu_dec == eu and int(eu_dec.discriminator) == 77 and eu_dec.fallback == 3.5
+        try:
+            PyFeat.EnumUnion.from_cdr(eu.to_cdr(version=ver))
+            raise AssertionError("unknown enum discriminator decoded")
+        except zidl_cdr.CdrInvalidDataError:
+            pass
 
     # Default arm setter picks an unclaimed discriminant (never an explicitly claimed label).
     eu_def = PyFeat.EnumUnion()

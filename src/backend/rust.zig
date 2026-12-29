@@ -818,6 +818,28 @@ const Generator = struct {
             try self.printI("pub const {s}: Self = Self({d});\n", .{ en_name, val });
         }
         try self.writeI("pub const fn from_raw(value: i32) -> Self { Self(value) }\n");
+        // A received value only as one of the enumerators: a reader can't
+        // construct another (XTypes 1.3 Table 18).
+        try self.writeI("pub const fn from_wire(value: i32) -> ::core::option::Option<Self> {\n");
+        self.depth += 1;
+        if (e.enumerators.len == 0) {
+            try self.writeI("let _ = value;\n");
+            try self.writeI("::core::option::Option::None\n");
+        } else {
+            try self.writeI("match value {\n");
+            self.depth += 1;
+            try self.writeI("");
+            for (e.enumerators, 0..) |en, i| {
+                const val: i32 = @bitCast(@as(u32, @truncate(en.value)));
+                try self.print("{s}{d}", .{ if (i == 0) "" else " | ", val });
+            }
+            try self.write(" => ::core::option::Option::Some(Self(value)),\n");
+            try self.writeI("_ => ::core::option::Option::None,\n");
+            self.depth -= 1;
+            try self.writeI("}\n");
+        }
+        self.depth -= 1;
+        try self.writeI("}\n");
         try self.writeI("pub const fn as_raw(self) -> i32 { self.0 }\n");
         self.depth -= 1;
         try self.writeI("}\n\n");
@@ -3042,13 +3064,14 @@ const Generator = struct {
                     const q = try self.qualifiedToRust(e.qualified_name);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(e.annotations.bit_bound);
-                    try self.printI("let {s} = {s}::from_raw(_r.{s}()? as i32);\n", .{ var_name, q, unsignedReadFn(width) });
+                    try self.printI("let {s} = {s}::from_wire(_r.{s}()? as i32).ok_or(::zidl_cdr::CdrError::InvalidData)?;\n", .{ var_name, q, unsignedReadFn(width) });
                 },
                 .bitmask => |bm| {
                     const q = try self.qualifiedToRust(bm.qualified_name);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(bm.annotations.bit_bound);
-                    try self.printI("let {s} = {s}::from_bits(_r.{s}()?);\n", .{ var_name, q, unsignedReadFn(width) });
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
+                    try self.printI("let {s} = {s}::from_bits(_r.{s}()? & 0x{x});\n", .{ var_name, q, unsignedReadFn(width), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| try self.emitReadArray(t.type_ref, t.dimensions, var_name),
                 else => return error.UnsupportedOpaqueCdrValue,
@@ -3342,6 +3365,20 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Point") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub const HAS_KEY: bool = true;") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub fn compute_key_hash") != null);
+}
+
+test "rust backend: decoding rejects unknown enumerators and keeps named bitmask bits" {
+    const testing = std.testing;
+    const src =
+        \\enum Color { RED, GREEN, BLUE };
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\@final struct S { Color c; Perm p; };
+    ;
+    const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "s" });
+    defer testing.allocator.free(code);
+    try testing.expect(std.mem.indexOf(u8, code, "0 | 1 | 2 => ::core::option::Option::Some(Self(value)),") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "Color::from_wire(_r.read_u32()? as i32).ok_or(::zidl_cdr::CdrError::InvalidData)?;") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "Perm::from_bits(_r.read_u8()? & 0x3);") != null);
 }
 
 test "rust backend: skipped imports can use older generated codecs" {

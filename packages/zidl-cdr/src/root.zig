@@ -37,6 +37,21 @@ pub const ReaderConfig = reader.ReaderConfig;
 pub const ReaderFor = reader.ReaderFor;
 pub const readSample = reader.readSample;
 
+/// The enumerator of `E` a received value names. A reader can't construct a
+/// value its enum doesn't name (XTypes 1.3 Table 18), so the sample is rejected.
+pub fn knownEnumerator(comptime E: type, raw: anytype) error{UnknownEnumerator}!E {
+    inline for (@typeInfo(E).@"enum".field_values) |value| {
+        if (raw == value) return @fromBackingInt(value);
+    }
+    return error.UnknownEnumerator;
+}
+
+test "knownEnumerator: only named values construct" {
+    const E = enum(u32) { a = 0, b = 5, _ };
+    try std.testing.expectEqual(E.b, try knownEnumerator(E, @as(u32, 5)));
+    try std.testing.expectError(error.UnknownEnumerator, knownEnumerator(E, @as(u32, 1)));
+}
+
 /// Transcode native-endian UTF-16 code units into UTF-8 bytes inside `dst`.
 /// Returns the written slice on success, or `null` if `dst` is too small or
 /// `src` contains an unpaired surrogate.

@@ -733,6 +733,18 @@ const Generator = struct {
         self.depth -= 1;
         try self.writeI("return super()._missing_(value)\n");
         self.depth -= 1;
+        // Decoding admits only the declared enumerators: a reader can't
+        // construct another value (XTypes 1.3 Table 18).
+        if (self.opts.no_typesupport) return;
+        try self.write("\n");
+        try self.writeI("@classmethod\n");
+        try self.printI("def _from_wire(cls, value: int) -> {s}:\n", .{name});
+        self.depth += 1;
+        try self.writeI("member = cls._value2member_map_.get(value)\n");
+        try self.writeI("if member is None:\n");
+        try self.printI("    raise zidl_cdr.CdrInvalidDataError(f\"no {s} enumerator has value {{value}}\")\n", .{e.name});
+        try self.writeI("return member\n");
+        self.depth -= 1;
     }
 
     // ── Bitmask ───────────────────────────────────────────────────────────────
@@ -3078,13 +3090,14 @@ const Generator = struct {
                     const q = try qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(e.annotations.bit_bound);
-                    try self.printI("{s} = {s}(_r.{s}())\n", .{ target, q, unsignedReadFn(width) });
+                    try self.printI("{s} = {s}._from_wire(_r.{s}())\n", .{ target, q, unsignedReadFn(width) });
                 },
                 .bitmask => |bm| {
                     const q = try qualifiedToPy(self.alloc, bm.qualified_name, self.opts.type_prefix, true);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(bm.annotations.bit_bound);
-                    try self.printI("{s} = {s}(_r.{s}())\n", .{ target, q, unsignedReadFn(width) });
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
+                    try self.printI("{s} = {s}(_r.{s}() & 0x{x})\n", .{ target, q, unsignedReadFn(width), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| {
                     try self.emitReadArray(t.type_ref, t.dimensions, target);
@@ -3632,6 +3645,20 @@ test "python: full typesupport emits zidl_cdr API check, codecs, and key hash" {
     try testing.expect(std.mem.indexOf(u8, out, "KEY_HASH_FORCE_MD5: ClassVar[bool] = True") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def compute_key_hash(self) -> bytes:") != null);
     try testing.expect(std.mem.indexOf(u8, out, "def process_sample_from_cdr(") != null);
+}
+
+test "python: decoding rejects unknown enumerators and keeps named bitmask bits" {
+    const src =
+        \\enum Color { RED, GREEN };
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\@final struct S { Color c; Perm p; };
+    ;
+    const out = try genPy(testing.allocator, src, .{ .input_stem = "s" });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "def _from_wire(cls, value: int) -> Color:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "raise zidl_cdr.CdrInvalidDataError(f\"no Color enumerator has value {value}\")") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.c = Color._from_wire(_r.read_u32())") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.p = Perm(_r.read_u8() & 0x3)") != null);
 }
 
 test "python: field mask limit, key bit 63 and full decode fallback" {

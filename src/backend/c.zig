@@ -3684,7 +3684,11 @@ const CdrGenerator = struct {
                     const ctype = enumCTypeName(e.annotations);
                     const enum_c = try self.prefixedCName(e.qualified_name);
                     defer self.alloc.free(enum_c);
-                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; {s} = ({s})_d_raw; }}\n", .{ ctype, suffix, lval, enum_c });
+                    // A reader can't construct a discriminator its enum doesn't name
+                    // (XTypes 1.3 Table 18).
+                    const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_d_raw");
+                    defer self.alloc.free(unknown);
+                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s} = ({s})_d_raw; }}\n", .{ ctype, suffix, unknown, lval, enum_c });
                 },
                 else => try self.printI("/* TODO: unsupported discriminant read */\n", .{}),
             },
@@ -4553,6 +4557,10 @@ const CdrGenerator = struct {
                 self.indent_depth += 1;
                 try self.printI("_rc = zidl_cdr_read_{s}(_r, &_ev);\n", .{suffix});
                 try self.emitRcCheck();
+                const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_ev");
+                defer self.alloc.free(unknown);
+                try self.printI("if ({s}) _rc = ZIDL_CDR_INVALID;\n", .{unknown});
+                try self.emitRcCheck();
                 try self.printI("{s} = _ev;\n", .{lval});
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
@@ -4561,6 +4569,9 @@ const CdrGenerator = struct {
                 const suffix = enumCStorageType(bm.annotations);
                 try self.printI("_rc = zidl_cdr_read_{s}(_r, &{s});\n", .{ suffix, lval });
                 try self.emitRcCheck();
+                const mask = try cdr_skip.bitmaskMaskLiteral(self.alloc, bm);
+                defer self.alloc.free(mask);
+                try self.printI("{s} &= {s};\n", .{ lval, mask });
             },
             .typedef => |t| {
                 if (t.dimensions.len > 0) {
@@ -7180,6 +7191,20 @@ test "c_backend: union with enum typedef discriminant CDR" {
     try testing.expect(has(s, "case Kind_A:"));
     try testing.expect(has(s, "case Kind_B:"));
     try testing.expect(!has(s, "TODO"));
+}
+
+test "c_backend cdr: decoding rejects unknown enumerators and keeps named bitmask bits" {
+    var out = try testGenCdr(
+        \\enum Dense { D0, D1 };
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\struct S { Dense d; sequence<Dense> ds; Perm p; };
+        \\union U switch (Dense) { case D0: long x; };
+    , "s");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "if (_ev > 1u) _rc = ZIDL_CDR_INVALID;"));
+    try testing.expect(has(s, "&= 0x3ull;"));
+    try testing.expect(has(s, "if (_rc) return _rc; if (_d_raw > 1u) return ZIDL_CDR_INVALID;"));
 }
 
 test "c_backend: @verbatim language=c before-declaration on struct" {

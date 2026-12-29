@@ -418,6 +418,8 @@ static int Sample_deserialize_bounded_impl(ZidlCdrReader *_r, Sample *_v) {
     { uint32_t _ev;
         _rc = zidl_cdr_read_u32(_r, &_ev);
         if (_rc) return _rc;
+        if (_ev > 2u) _rc = ZIDL_CDR_INVALID;
+        if (_rc) return _rc;
         _v->clr = _ev;
     }
     _rc = Point_deserialize(_r, &_v->nested);
@@ -764,6 +766,8 @@ static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
     if (_want & (1ull << 15)) {
         { uint32_t _ev;
             _rc = zidl_cdr_read_u32(_r, &_ev);
+            if (_rc) return _rc;
+            if (_ev > 2u) _rc = ZIDL_CDR_INVALID;
             if (_rc) return _rc;
             _v->clr = _ev;
         }

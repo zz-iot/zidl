@@ -155,6 +155,44 @@ pub fn typeRefPrimWireSize(tr: ir.TypeRef) ?usize {
     };
 }
 
+/// A C condition, over the received value `v`, true when the enum names no
+/// such value: a reader can't construct it (XTypes 1.3 Table 18). Contiguous
+/// values are a range test, others a chain of comparisons.
+pub fn enumUnknownCondition(alloc: std.mem.Allocator, e: *const ir.Enum, v: []const u8) ![]u8 {
+    if (e.enumerators.len == 0) return alloc.dupe(u8, "1");
+    var lo: u64 = std.math.maxInt(u64);
+    var hi: u64 = 0;
+    for (e.enumerators) |en| {
+        lo = @min(lo, en.value);
+        hi = @max(hi, en.value);
+    }
+    if (hi - lo + 1 == e.enumerators.len) {
+        if (lo == 0) return std.fmt.allocPrint(alloc, "{s} > {d}u", .{ v, hi });
+        return std.fmt.allocPrint(alloc, "({s} < {d}u || {s} > {d}u)", .{ v, lo, v, hi });
+    }
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(alloc);
+    try out.append(alloc, '(');
+    for (e.enumerators, 0..) |en, i| {
+        if (i > 0) try out.appendSlice(alloc, " && ");
+        try out.print(alloc, "{s} != {d}u", .{ v, en.value });
+    }
+    try out.append(alloc, ')');
+    return out.toOwnedSlice(alloc);
+}
+
+/// The bits a bitmask names: a reader keeps only those (XTypes 1.3 Table 18).
+pub fn bitmaskMask(bm: *const ir.Bitmask) u64 {
+    var mask: u64 = 0;
+    for (bm.bits) |bit| mask |= @as(u64, 1) << @intCast(bit.position);
+    return mask;
+}
+
+/// `bitmaskMask` as a C literal.
+pub fn bitmaskMaskLiteral(alloc: std.mem.Allocator, bm: *const ir.Bitmask) ![]u8 {
+    return std.fmt.allocPrint(alloc, "0x{x}ull", .{bitmaskMask(bm)});
+}
+
 pub fn enumLengthCode(bound: ?u16) u2 {
     const b = bound orelse 32;
     return if (b <= 8) 0 else if (b <= 16) 1 else if (b <= 32) 2 else 3;
@@ -656,4 +694,23 @@ pub fn closeReadWindow(self: anytype, window: ?usize) !void {
     try self.printI("_r->data_len = _read_limit_{d};\n", .{id});
     self.indent_depth -= 1;
     try self.writeI("}\n");
+}
+
+test "enumUnknownCondition: a range check for contiguous values, else one test per value" {
+    const alloc = std.testing.allocator;
+    const Case = struct { values: []const u64, want: []const u8 };
+    const cases = [_]Case{
+        .{ .values = &.{ 0, 1, 2 }, .want = "v > 2u" },
+        .{ .values = &.{ 4, 3 }, .want = "(v < 3u || v > 4u)" },
+        .{ .values = &.{ 0, 5 }, .want = "(v != 0u && v != 5u)" },
+        .{ .values = &.{}, .want = "1" },
+    };
+    for (cases) |c| {
+        var enumerators: [3]ir.Enumerator = undefined;
+        for (c.values, 0..) |value, i| enumerators[i] = .{ .name = "E", .span = undefined, .value = value, .has_explicit_value = true, .raw = &.{} };
+        const e = ir.Enum{ .name = "E", .qualified_name = "E", .span = undefined, .enumerators = enumerators[0..c.values.len], .annotations = .{} };
+        const got = try enumUnknownCondition(alloc, &e, "v");
+        defer alloc.free(got);
+        try std.testing.expectEqualStrings(c.want, got);
+    }
 }

@@ -9,6 +9,15 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **All backends: decoding rejects an enum value the reader's enum doesn't name**
+  (XTypes 1.3 Table 18), in members, arrays, sequences and union discriminators.
+  Zig reports `error.UnknownEnumerator` (from the new `zidl_cdr.knownEnumerator`),
+  C and C++ `ZIDL_CDR_INVALID`, Python `CdrInvalidDataError` (generated enums gain
+  `_from_wire`), Rust `CdrError::InvalidData` (generated enums gain `from_wire`)
+  and Java `IllegalArgumentException`, as Java already did.
+- **All backends: a decoded bitmask keeps only the bits its type names.**
+- **Java: `string<N>` is checked against its bound** when decoded and when
+  serialized, in members, arrays, sequences and union arms, as `wstring<N>` was.
 - **All backends: a reader gives the members a writer's sample leaves out their
   defaults** (XTypes 1.3 §7.2.4.4.8). This covers an appendable struct whose frame
   ends before the reader's last members, and a mutable struct without some

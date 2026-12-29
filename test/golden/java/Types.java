@@ -26,6 +26,8 @@ public class Types {
     private static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }
     private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
+    private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException("string exceeds bound"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }
+    private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     private static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) { io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }
     private static int _cdrReadFrameEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readFrameEnd(_buf, _cdrBase); }
     private static int _cdrReadCount(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readCount(_buf, _cdrBase, _bound); }
@@ -339,7 +341,7 @@ public class Types {
             _cdrAlign(_buf, _cdrBase, 4); _buf.putFloat(this.f32_val);
             _cdrAlign(_buf, _cdrBase, _xcdrVersion == 1 ? 8 : 4); _buf.putDouble(this.f64_val);
             _cdrWriteString(_buf, _cdrBase, this.str);
-            _cdrWriteString(_buf, _cdrBase, this.bstr);
+            _cdrWriteString(_buf, _cdrBase, this.bstr, 32);
             _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(this.nums.size());
             for (Integer _e : this.nums) {
                 _cdrAlign(_buf, _cdrBase, 4); _buf.putInt(_e);
@@ -366,7 +368,7 @@ public class Types {
             _cdrAlign(_buf, _cdrBase, 4); _out.f32_val = _buf.getFloat();
             _cdrAlign(_buf, _cdrBase, _xcdrVersion == 1 ? 8 : 4); _out.f64_val = _buf.getDouble();
             _out.str = _cdrReadString(_buf, _cdrBase);
-            _out.bstr = _cdrReadString(_buf, _cdrBase);
+            _out.bstr = _cdrReadString(_buf, _cdrBase, 32);
             int _n__out_nums = _cdrReadCount(_buf, _cdrBase, 2147483647);
             _out.nums = new java.util.ArrayList<>();
             for (int _i__out_nums = 0; _i__out_nums < _n__out_nums; _i__out_nums++) {
@@ -581,7 +583,7 @@ public class Types {
                 _cdrSkipString(_buf, _cdrBase);
             }
             if ((_want & (1L << 12)) != 0) {
-                _out.bstr = _cdrReadString(_buf, _cdrBase);
+                _out.bstr = _cdrReadString(_buf, _cdrBase, 32);
             } else {
                 _cdrSkipString(_buf, _cdrBase);
             }

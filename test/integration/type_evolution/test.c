@@ -47,7 +47,9 @@
     X(MDer, 0, 0) X(MHold1, 0, 0) X(MHold2, 0, 0) X(MHold3, 1, 0) X(MUnR, 0, 1) X(MUnW, 0, 1) \
     X(MutE, 0, 0) X(MutN, 1, 0) X(MutR, 0, 0) X(MutR2, 1, 0) X(MutRD, 1, 0) X(MutW, 1, 0) X(MutWlite, 0, 0) X(MutWmu, 0, 0) \
     X(PadAR, 0, 1) X(PadAW, 0, 1) X(PadW, 0, 1) X(SeqApp1, 1, 1) X(SeqApp2, 1, 1) X(SeqApp3, 1, 1) \
-    X(UnDR, 1, 1) X(UnR, 1, 1) X(UnW, 1, 1)
+    X(UnDR, 1, 1) X(UnR, 1, 1) X(UnW, 1, 1) \
+    X(EnW, 1, 1) X(EnR, 1, 1) X(BmW, 1, 1) X(BmR, 1, 1) X(UnKW, 0, 1) X(UnKR, 1, 1) \
+    X(StrW, 1, 1) X(StrR, 1, 1) X(UnSW, 1, 1) X(UnSR, 0, 1)
 
 typedef struct {
     char name[48], writer[16], reader[16];
@@ -56,7 +58,7 @@ typedef struct {
     size_t in_len, expected_len;
 } Row;
 
-static Row rows[64];
+static Row rows[256];
 static size_t row_count;
 
 static size_t hex(const char *text, uint8_t *out, size_t cap) {
@@ -74,8 +76,10 @@ static void load(const char *path) {
     FILE *f = fopen(path, "r");
     assert(f);
     static char in[1100], expected[1100];
-    while (row_count < sizeof rows / sizeof rows[0]) {
+    for (;;) {
         Row *row = &rows[row_count];
+        /* A full table would silently drop the remaining rows. */
+        assert(row_count < sizeof rows / sizeof rows[0]);
         if (fscanf(f, "%47s %d %15s %15s %1099s %1099s", row->name, &row->version, row->writer, row->reader, in, expected) != 6) break;
         row->in_len = hex(in, row->in, sizeof row->in);
         row->rejects = strcmp(expected, "ERR") == 0;

@@ -226,7 +226,7 @@ pub const Sample = struct {
             } else out.nums = .{};
         }
         try reader.readPrimitiveArray(i32, out.arr[0..]);
-        out.clr = @fromBackingInt(@intCast(try reader.readU32()));
+        out.clr = try zidl_cdr.knownEnumerator(Color, try reader.readU32());
         try Point.deserializeInto(&out.nested, reader, allocator);
     }
 
@@ -418,7 +418,7 @@ pub const Sample = struct {
             try reader.skipPrimitives(3, 4);
         }
         if (want & (1 << 15) != 0) {
-            out.clr = @fromBackingInt(@intCast(try reader.readU32()));
+            out.clr = try zidl_cdr.knownEnumerator(Color, try reader.readU32());
         } else {
             _ = try reader.readU32();
         }

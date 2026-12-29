@@ -16,13 +16,16 @@ def main() -> int:
     import zidl_cdr  # noqa: E402
     from evolution import TypeEvolution as E  # noqa: E402
 
-    def round_trip(name: str, data: bytes, selected: bool) -> bytes:
+    def decode(name: str, data: bytes, selected: bool):
         cls = getattr(E, name)
         r = zidl_cdr.CdrReader.from_bytes(data)
         if selected:
-            v = cls.deserialize_selected(r, (1 << 64) - 1)
-        else:
-            v = cls.deserialize(r)
+            return cls.deserialize_selected(r, (1 << 64) - 1), r
+        return cls.deserialize(r), r
+
+    def round_trip(name: str, data: bytes, selected: bool) -> bytes:
+        cls = getattr(E, name)
+        v, r = decode(name, data, selected)
         w = zidl_cdr.CdrWriter(version=r.version, order=r.order)
         w.write_encap_header(cls.EXTENSIBILITY)
         v.serialize(w)
@@ -41,7 +44,7 @@ def main() -> int:
             what = f"{name} v{version}: {reader} selected={selected}"
             if expected_hex == "ERR":
                 try:
-                    round_trip(reader, data, selected)
+                    decode(reader, data, selected)
                 except zidl_cdr.CdrError:
                     continue
                 raise AssertionError(f"{what} accepted")

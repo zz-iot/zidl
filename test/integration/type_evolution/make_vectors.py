@@ -90,6 +90,16 @@ for name, u in [('UnW', UW), ('UnR', UR), ('UnDR', UDR), ('MUnW', MUW), ('MUnR',
 T['PadW'] = Struct('final', [M('a', I32), M('o', U8)])
 T['PadAW'] = Struct('appendable', [M('a', I32), M('o', U8)])
 T['PadAR'] = Struct('appendable', [M('a', I32), M('o', U8), M('p', U8, default=9)])
+WIDE, BITS = ('enum', 0), ('bits',)  # A bit_bound(8) bitmask is one octet.
+for side, kind, bits in [('W', WIDE, BITS), ('R', KIND, BITS)]:
+    T['En' + side] = Struct('appendable', [M('k', kind), M('ks', ('arr', kind, 2)), M('kseq', ('seq', kind)), M('tail', I32)])
+    T['Bm' + side] = Struct('appendable', [M('m', bits), M('ms', ('arr', bits, 2)), M('mseq', ('seq', bits)), M('tail', I32)])
+    T['StrW' if side == 'W' else 'StrR'] = Struct('appendable', [M('s', STR), M('ss', ('seq', STR)), M('sa', ('arr', STR, 2)), M('tail', I32)])
+# Union arms by label; the discriminator is encoded as its 32-bit value.
+T['UnKW'] = Struct('appendable', [M('u', Union('appendable', {0: ('x', I32), 2: ('z', I32)})), M('tail', I32)])
+T['UnKR'] = Struct('appendable', [M('u', Union('appendable', {0: ('x', I32), 1: ('y', STR)})), M('tail', I32)])
+for side in 'WR':
+    T['UnS' + side] = Struct('appendable', [M('u', Union('appendable', {1: ('s', STR), 2: ('x', I32)})), M('tail', I32)])
 
 
 def default(t):
@@ -98,7 +108,7 @@ def default(t):
         return {m.name: (None if m.optional else m.default if m.default is not None else default(m.t)) for m in t.members}
     if isinstance(t, Union):
         return None  # Never left out in these rows.
-    return {'i32': 0, 'u8': 0, 'f64': 0.0, 'str': '', 'enum': t[-1], 'seq': [], 'map': {}}.get(t[0]) \
+    return {'i32': 0, 'u8': 0, 'f64': 0.0, 'str': '', 'enum': t[-1], 'bits': 0, 'seq': [], 'map': {}}.get(t[0]) \
         if t[0] != 'arr' else [default(t[1]) for _ in range(t[2])]
 
 
@@ -123,13 +133,14 @@ def value(t, given):
 
 
 def primitive(t):
-    return isinstance(t, tuple) and t[0] in ('i32', 'u8', 'f64', 'enum')
+    return isinstance(t, tuple) and t[0] in ('i32', 'u8', 'f64', 'enum', 'bits')
 
 
 def plain(t):
     """A primitive type of §7.2.2.2: collections of them are undelimited (the
-    PARRAY/PSEQUENCE rules of §7.4.3.5), unlike collections of enums."""
-    return primitive(t) and t[0] != 'enum'
+    PARRAY/PSEQUENCE rules of §7.4.3.5), unlike collections of enums and
+    bitmasks."""
+    return primitive(t) and t[0] not in ('enum', 'bits')
 
 
 class Wire:
@@ -186,7 +197,7 @@ class Wire:
         if kind == 'i32':
             self.align(4)
             self.data += struct.pack('<i', x)
-        elif kind == 'u8':
+        elif kind in ('u8', 'bits'):
             self.u(x, 1)
         elif kind == 'enum':
             self.u(x, 4)
@@ -212,7 +223,7 @@ class Wire:
     def lc(self, t):
         """XCDR2 EMHEADER length codes: primitives by size, else a NEXTINT."""
         if primitive(t):
-            return {'u8': 0, 'i32': 2, 'enum': 2, 'f64': 3}[t[0]]
+            return {'u8': 0, 'bits': 0, 'i32': 2, 'enum': 2, 'f64': 3}[t[0]]
         return None
 
     def mutable(self, members):
@@ -338,4 +349,22 @@ for v in V12:
     unpadded = bytearray.fromhex(encode('PadAW', pad, v))
     unpadded[3] = 3
     rows.append(f'padding_claimed {v} PadAW PadAR {unpadded.hex()} {encode("PadAR", pad, v)}')
+# Values the reader can't construct (Table 18) reject the sample; bitmask
+# bits it doesn't name are dropped.
+en = {'k': 1, 'ks': [0, 1], 'kseq': [1, 0], 'tail': 99}
+case('enum_known', V12, 'EnW', en, 'EnR', en)
+case('enum_unknown', V12, 'EnW', {**en, 'k': 2}, 'EnR', None)
+case('enum_array_unknown', V12, 'EnW', {**en, 'ks': [1, 2]}, 'EnR', None)
+case('enum_sequence_unknown', V12, 'EnW', {**en, 'kseq': [2]}, 'EnR', None)
+case('bitmask_unknown_bits', V12, 'BmW', {'m': 7, 'ms': [5, 4], 'mseq': [6], 'tail': 99},
+     'BmR', {'m': 3, 'ms': [1, 0], 'mseq': [2], 'tail': 99})
+case('union_enum_discriminator_known', V12, 'UnKW', {'u': (0, 5), 'tail': 99}, 'UnKR', {'u': (0, 5), 'tail': 99})
+case('union_enum_discriminator_unknown', V12, 'UnKW', {'u': (2, 5), 'tail': 99}, 'UnKR', None)
+st = {'s': 'abcd', 'ss': ['ab'], 'sa': ['a', 'bcd'], 'tail': 99}
+case('string_bound_kept', V12, 'StrW', st, 'StrR', st)
+case('string_over_bound', V12, 'StrW', {**st, 's': 'abcde'}, 'StrR', None)
+case('sequence_string_over_bound', V12, 'StrW', {**st, 'ss': ['ab', 'abcde']}, 'StrR', None)
+case('array_string_over_bound', V12, 'StrW', {**st, 'sa': ['a', 'abcde']}, 'StrR', None)
+case('union_string_arm_kept', V12, 'UnSW', {'u': (1, 'abcd'), 'tail': 99}, 'UnSR', {'u': (1, 'abcd'), 'tail': 99})
+case('union_string_arm_over_bound', V12, 'UnSW', {'u': (1, 'abcde'), 'tail': 99}, 'UnSR', None)
 Path(__file__).with_name('vectors.txt').write_text('\n'.join(rows) + '\n')

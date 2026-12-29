@@ -3166,7 +3166,11 @@ const CdrGenerator = struct {
                     const ctype = enumCTypeName(e.annotations);
                     const cpp_enum = try std.fmt.allocPrint(self.alloc, "::{s}", .{e.qualified_name});
                     defer self.alloc.free(cpp_enum);
-                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; {s}->_d(static_cast<{s}>(_d_raw)); }}\n", .{ ctype, suffix, v_expr, cpp_enum });
+                    // A reader can't construct a discriminator its enum doesn't name
+                    // (XTypes 1.3 Table 18).
+                    const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_d_raw");
+                    defer self.alloc.free(unknown);
+                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s}->_d(static_cast<{s}>(_d_raw)); }}\n", .{ ctype, suffix, unknown, v_expr, cpp_enum });
                 },
                 else => try self.printI("/* TODO: unsupported discriminant read */\n", .{}),
             },
@@ -3195,7 +3199,11 @@ const CdrGenerator = struct {
                     const cpp_enum = try std.fmt.allocPrint(self.alloc, "::{s}", .{e.qualified_name});
                     defer self.alloc.free(cpp_enum);
                     try self.printI("{s} {s};\n", .{ cpp_enum, lval });
-                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; {s} = static_cast<{s}>(_d_raw); }}\n", .{ ctype, suffix, lval, cpp_enum });
+                    // A reader can't construct a discriminator its enum doesn't name
+                    // (XTypes 1.3 Table 18).
+                    const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_d_raw");
+                    defer self.alloc.free(unknown);
+                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s} = static_cast<{s}>(_d_raw); }}\n", .{ ctype, suffix, unknown, lval, cpp_enum });
                 },
                 else => try self.writeI("return ZIDL_CDR_INVALID;\n"),
             },
@@ -4084,15 +4092,20 @@ const CdrGenerator = struct {
                 const ctype = enumCTypeName(e.annotations);
                 const cpp_enum = try std.fmt.allocPrint(self.alloc, "::{s}", .{e.qualified_name});
                 defer self.alloc.free(cpp_enum);
+                const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_ev");
+                defer self.alloc.free(unknown);
                 try self.printI(
-                    "{{ {s} _ev; _rc = zidl_cdr_read_{s}(_r, &_ev); if (_rc) return _rc; {s} = static_cast<{s}>(_ev); }}\n",
-                    .{ ctype, suffix, lval, cpp_enum },
+                    "{{ {s} _ev; _rc = zidl_cdr_read_{s}(_r, &_ev); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s} = static_cast<{s}>(_ev); }}\n",
+                    .{ ctype, suffix, unknown, lval, cpp_enum },
                 );
             },
             .bitmask => |bm| {
                 const suffix = enumCStorageType(bm.annotations);
                 try self.printI("_rc = zidl_cdr_read_{s}(_r, &{s});\n", .{ suffix, lval });
                 try self.writeI("if (_rc) return _rc;\n");
+                const mask = try cdr_skip.bitmaskMaskLiteral(self.alloc, bm);
+                defer self.alloc.free(mask);
+                try self.printI("{s} &= {s};\n", .{ lval, mask });
             },
             .typedef => |t| {
                 if (t.dimensions.len > 0) {
@@ -8329,6 +8342,20 @@ test "cpp_backend: cdr enum class uses static_cast" {
     const s = out.items;
     try testing.expect(has(s, "zidl_cdr_write_u32(_w, static_cast<uint32_t>(_v->c))"));
     try testing.expect(has(s, "static_cast<::Color>(_ev)"));
+}
+
+test "cpp_backend: cdr decoding rejects unknown enumerators and keeps named bitmask bits" {
+    var out = try testGenCdr(
+        \\enum Dense { D0, D1 };
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\struct S { Dense d; sequence<Dense> ds; Perm p; };
+        \\union U switch (Dense) { case D0: long x; };
+    , "s");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "if (_rc) return _rc; if (_ev > 1u) return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(s, "&= 0x3ull;"));
+    try testing.expect(has(s, "if (_rc) return _rc; if (_d_raw > 1u) return ZIDL_CDR_INVALID;"));
 }
 
 test "cpp_backend: cdr nested struct calls serialize/deserialize by name" {

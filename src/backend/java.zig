@@ -502,6 +502,12 @@ const Generator = struct {
         try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) {{ io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }}\n", .{visibility});
+        // `string<N>`: a reader can't construct a longer value, nor a writer
+        // send one; N counts bytes without the terminating NUL.
+        try self.ind();
+        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }}\n", .{visibility});
+        try self.ind();
+        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) {{ if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) {{ io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }}\n", .{visibility});
     }
@@ -2898,7 +2904,9 @@ const Generator = struct {
                     return;
                 }
                 try self.ind();
-                try self.print(
+                if (bound) |n| {
+                    try self.print("{s}_cdrWriteString(_buf, _cdrBase, {s}, {d});\n", .{ extra, access, n });
+                } else try self.print(
                     "{s}_cdrWriteString(_buf, _cdrBase, {s});\n",
                     .{ extra, access },
                 );
@@ -3048,9 +3056,11 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}  {s} = _wide; }}\n", .{ extra, out_expr });
             },
-            .string => {
+            .string => |bound| {
                 try self.ind();
-                try self.print(
+                if (bound) |n| {
+                    try self.print("{s}{s} = _cdrReadString(_buf, _cdrBase, {d});\n", .{ extra, out_expr, n });
+                } else try self.print(
                     "{s}{s} = _cdrReadString(_buf, _cdrBase);\n",
                     .{ extra, out_expr },
                 );
@@ -3107,7 +3117,8 @@ const Generator = struct {
                 .bitmask => |bm| {
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(bm.annotations), extra);
-                    try self.print("{s} = ({s}) {s};\n", .{ out_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations) });
+                    // Only the bits the reader's bitmask names (XTypes 1.3 Table 18).
+                    try self.print("{s} = ({s}) ({s} & 0x{x}L);\n", .{ out_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -3209,9 +3220,11 @@ const Generator = struct {
             .wstring => {
                 try self.emitSequenceElemDeserializeViaTemp(elem_tr, seq_expr, extra);
             },
-            .string => {
+            .string => |bound| {
                 try self.ind();
-                try self.print(
+                if (bound) |n| {
+                    try self.print("{s}{s}.add(_cdrReadString(_buf, _cdrBase, {d}));\n", .{ extra, seq_expr, n });
+                } else try self.print(
                     "{s}{s}.add(_cdrReadString(_buf, _cdrBase));\n",
                     .{ extra, seq_expr },
                 );
@@ -3227,7 +3240,7 @@ const Generator = struct {
                 .bitmask => |bm| {
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(bm.annotations), extra);
-                    try self.print("{s}.add(({s}) {s});\n", .{ seq_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations) });
+                    try self.print("{s}.add(({s}) ({s} & 0x{x}L));\n", .{ seq_expr, bitmaskJavaType(bm.annotations), enumGetExpr(bm.annotations), cdr_skip.bitmaskMask(bm) });
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -10373,6 +10386,19 @@ test "java: CDR enum field" {
     , "test", "_out.c = Color.valueOf((int) _buf.getInt());");
 }
 
+test "java: decoding keeps named bitmask bits; string<N> is bounded both ways" {
+    const alloc = testing.allocator;
+    const idl =
+        \\@bit_bound(8) bitmask Perm { READ, WRITE };
+        \\struct S { Perm p; sequence<Perm> ps; string<4> name; sequence<string<4>> names; };
+    ;
+    try testGen(alloc, idl, "test", "_out.p = (int) ((_buf.get() & 0xFF) & 0x3L);");
+    try testGen(alloc, idl, "test", "_out.ps.add((int) ((_buf.get() & 0xFF) & 0x3L));");
+    try testGen(alloc, idl, "test", "_out.name = _cdrReadString(_buf, _cdrBase, 4);");
+    try testGen(alloc, idl, "test", "_out.names.add(_cdrReadString(_buf, _cdrBase, 4));");
+    try testGen(alloc, idl, "test", "_cdrWriteString(_buf, _cdrBase, this.name, 4);");
+}
+
 test "java: CDR enum and bitmask wire width follows @bit_bound" {
     // XTypes encodes enums/bitmasks in 1/2/4/8 bytes by @bit_bound; Java used
     // to write every one as a 4-byte int.
@@ -10387,7 +10413,7 @@ test "java: CDR enum and bitmask wire width follows @bit_bound" {
     try testGen(alloc, idl, "test", "_out.e = Small.valueOf((int) (_buf.get() & 0xFF));");
     try testGen(alloc, idl, "test", "_buf.put((byte)(int)(this.f));");
     try testGen(alloc, idl, "test", "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this.w));");
-    try testGen(alloc, idl, "test", "_out.fs.add((int) (_buf.get() & 0xFF));");
+    try testGen(alloc, idl, "test", "_out.fs.add((int) ((_buf.get() & 0xFF) & 0x3L));");
 }
 
 test "java: CDR no typesupport" {

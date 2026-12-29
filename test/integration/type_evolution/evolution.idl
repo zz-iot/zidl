@@ -71,4 +71,26 @@ module TypeEvolution {
   @final struct PadW { long a; octet o; };
   @appendable struct PadAW { long a; octet o; };
   @appendable struct PadAR { long a; octet o; @default(9) octet p; };
+
+  // A reader can't construct an enum value its type doesn't name, nor a
+  // string over its bound, and keeps only the bitmask bits it names (Table 18).
+  // The writers' types stand for later versions: their enumerators have other
+  // names only because an enum's share the module's scope.
+  enum Wide { WIDE0, WIDE1, WIDE2 };
+  @bit_bound(8) bitmask WideFlags { WF0, WF1, WF2 };
+  @bit_bound(8) bitmask Flags { F0, F1 };
+  @appendable struct EnW { Wide k; Wide ks[2]; sequence<Wide> kseq; long tail; };
+  @appendable struct EnR { Kind k; Kind ks[2]; sequence<Kind> kseq; long tail; };
+  @appendable struct BmW { WideFlags m; WideFlags ms[2]; sequence<WideFlags> mseq; long tail; };
+  @appendable struct BmR { Flags m; Flags ms[2]; sequence<Flags> mseq; long tail; };
+  @appendable union UKW switch (Wide) { case WIDE0: long x; case WIDE2: long z; };
+  @appendable union UKR switch (Kind) { case K0: long x; case K1: string y; };
+  @appendable struct UnKW { UKW u; long tail; };
+  @appendable struct UnKR { UKR u; long tail; };
+  @appendable struct StrW { string s; sequence<string> ss; string sa[2]; long tail; };
+  @appendable struct StrR { string<4> s; sequence<string<4>> ss; string<4> sa[2]; long tail; };
+  @appendable union USW switch (long) { case 1: string s; case 2: long x; };
+  @appendable union USR switch (long) { case 1: string<4> s; case 2: long x; };
+  @appendable struct UnSW { USW u; long tail; };
+  @appendable struct UnSR { USR u; long tail; };
 };

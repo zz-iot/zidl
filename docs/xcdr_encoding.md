@@ -150,6 +150,13 @@ Enums and bitmasks serialize as an unsigned integer whose width follows `@bit_bo
 1 byte for bound ≤ 8, 2 for ≤ 16, 4 for ≤ 32 (the default), 8 above that — each at its
 natural alignment.
 
+A reader can't construct an enum value its type doesn't name (XTypes 1.3 Table 18),
+so decoding one, whether a member, a collection element or a union discriminator,
+rejects the sample: `error.UnknownEnumerator` in Zig, `ZIDL_CDR_INVALID` in C and
+C++, `CdrInvalidDataError` in Python, `CdrError::InvalidData` in Rust and
+`IllegalArgumentException` in Java. A reader keeps the bitmask bits its type names
+and drops the others.
+
 ---
 
 ## Struct Encoding
