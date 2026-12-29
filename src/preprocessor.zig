@@ -988,6 +988,7 @@ pub const Preprocessor = struct {
                 // Emit a space to separate tokens around the comment
                 try self.output.append(self.allocator, ' ');
                 col += 1;
+                try self.addResumeEntry(scanner, file_index);
                 continue;
             }
 
@@ -999,8 +1000,10 @@ pub const Preprocessor = struct {
                 const id = scanner.src[id_start..scanner.pos];
 
                 if (self.macros.get(id)) |macro| {
+                    // The expansion maps to the macro's name, and what follows
+                    // to where the source resumes.
                     const repl_out_offset: u32 = @intCast(self.output.items.len);
-                    try self.addMapEntry(repl_out_offset, file_index, line_num);
+                    try self.addMapEntryAt(repl_out_offset, file_index, scanner.line, scanner.columnOf(id_start));
 
                     if (macro.params != null or macro.is_variadic) {
                         // Function-like macro: only expand if '(' follows (possibly
@@ -1019,6 +1022,7 @@ pub const Preprocessor = struct {
                         try self.expandRescan(macro.replacement, id, file_index, line_num, 0);
                         col += @intCast(macro.replacement.len); // approximate
                     }
+                    try self.addResumeEntry(scanner, file_index);
                 } else {
                     // Predefined macros.
                     if (std.mem.eql(u8, id, "__FILE__")) {
@@ -1052,6 +1056,8 @@ pub const Preprocessor = struct {
                         try self.output.appendSlice(self.allocator, id);
                         col += @intCast(id.len);
                     }
+                    // What follows a predefined macro maps to the source after it.
+                    if (isPredefinedMacro(id)) try self.addResumeEntry(scanner, file_index);
                 }
                 continue;
             }
@@ -1115,6 +1121,23 @@ pub const Preprocessor = struct {
         file_index: u32,
         line: u32,
     ) !void {
+        return self.addMapEntryAt(output_offset, file_index, line, 1);
+    }
+
+    /// Record that the output from `output_offset` on came from where
+    /// `scanner` is: after text whose expansion is longer or shorter than its
+    /// source (a macro, a comment), the source position resumes.
+    fn addResumeEntry(self: *Preprocessor, scanner: *const TextScanner, file_index: u32) !void {
+        try self.addMapEntryAt(@intCast(self.output.items.len), file_index, scanner.line, scanner.column());
+    }
+
+    fn addMapEntryAt(
+        self: *Preprocessor,
+        output_offset: u32,
+        file_index: u32,
+        line: u32,
+        column: u32,
+    ) !void {
         // Avoid duplicate entries at the same output offset.
         if (self.map_entries.items.len > 0) {
             const last = self.map_entries.items[self.map_entries.items.len - 1];
@@ -1122,14 +1145,14 @@ pub const Preprocessor = struct {
                 self.map_entries.items[self.map_entries.items.len - 1].origin = .{
                     .file_index = file_index,
                     .line = line,
-                    .column = 1,
+                    .column = column,
                 };
                 return;
             }
         }
         try self.map_entries.append(self.allocator, .{
             .output_offset = output_offset,
-            .origin = .{ .file_index = file_index, .line = line, .column = 1 },
+            .origin = .{ .file_index = file_index, .line = line, .column = column },
         });
     }
 
@@ -1313,6 +1336,16 @@ const TextScanner = struct {
         while (self.pos < self.src.len and
             (self.src[self.pos] == ' ' or self.src[self.pos] == '\t'))
             self.pos += 1;
+    }
+
+    /// The 1-based column of `pos` on its line.
+    fn columnOf(self: *const TextScanner, pos: usize) u32 {
+        const line_start = if (std.mem.lastIndexOfScalar(u8, self.src[0..pos], '\n')) |nl| nl + 1 else 0;
+        return @intCast(pos - line_start + 1);
+    }
+
+    fn column(self: *const TextScanner) u32 {
+        return self.columnOf(self.pos);
     }
 
     fn skipToEndOfLine(self: *TextScanner) void {
@@ -1508,6 +1541,21 @@ test "source map: the line after a directive is its own" {
     const out = pp.output.items;
     try t.expectEqual(@as(u32, 3), map.resolve(@intCast(std.mem.indexOf(u8, out, "struct Outer").?)).line);
     try t.expectEqual(@as(u32, 5), map.resolve(@intCast(std.mem.indexOf(u8, out, "struct Last").?)).line);
+}
+
+test "source map: text after a macro or a comment maps to its own column" {
+    var pp = Preprocessor.initWithOptions(t.allocator, .{ .context = undefined, .loadFn = undefined }, .{ .build_timestamp_seconds = 0 });
+    defer pp.deinit();
+    try pp.files.append(t.allocator, try t.allocator.dupe(u8, "top.idl"));
+    try pp.processText("#define T unsigned long long\nstruct S { T x; /* c */ Missing y; long __LINE__z; };\n", 0, "top.idl");
+    const map: SourceMap = .{ .entries = pp.map_entries.items };
+    const out = pp.output.items;
+    const src_line = "struct S { T x; /* c */ Missing y; long __LINE__z; };";
+    inline for (.{ "T", "x;", "Missing", "z;" }, .{ "unsigned", "x;", "Missing", "z;" }) |in_src, in_out| {
+        const o = map.resolve(@intCast(std.mem.indexOf(u8, out, in_out).?));
+        try t.expectEqual(@as(u32, 2), o.line);
+        try t.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src_line, in_src).? + 1)), o.column);
+    }
 }
 
 test "plain text passes through" {
