@@ -17,6 +17,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   type other than a string, sequence or map is an error, and so is a key
   discriminator (`switch (@key long)`), which isn't supported yet. Decoders still
   treat every kind as DISCARD.
+- **Semantic errors print their location** (`file.idl:3:12: error: …`), as parse
+  errors do. Plugins get the `@try_construct` kinds as `try_construct`,
+  `element_try_construct`, `key_try_construct`, `value_try_construct` and
+  `discriminant_try_construct`.
 - **All backends: decoding rejects an enum value the reader's enum doesn't name**
   (XTypes 1.3 Table 18), in members, arrays, sequences and union discriminators.
   Zig reports `error.UnknownEnumerator` (from the new `zidl_cdr.knownEnumerator`),

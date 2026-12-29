@@ -620,9 +620,7 @@ const ImportLoader = struct {
         try self.preload(resolved_path, &sub_ast, sub_az);
         try sub_az.analyze(&sub_ast);
         if (sub_az.diagnostics.items.len > 0) {
-            for (sub_az.diagnostics.items) |diag| {
-                try stderr.print("{s}\n", .{diag.message});
-            }
+            for (sub_az.diagnostics.items) |diag| try printSemanticDiagnostic(stderr, resolved_path, diag);
             for (sub_az.diagnostics.items) |diag| {
                 if (diag.severity == .err) {
                     try stderr.flush();
@@ -734,9 +732,7 @@ fn processFile(
     try analyzer.analyze(&ast_spec);
 
     if (analyzer.diagnostics.items.len > 0) {
-        for (analyzer.diagnostics.items) |diag| {
-            try stderr.print("{s}\n", .{diag.message});
-        }
+        for (analyzer.diagnostics.items) |diag| try printSemanticDiagnostic(stderr, path, diag);
         // Check for errors (not just warnings).
         for (analyzer.diagnostics.items) |diag| {
             if (diag.severity == .err) {
@@ -1106,6 +1102,13 @@ fn fileExists(path_str: []const u8) bool {
     const io = std.Io.Threaded.global_single_threaded.io();
     std.Io.Dir.cwd().access(io, path_str, .{}) catch return false;
     return true;
+}
+
+/// A semantic diagnostic at its location, as parse errors are printed.
+fn printSemanticDiagnostic(stderr: *Io.Writer, path: []const u8, diag: zidl.semantic.Diagnostic) !void {
+    try stderr.print("{s}:{d}:{d}: {s}: {s}\n", .{
+        path, diag.span.start.line, diag.span.start.column, if (diag.severity == .err) "error" else "note", diag.message,
+    });
 }
 
 fn printPreprocessorDiagnostic(

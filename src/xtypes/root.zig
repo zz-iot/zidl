@@ -1808,8 +1808,22 @@ test "xtypes: bare @try_construct is USE_DEFAULT" {
     try testing.expectEqual(x.TRY_CONSTRUCT1, memberFlags(members[1].annotations));
 }
 
-/// The one 16-bit flags field where the minimal objects of the last
-/// declarations of `plain` and `annotated` differ, as (plain, annotated).
+/// The 16-bit flags field where objects `a` and `b` first differ, as (a, b);
+/// with `only`, the one place they differ.
+fn objectFlagsDifference(a: []const u8, b: []const u8, only: bool) ![2]u16 {
+    try testing.expectEqual(a.len, b.len);
+    // The flags tested differ in their low byte, which comes first.
+    var diff: ?usize = null;
+    for (a, b, 0..) |p, q, i| if (p != q) {
+        if (diff != null and only) return error.TestUnexpectedResult;
+        if (diff == null) diff = i;
+    };
+    const start = diff orelse return error.TestUnexpectedResult;
+    return .{ std.mem.readInt(u16, a[start..][0..2], .little), std.mem.readInt(u16, b[start..][0..2], .little) };
+}
+
+/// `objectFlagsDifference` of the minimal objects of the last declarations
+/// of `plain` and `annotated`.
 fn flagsDifference(alloc: Allocator, plain: []const u8, annotated: []const u8) ![2]u16 {
     var spec_a = try buildSpec(alloc, plain);
     defer spec_a.deinit();
@@ -1819,17 +1833,37 @@ fn flagsDifference(alloc: Allocator, plain: []const u8, annotated: []const u8) !
     defer reg_a.deinit();
     var reg_b = Registry.init(alloc);
     defer reg_b.deinit();
-    const a = (try reg_a.get(.minimal, spec_a.items[spec_a.items.len - 1].type_decl)).object;
-    const b = (try reg_b.get(.minimal, spec_b.items[spec_b.items.len - 1].type_decl)).object;
-    try testing.expectEqual(a.len, b.len);
-    // The flags tested differ in their low byte, which comes first.
-    var diff: ?usize = null;
-    for (a, b, 0..) |p, q, i| if (p != q) {
-        try testing.expectEqual(@as(?usize, null), diff);
-        diff = i;
-    };
-    const start = diff orelse return error.TestUnexpectedResult;
-    return .{ std.mem.readInt(u16, a[start..][0..2], .little), std.mem.readInt(u16, b[start..][0..2], .little) };
+    return objectFlagsDifference(
+        (try reg_a.get(.minimal, spec_a.items[spec_a.items.len - 1].type_decl)).object,
+        (try reg_b.get(.minimal, spec_b.items[spec_b.items.len - 1].type_decl)).object,
+        true,
+    );
+}
+
+test "xtypes: an annotated sequence in a component carries its element flags" {
+    // The sequence is one of the component's objects (7.3.4.9), written by
+    // writeElement rather than as a plain TypeIdentifier. The component's
+    // hash, later in the object, differs too.
+    const alloc = testing.allocator;
+    var plain = try buildSpec(alloc, "struct Rev; struct Rev { sequence<Rev> kids; };");
+    defer plain.deinit();
+    var annotated = try buildSpec(alloc, "struct Rev; struct Rev { sequence<@try_construct Rev> kids; };");
+    defer annotated.deinit();
+    const rev_a = try declNamed(&plain, "Rev");
+    const rev_b = try declNamed(&annotated, "Rev");
+    var reg_a = Registry.init(alloc);
+    defer reg_a.deinit();
+    var reg_b = Registry.init(alloc);
+    defer reg_b.deinit();
+    inline for (.{ Equivalence.minimal, Equivalence.complete }) |eq| {
+        _ = try reg_a.get(eq, rev_a);
+        _ = try reg_b.get(eq, rev_b);
+        try testing.expectEqual([2]u16{ x.TRY_CONSTRUCT1, x.TRY_CONSTRUCT2 }, try objectFlagsDifference(
+            anonEntry(&reg_a, eq, &rev_a.struct_.members[0]).?.object,
+            anonEntry(&reg_b, eq, &rev_b.struct_.members[0]).?.object,
+            false,
+        ));
+    }
 }
 
 test "xtypes: @try_construct sets element, key, value and discriminator flags" {

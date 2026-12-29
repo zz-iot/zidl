@@ -1493,6 +1493,8 @@ const Builder = struct {
                 try raw.append(self.alloc, .{ .name = try self.alloc.dupe(u8, name), .span = a.span, .params = try extractAnnotationParams(self.alloc, &a.params) });
             } else if (std.ascii.eqlIgnoreCase(name, "try_construct")) {
                 result.try_construct = try tryConstructParam(&a.params);
+                // Kept raw too, as plugins have always seen it.
+                try raw.append(self.alloc, .{ .name = try self.alloc.dupe(u8, name), .span = a.span, .params = try extractAnnotationParams(self.alloc, &a.params) });
             } else if (std.ascii.eqlIgnoreCase(name, "pl_repeated")) {
                 result.is_pl_repeated = true;
             } else if (std.ascii.eqlIgnoreCase(name, "default")) {

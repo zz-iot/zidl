@@ -135,6 +135,7 @@ Backends read the typed fields; they never see these as `RawAnnotation`:
 | `@optional` | `MemberAnnotations.is_optional` |
 | `@external` | `MemberAnnotations.is_external` |
 | `@must_understand` | `MemberAnnotations.must_understand` |
+| `@try_construct` | `MemberAnnotations.try_construct` (also kept raw), `TypeRef.sequence.element_try_construct`, `TypeRef.map.key_try_construct` / `.value_try_construct`, `Union.discriminant_try_construct`; plugins get the same names |
 | `@id` | `MemberAnnotations.id` |
 | `@bound` (on sequence members) | `TypeRef.sequence.bound` |
 | `@max` (on string/wstring) | `TypeRef.string` / `.wstring` bound |

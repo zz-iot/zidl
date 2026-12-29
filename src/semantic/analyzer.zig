@@ -360,6 +360,94 @@ pub const Analyzer = struct {
         );
     }
 
+    // ---- @try_construct (XTypes 1.3 §7.2.2.7, §7.3.1.2.1.12) ---------------
+
+    const TryConstructKind = enum { discard, use_default, trim };
+
+    /// The kind `a` names (the bare form is USE_DEFAULT), or null after
+    /// reporting an invalid one.
+    fn tryConstructKind(self: *Analyzer, a: *const ast.AnnotationAppl) !?TryConstructKind {
+        const expr = ast.annotationValue(a) orelse return .use_default;
+        const text: ?[]const u8 = switch (expr.*) {
+            .scoped_name => |*sn| sn.parts[sn.parts.len - 1],
+            .literal => |*lit| if (lit.value == .string) lit.value.string else null,
+            else => null,
+        };
+        if (text) |t| {
+            if (std.ascii.eqlIgnoreCase(t, "DISCARD")) return .discard;
+            if (std.ascii.eqlIgnoreCase(t, "USE_DEFAULT")) return .use_default;
+            if (std.ascii.eqlIgnoreCase(t, "TRIM")) return .trim;
+        }
+        try self.addDiag(.invalid_annotation, a.span, "@try_construct takes DISCARD, USE_DEFAULT or TRIM", .{});
+        return null;
+    }
+
+    /// Whether `ts` may be a string, sequence or map, the types TRIM applies
+    /// to (Table 11). An alias the IR builder resolves is checked there.
+    fn maybeTrimmable(self: *Analyzer, ts: *const ast.TypeSpec) !bool {
+        return switch (ts.*) {
+            .base => false,
+            .template => |*t| t.* != .fixed_pt,
+            .scoped_name => |*sn| blk: {
+                var sym = lookupScopedQuiet(sn, self.currentScope(), self.global_scope) orelse break :blk true;
+                var hops: usize = 0;
+                while (sym.tag == .typedef_dcl and hops < max_alias_hops) : (hops += 1) {
+                    const target = sym.alias_of orelse break;
+                    sym = lookupScopedQuiet(target, sym.alias_scope.?, self.global_scope) orelse break :blk true;
+                }
+                break :blk sym.tag == .typedef_dcl;
+            },
+        };
+    }
+
+    fn checkTrim(self: *Analyzer, a: *const ast.AnnotationAppl, ts: *const ast.TypeSpec, what: []const u8) !void {
+        if (!try self.maybeTrimmable(ts)) try self.addDiag(
+            .invalid_annotation,
+            a.span,
+            "@try_construct(TRIM) applies only to a string, sequence or map, not to {s} of this type (XTypes 1.3 Table 11)",
+            .{what},
+        );
+    }
+
+    fn checkMemberTryConstruct(self: *Analyzer, annotations: []const ast.AnnotationAppl, ts: *const ast.TypeSpec, declarators: []const ast.Declarator) !void {
+        for (annotations) |*a| {
+            if (!std.ascii.eqlIgnoreCase(a.name.parts[a.name.parts.len - 1], "try_construct")) continue;
+            if (try self.tryConstructKind(a) != .trim) continue;
+            try self.checkTrim(a, ts, "a member");
+            for (declarators) |*d| if (d.* != .simple) {
+                try self.addDiag(.invalid_annotation, a.span, "@try_construct(TRIM) can't trim an array (XTypes 1.3 Table 11)", .{});
+                break;
+            };
+        }
+    }
+
+    /// A sequence's element or a map's key or value takes only `@try_construct`.
+    fn checkElementAnnotations(self: *Analyzer, annotations: []const ast.AnnotationAppl, ts: *const ast.TypeSpec, what: []const u8) !void {
+        for (annotations) |*a| {
+            const name = a.name.parts[a.name.parts.len - 1];
+            if (!std.ascii.eqlIgnoreCase(name, "try_construct")) {
+                try self.addDiag(.invalid_annotation, a.span, "@{s} can't annotate {s}; only @try_construct can", .{ name, what });
+                continue;
+            }
+            if (try self.tryConstructKind(a) == .trim) try self.checkTrim(a, ts, what);
+        }
+    }
+
+    /// A union's discriminator takes only `@try_construct`, and not TRIM;
+    /// a key discriminator isn't supported yet.
+    fn checkDiscriminatorAnnotations(self: *Analyzer, annotations: []const ast.AnnotationAppl) !void {
+        for (annotations) |*a| {
+            const name = a.name.parts[a.name.parts.len - 1];
+            if (std.ascii.eqlIgnoreCase(name, "key")) {
+                try self.addDiag(.invalid_annotation, a.span, "a key union discriminator isn't supported yet", .{});
+            } else if (!std.ascii.eqlIgnoreCase(name, "try_construct")) {
+                try self.addDiag(.invalid_annotation, a.span, "@{s} can't annotate a union's discriminator; only @try_construct can", .{name});
+            } else if (try self.tryConstructKind(a) == .trim) {
+                try self.addDiag(.invalid_annotation, a.span, "@try_construct(TRIM) can't apply to a union's discriminator (XTypes 1.3 Table 11)", .{});
+            }
+        }
+    }
+
     /// The incomplete struct or union (one forward declared, or still being
     /// defined) that `named` is, through aliases, or null. An alias of a
     /// sequence ends at the sequence, but one of an incomplete type (or an
@@ -400,6 +488,7 @@ pub const Analyzer = struct {
         switch (tmpl.*) {
             .sequence => |*s| {
                 try self.resolveTypeSpec(s.element_type);
+                try self.checkElementAnnotations(s.element_annotations, s.element_type, "a sequence's element");
                 if (s.bound) |b| try self.resolveConstExpr(b);
             },
             .string => |*s| if (s.bound) |b| try self.resolveConstExpr(b),
@@ -411,6 +500,8 @@ pub const Analyzer = struct {
             .map => |*m| {
                 try self.resolveTypeSpec(m.key_type);
                 try self.resolveTypeSpec(m.value_type);
+                try self.checkElementAnnotations(m.key_annotations, m.key_type, "a map's key");
+                try self.checkElementAnnotations(m.value_annotations, m.value_type, "a map's value");
                 if (m.bound) |b| try self.resolveConstExpr(b);
             },
         }
@@ -657,6 +748,7 @@ pub const Analyzer = struct {
                 defer self.popScope();
                 for (def.members) |*member| {
                     try self.resolveMemberType(&member.type_spec, member.annotations, member.span);
+                    try self.checkMemberTryConstruct(member.annotations, &member.type_spec, member.declarators);
                     for (member.declarators) |*decl| {
                         const name = declaratorName(decl);
                         _ = try self.defineSymbol(struct_scope, .state_member, name, member.span, null);
@@ -675,6 +767,7 @@ pub const Analyzer = struct {
                 const parent = self.currentScope();
                 const union_scope = try self.openScope(parent, .union_, .union_def, def.name, def.span);
                 const discriminant = try self.resolveSwitchTypeSpec(&def.switch_type, def.span);
+                try self.checkDiscriminatorAnnotations(def.switch_annotations);
                 try self.pushScope(union_scope);
                 defer self.popScope();
                 var labels: std.AutoHashMapUnmanaged(UnionLabelKey, void) = .empty;
@@ -700,6 +793,7 @@ pub const Analyzer = struct {
                         }
                     }
                     try self.resolveMemberType(&case.type_spec, case.annotations, case.span);
+                    try self.checkMemberTryConstruct(case.annotations, &case.type_spec, (&case.declarator)[0..1]);
                     const name = declaratorName(&case.declarator);
                     _ = try self.defineSymbol(union_scope, .state_member, name, case.span, null);
                 }
@@ -2323,6 +2417,39 @@ test "analyzer: a member of an incomplete type must be @external or a sequence's
         defer a.deinit();
         try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
         try testing.expectEqual(DiagnosticKind.incomplete_member_type, a.diagnostics.items[0].kind);
+    }
+}
+
+test "analyzer: @try_construct placement and values, with locations" {
+    const ok = [_][]const u8{
+        "struct S { @try_construct(TRIM) string<4> name; @try_construct long a; @try_construct(DISCARD) long b; };",
+        "struct S { sequence<@try_construct(TRIM) string<4>, 10> q; map<@try_construct string, @try_construct(TRIM) sequence<long>> m; };",
+        "typedef string<4> S4; typedef S4 Again; struct S { @try_construct(TRIM) Again a; };",
+        "enum E { A, B }; union U switch (@try_construct(USE_DEFAULT) E) { case A: @try_construct(TRIM) string<2> s; };",
+    };
+    for (ok) |src| {
+        var a = try parseAndAnalyze(src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 0), a.diagnostics.items.len);
+    }
+    const bad = [_]struct { src: []const u8, column: u32 }{
+        .{ .src = "struct S { @try_construct(TRIM) long a; };", .column = 12 },
+        .{ .src = "struct S { @try_construct(KEEP) long a; };", .column = 12 },
+        .{ .src = "struct S { @try_construct(TRIM) string<4> a[2]; };", .column = 12 },
+        .{ .src = "struct T { long x; }; struct S { @try_construct(TRIM) T held; };", .column = 34 },
+        .{ .src = "struct S { sequence<@key long> q; };", .column = 21 },
+        .{ .src = "struct S { sequence<@try_construct(TRIM) long> q; };", .column = 21 },
+        .{ .src = "struct S { map<string, @optional long> m; };", .column = 24 },
+        .{ .src = "union U switch (@key long) { case 1: long x; };", .column = 17 },
+        .{ .src = "union U switch (@optional long) { case 1: long x; };", .column = 17 },
+        .{ .src = "enum E { A }; union U switch (@try_construct(TRIM) E) { case A: long x; };", .column = 31 },
+    };
+    for (bad) |case| {
+        var a = try parseAndAnalyze(case.src, testing.allocator);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 1), a.diagnostics.items.len);
+        try testing.expectEqual(DiagnosticKind.invalid_annotation, a.diagnostics.items[0].kind);
+        try testing.expectEqual(case.column, a.diagnostics.items[0].span.start.column);
     }
 }
 
