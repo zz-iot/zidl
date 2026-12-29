@@ -482,6 +482,21 @@ const Generator = struct {
             const mutable = !self.opts.no_typesupport and itemsUseMutable(self.spec.items);
             try self.print("zidl_cdr.require_api({d})\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
         }
+        if (!self.opts.no_typesupport) {
+            // Decoding admits only an enum's declared enumerators: a reader
+            // can't construct another value (XTypes 1.3 Table 18). A module
+            // function, so enums imported from older output decode too.
+            try self.write(
+                \\
+                \\
+                \\def _zidl_known_enumerator(cls, value: int):
+                \\    member = cls._value2member_map_.get(value)
+                \\    if member is None:
+                \\        raise zidl_cdr.CdrInvalidDataError(f"no {cls.__name__} enumerator has value {value}")
+                \\    return member
+                \\
+            );
+        }
         if (self.spec.imports.len > 0) {
             try self.write("\n");
             for (self.spec.imports, 0..) |imp, idx| {
@@ -732,18 +747,6 @@ const Generator = struct {
         try self.writeI("return obj\n");
         self.depth -= 1;
         try self.writeI("return super()._missing_(value)\n");
-        self.depth -= 1;
-        // Decoding admits only the declared enumerators: a reader can't
-        // construct another value (XTypes 1.3 Table 18).
-        if (self.opts.no_typesupport) return;
-        try self.write("\n");
-        try self.writeI("@classmethod\n");
-        try self.printI("def _from_wire(cls, value: int) -> {s}:\n", .{name});
-        self.depth += 1;
-        try self.writeI("member = cls._value2member_map_.get(value)\n");
-        try self.writeI("if member is None:\n");
-        try self.printI("    raise zidl_cdr.CdrInvalidDataError(f\"no {s} enumerator has value {{value}}\")\n", .{e.name});
-        try self.writeI("return member\n");
         self.depth -= 1;
     }
 
@@ -3090,7 +3093,7 @@ const Generator = struct {
                     const q = try qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
                     defer self.alloc.free(q);
                     const width = bitBoundBytes(e.annotations.bit_bound);
-                    try self.printI("{s} = {s}._from_wire(_r.{s}())\n", .{ target, q, unsignedReadFn(width) });
+                    try self.printI("{s} = _zidl_known_enumerator({s}, _r.{s}())\n", .{ target, q, unsignedReadFn(width) });
                 },
                 .bitmask => |bm| {
                     const q = try qualifiedToPy(self.alloc, bm.qualified_name, self.opts.type_prefix, true);
@@ -3655,9 +3658,8 @@ test "python: decoding rejects unknown enumerators and keeps named bitmask bits"
     ;
     const out = try genPy(testing.allocator, src, .{ .input_stem = "s" });
     defer testing.allocator.free(out);
-    try testing.expect(std.mem.indexOf(u8, out, "def _from_wire(cls, value: int) -> Color:") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "raise zidl_cdr.CdrInvalidDataError(f\"no Color enumerator has value {value}\")") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_out.c = Color._from_wire(_r.read_u32())") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "def _zidl_known_enumerator(cls, value: int):") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out.c = _zidl_known_enumerator(Color, _r.read_u32())") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_out.p = Perm(_r.read_u8() & 0x3)") != null);
 }
 

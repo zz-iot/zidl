@@ -153,8 +153,8 @@ natural alignment.
 A reader can't construct an enum value its type doesn't name (XTypes 1.3 Table 18),
 so decoding one, whether a member, a collection element or a union discriminator,
 rejects the sample: `error.UnknownEnumerator` in Zig, `ZIDL_CDR_INVALID` in C and
-C++, `CdrInvalidDataError` in Python, `CdrError::InvalidData` in Rust and
-`IllegalArgumentException` in Java. A reader keeps the bitmask bits its type names
+C++, `CdrInvalidDataError` in Python, `CdrError::InvalidData` in Rust and a
+`RuntimeException` in Java. A reader keeps the bitmask bits its type names
 and drops the others.
 
 ---

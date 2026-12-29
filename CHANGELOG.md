@@ -12,9 +12,11 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **All backends: decoding rejects an enum value the reader's enum doesn't name**
   (XTypes 1.3 Table 18), in members, arrays, sequences and union discriminators.
   Zig reports `error.UnknownEnumerator` (from the new `zidl_cdr.knownEnumerator`),
-  C and C++ `ZIDL_CDR_INVALID`, Python `CdrInvalidDataError` (generated enums gain
-  `_from_wire`), Rust `CdrError::InvalidData` (generated enums gain `from_wire`)
-  and Java `IllegalArgumentException`, as Java already did.
+  C and C++ `ZIDL_CDR_INVALID`, Python `CdrInvalidDataError`, Rust
+  `CdrError::InvalidData` and Java a `RuntimeException`, as Java already did. Enums
+  imported from older generated output decode the same way. A Rust or Java reader
+  of a `@bit_bound` above 32 compares the whole value; Java used to narrow it to
+  `int` first.
 - **All backends: a decoded bitmask keeps only the bits its type names.**
 - **Java: `string<N>` is checked against its bound** when decoded and when
   serialized, in members, arrays, sequences and union arms, as `wstring<N>` was.
