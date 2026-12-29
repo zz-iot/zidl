@@ -637,6 +637,7 @@ const Builder = struct {
                     const entry = try self.lookupByQname(qname);
                     const p = entry.union_;
                     p.discriminant = try self.resolveSwitchTypeRef(&udef.switch_type, module_qpath);
+                    p.discriminant_try_construct = try discriminantTryConstruct(udef.switch_annotations);
                     var discriminator = p.discriminant;
                     while (discriminator == .named and discriminator.named == .typedef) {
                         discriminator = discriminator.named.typedef.type_ref;
@@ -1098,6 +1099,10 @@ const Builder = struct {
             const raw_ref = try self.resolveTypeRef(&m.type_spec, module_qpath, scope);
             const type_ref = self.applyBoundAnnotations(raw_ref, m.annotations);
             const member_anns = try self.interpretMemberAnnotations(m.annotations, scope, type_ref);
+            // Only a string, sequence or map can be trimmed, not an array of them.
+            if (member_anns.try_construct == .trim) for (m.declarators) |*decl| {
+                if (decl.* != .simple) return error.TryConstructTrimUnsupported;
+            };
             // @pl_repeated is only valid on sequence types.
             if (member_anns.is_pl_repeated) {
                 switch (type_ref) {
@@ -1132,13 +1137,15 @@ const Builder = struct {
                 try labels.append(self.alloc, try self.buildUnionLabel(lbl, scope, base));
             }
             const raw_case_ref = try self.resolveTypeRef(&uc.type_spec, module_qpath, scope);
+            const case_anns = try self.interpretMemberAnnotations(uc.annotations, scope, raw_case_ref);
+            if (case_anns.try_construct == .trim and uc.declarator != .simple) return error.TryConstructTrimUnsupported;
             try list.append(self.alloc, .{
                 .labels = try labels.toOwnedSlice(self.alloc),
                 .name = try self.alloc.dupe(u8, declaratorName(&uc.declarator)),
                 .span = uc.span,
                 .type_ref = self.applyBoundAnnotations(raw_case_ref, uc.annotations),
                 .dimensions = try self.extractDimensions(&uc.declarator, scope),
-                .annotations = try self.interpretMemberAnnotations(uc.annotations, scope, raw_case_ref),
+                .annotations = case_anns,
             });
         }
         return list.toOwnedSlice(self.alloc);
@@ -1224,7 +1231,11 @@ const Builder = struct {
                     const elem = try self.alloc.create(ir.TypeRef);
                     elem.* = try self.resolveTypeRef(st.element_type, module_qpath, scope);
                     const bound: ?u64 = if (st.bound) |b| try self.evalConstAsU64(b, scope) else null;
-                    return .{ .sequence = .{ .element = elem, .bound = bound } };
+                    return .{ .sequence = .{
+                        .element = elem,
+                        .bound = bound,
+                        .element_try_construct = try elementTryConstruct(st.element_annotations, elem.*),
+                    } };
                 },
                 .string => |*st| {
                     const bound: ?u64 = if (st.bound) |b| try self.evalConstAsU64(b, scope) else null;
@@ -1246,7 +1257,13 @@ const Builder = struct {
                     const v = try self.alloc.create(ir.TypeRef);
                     v.* = try self.resolveTypeRef(mt.value_type, module_qpath, scope);
                     const bound: ?u64 = if (mt.bound) |b| try self.evalConstAsU64(b, scope) else null;
-                    return .{ .map = .{ .key = k, .value = v, .bound = bound } };
+                    return .{ .map = .{
+                        .key = k,
+                        .value = v,
+                        .bound = bound,
+                        .key_try_construct = try elementTryConstruct(mt.key_annotations, k.*),
+                        .value_try_construct = try elementTryConstruct(mt.value_annotations, v.*),
+                    } };
                 },
             },
         }
@@ -1474,6 +1491,8 @@ const Builder = struct {
                     };
                 }
                 try raw.append(self.alloc, .{ .name = try self.alloc.dupe(u8, name), .span = a.span, .params = try extractAnnotationParams(self.alloc, &a.params) });
+            } else if (std.ascii.eqlIgnoreCase(name, "try_construct")) {
+                result.try_construct = try tryConstructParam(&a.params);
             } else if (std.ascii.eqlIgnoreCase(name, "pl_repeated")) {
                 result.is_pl_repeated = true;
             } else if (std.ascii.eqlIgnoreCase(name, "default")) {
@@ -1503,6 +1522,7 @@ const Builder = struct {
         if (result.id != null and result.hash_id != null) return error.ConflictingMemberIdAnnotations;
         // XTypes 1.3 7.2.2.4.4.4.8: key members shall never be optional.
         if (result.is_key and result.is_optional) return error.OptionalKeyMember;
+        if (result.try_construct == .trim and !trimmable(type_ref)) return error.TryConstructTrimUnsupported;
         result.raw = try raw.toOwnedSlice(self.alloc);
         return result;
     }
@@ -1512,8 +1532,17 @@ const Builder = struct {
     /// type position (XTypes identifies anonymous types by position).
     fn cloneTypeRef(self: *Builder, tr: ir.TypeRef) std.mem.Allocator.Error!ir.TypeRef {
         return switch (tr) {
-            .sequence => |sq| .{ .sequence = .{ .element = try self.cloneTypeRefPtr(sq.element), .bound = sq.bound } },
-            .map => |m| .{ .map = .{ .key = try self.cloneTypeRefPtr(m.key), .value = try self.cloneTypeRefPtr(m.value), .bound = m.bound } },
+            .sequence => |sq| blk: {
+                var copy = sq;
+                copy.element = try self.cloneTypeRefPtr(sq.element);
+                break :blk .{ .sequence = copy };
+            },
+            .map => |m| blk: {
+                var copy = m;
+                copy.key = try self.cloneTypeRefPtr(m.key);
+                copy.value = try self.cloneTypeRefPtr(m.value);
+                break :blk .{ .map = copy };
+            },
             .base, .named, .string, .wstring, .fixed_pt => tr,
         };
     }
@@ -1816,6 +1845,69 @@ fn declaratorName(d: *const ast.Declarator) []const u8 {
     };
 }
 
+/// The kind a `@try_construct` names; the bare form is USE_DEFAULT, the
+/// annotation's default (XTypes 1.3 §7.3.1.2.1.12).
+fn tryConstructParam(params: *const ast.AnnotationApplParams) !ir.TryConstruct {
+    const expr: *const ast.ConstExpr = switch (params.*) {
+        .none => return .use_default,
+        .positional => |*e| e,
+        .named => |named| blk: {
+            for (named) |*p| {
+                if (std.ascii.eqlIgnoreCase(p.name, "value")) break :blk &p.value;
+            }
+            return .use_default;
+        },
+    };
+    const text = switch (expr.*) {
+        .scoped_name => |*sn| simpleName(sn.parts),
+        .literal => |*lit| switch (lit.value) {
+            .string => |s| s,
+            else => return error.InvalidTryConstruct,
+        },
+        else => return error.InvalidTryConstruct,
+    };
+    if (std.ascii.eqlIgnoreCase(text, "DISCARD")) return .discard;
+    if (std.ascii.eqlIgnoreCase(text, "USE_DEFAULT")) return .use_default;
+    if (std.ascii.eqlIgnoreCase(text, "TRIM")) return .trim;
+    return error.InvalidTryConstruct;
+}
+
+/// TRIM applies only to strings, sequences and maps (Table 11); elsewhere
+/// it is unspecified, so zidl rejects it.
+fn trimmable(tr: ir.TypeRef) bool {
+    return switch (ir.resolveAlias(tr)) {
+        .string, .wstring, .sequence, .map => true,
+        else => false,
+    };
+}
+
+/// The `@try_construct` of a sequence element or a map key or value, the
+/// only annotation these take.
+fn elementTryConstruct(annotations: []const ast.AnnotationAppl, element: ir.TypeRef) !ir.TryConstruct {
+    var kind: ir.TryConstruct = .discard;
+    for (annotations) |*a| {
+        if (!std.ascii.eqlIgnoreCase(simpleName(a.name.parts), "try_construct")) return error.UnsupportedElementAnnotation;
+        kind = try tryConstructParam(&a.params);
+    }
+    if (kind == .trim and !trimmable(element)) return error.TryConstructTrimUnsupported;
+    return kind;
+}
+
+/// The `@try_construct` of a union discriminator. A key discriminator
+/// (`switch (@key E)`) is not supported yet.
+fn discriminantTryConstruct(annotations: []const ast.AnnotationAppl) !ir.TryConstruct {
+    var kind: ir.TryConstruct = .discard;
+    for (annotations) |*a| {
+        const name = simpleName(a.name.parts);
+        if (std.ascii.eqlIgnoreCase(name, "key")) return error.UnsupportedKeyDiscriminator;
+        if (!std.ascii.eqlIgnoreCase(name, "try_construct")) return error.UnsupportedDiscriminatorAnnotation;
+        kind = try tryConstructParam(&a.params);
+    }
+    // A discriminator is an integer or enum, which can't be trimmed.
+    if (kind == .trim) return error.TryConstructTrimUnsupported;
+    return kind;
+}
+
 fn parseExtensibilityParam(params: *const ast.AnnotationApplParams) ?ir.Extensibility {
     const expr: *const ast.ConstExpr = switch (params.*) {
         .none => return null,
@@ -2003,6 +2095,45 @@ fn extractAnnotationParams(
 const testing = std.testing;
 const parser_mod = @import("../parser.zig");
 const semantic_mod = @import("../semantic/root.zig");
+
+test "builder: @try_construct on members, elements, keys, values and discriminators" {
+    var spec = try testBuild(
+        \\enum E { A, B };
+        \\struct S {
+        \\    @try_construct long a;
+        \\    @try_construct(TRIM) string<4> s;
+        \\    sequence<@try_construct(TRIM) string<4>, 10> seq;
+        \\    map<@try_construct(DISCARD) string, @try_construct(USE_DEFAULT) E> m;
+        \\    long plain;
+        \\};
+        \\union U switch (@try_construct E) { case A: @try_construct(TRIM) sequence<long, 2> v; };
+    );
+    defer spec.deinit();
+    const members = spec.items[1].type_decl.struct_.members;
+    try testing.expectEqual(ir.TryConstruct.use_default, members[0].annotations.try_construct);
+    try testing.expectEqual(ir.TryConstruct.trim, members[1].annotations.try_construct);
+    try testing.expectEqual(ir.TryConstruct.trim, members[2].type_ref.sequence.element_try_construct);
+    try testing.expectEqual(ir.TryConstruct.discard, members[3].type_ref.map.key_try_construct);
+    try testing.expectEqual(ir.TryConstruct.use_default, members[3].type_ref.map.value_try_construct);
+    try testing.expectEqual(ir.TryConstruct.discard, members[4].annotations.try_construct);
+    const u = spec.items[2].type_decl.union_;
+    try testing.expectEqual(ir.TryConstruct.use_default, u.discriminant_try_construct);
+    try testing.expectEqual(ir.TryConstruct.trim, u.cases[0].annotations.try_construct);
+}
+
+test "builder: @try_construct(TRIM) only on strings, sequences and maps; other placements rejected" {
+    try testing.expectError(error.TryConstructTrimUnsupported, testBuild("struct S { @try_construct(TRIM) long a; };"));
+    try testing.expectError(error.TryConstructTrimUnsupported, testBuild("struct S { @try_construct(TRIM) string<4> a[2]; };"));
+    try testing.expectError(error.TryConstructTrimUnsupported, testBuild("struct S { sequence<@try_construct(TRIM) long> a; };"));
+    try testing.expectError(error.TryConstructTrimUnsupported, testBuild("enum E { A }; union U switch (@try_construct(TRIM) E) { case A: long x; };"));
+    try testing.expectError(error.InvalidTryConstruct, testBuild("struct S { @try_construct(KEEP) long a; };"));
+    try testing.expectError(error.UnsupportedElementAnnotation, testBuild("struct S { sequence<@key long> a; };"));
+    try testing.expectError(error.UnsupportedKeyDiscriminator, testBuild("union U switch (@key long) { case 1: long x; };"));
+    try testing.expectError(error.UnsupportedDiscriminatorAnnotation, testBuild("union U switch (@optional long) { case 1: long x; };"));
+    // A typedef of a string can be trimmed.
+    var spec = try testBuild("typedef string<4> S4; struct S { @try_construct(TRIM) S4 a; };");
+    spec.deinit();
+}
 
 /// Parse `source`, run semantic analysis, build and return the IR Spec.
 fn testBuild(source: []const u8) !ir.Spec {

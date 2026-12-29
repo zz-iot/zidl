@@ -81,6 +81,17 @@ pub const TypeAnnotations = struct {
     raw: []const RawAnnotation = &.{},
 };
 
+/// What a reader does when a member or element can't be constructed from
+/// the received value (XTypes 1.3 §7.2.2.7, Table 11): `@try_construct`.
+pub const TryConstruct = enum {
+    /// The containing object can't be constructed either (the default).
+    discard,
+    /// The member or element takes its default value.
+    use_default,
+    /// A string, sequence or map too long for its bound keeps what fits.
+    trim,
+};
+
 /// Pre-interpreted annotations on a struct member or union case.
 pub const MemberAnnotations = struct {
     /// `@key` — this member is part of the DDS key.
@@ -99,6 +110,8 @@ pub const MemberAnnotations = struct {
 
     /// `@must_understand` — receivers that don't know this member must drop.
     must_understand: bool = false,
+    /// `@try_construct` — see `TryConstruct`.
+    try_construct: TryConstruct = .discard,
     /// `@pl_repeated` — serialize as one PID entry per element (RTPS repeated-parameter
     /// encoding).  Only valid on `sequence<T>` members inside `@mutable` structs when
     /// `--zig-pl-cdr` is in effect.  Validated in the IR builder.
@@ -171,7 +184,7 @@ pub const TypeRef = union(enum) {
     /// A named user-defined type.  Points into the IR arena.
     named: TypeDecl,
     /// `sequence<T>` or `sequence<T, N>`.
-    sequence: struct { element: *const TypeRef, bound: ?u64 },
+    sequence: struct { element: *const TypeRef, bound: ?u64, element_try_construct: TryConstruct = .discard },
     /// `string` or `string<N>`.  Null = unbounded.
     string: ?u64,
     /// `wstring` or `wstring<N>`.  Null = unbounded.
@@ -179,7 +192,13 @@ pub const TypeRef = union(enum) {
     /// `fixed<D,S>`.
     fixed_pt: struct { digits: u8, scale: u8 },
     /// `map<K,V>` or `map<K,V,N>`.
-    map: struct { key: *const TypeRef, value: *const TypeRef, bound: ?u64 },
+    map: struct {
+        key: *const TypeRef,
+        value: *const TypeRef,
+        bound: ?u64,
+        key_try_construct: TryConstruct = .discard,
+        value_try_construct: TryConstruct = .discard,
+    },
 };
 
 // ── Named type declarations ───────────────────────────────────────────────────
@@ -251,6 +270,8 @@ pub const Union = struct {
     qualified_name: []const u8,
     span: ast.Span,
     discriminant: TypeRef,
+    /// `switch (@try_construct E)` — see `TryConstruct`.
+    discriminant_try_construct: TryConstruct = .discard,
     cases: []const UnionCase,
     annotations: TypeAnnotations,
 };

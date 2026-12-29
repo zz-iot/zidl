@@ -9,6 +9,14 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **`@try_construct` on sequence elements, map keys and values, and union
+  discriminators** parses (`sequence<@try_construct(TRIM) string<5>, 10>`,
+  `switch (@try_construct E)`) and sets their TypeObject flags. **Bare
+  `@try_construct` is USE_DEFAULT,** the annotation's default (XTypes 1.3
+  §7.3.1.2.1.12), not DISCARD: types that use it get other type hashes. TRIM on a
+  type other than a string, sequence or map is an error, and so is a key
+  discriminator (`switch (@key long)`), which isn't supported yet. Decoders still
+  treat every kind as DISCARD.
 - **All backends: decoding rejects an enum value the reader's enum doesn't name**
   (XTypes 1.3 Table 18), in members, arrays, sequences and union discriminators.
   Zig reports `error.UnknownEnumerator` (from the new `zidl_cdr.knownEnumerator`),

@@ -20,6 +20,7 @@ The IR builder uses a **hybrid approach**:
 | `@must_understand` | struct members | `MemberAnnotations.must_understand` |
 | `@id` | struct members | `MemberAnnotations.id` |
 | `@external` | struct members, union cases | `MemberAnnotations.is_external` |
+| `@try_construct` | struct members, union cases, sequence elements, map keys and values, union discriminators | `MemberAnnotations.try_construct`, `TypeRef.sequence.element_try_construct`, `TypeRef.map.key_try_construct`/`value_try_construct`, `Union.discriminant_try_construct` |
 | `@bound` (non-standard shorthand) | sequence members | TypeRef.sequence.bound |
 | `@max` (used as bound on strings) | string/wstring members | TypeRef.string/wstring bound |
 | `@bit_bound` | enum declarations | `EnumAnnotations.bit_bound` |
@@ -323,6 +324,34 @@ Reflected in the TypeObject's member flags as `IS_EXTERNAL`.
   yet supported with `--generate-interfaces`.
 - **Java, Python:** members are references already.
 
+### @try_construct
+What a reader does with a member or element it can't construct from the value
+it receives (XTypes 1.3 §7.2.2.7, §7.3.1.2.1.12): DISCARD the whole sample (the
+default without the annotation), USE_DEFAULT (the bare form) for the
+member's default, or TRIM a string, sequence or map to its bound.
+
+```idl
+enum TryConstructFailAction { DISCARD, USE_DEFAULT, TRIM };
+@annotation try_construct {
+    TryConstructFailAction value default USE_DEFAULT;
+};
+
+struct T {
+    @try_construct(TRIM) string<8> name;
+    sequence<@try_construct(TRIM) string<5>, 10> tags;
+    map<string, @try_construct long> counts;
+};
+union U switch (@try_construct Kind) { case K0: long x; };
+```
+
+zidl: pre-interpreted into `ir.TryConstruct` on members and union cases, sequence
+elements, map keys and values, and union discriminators, and reflected in the
+TypeObject's member, element and discriminator flags. TRIM on any other type (an
+integer, a struct, an array) is an error, as the spec leaves it unspecified. An
+element or discriminator takes no other annotation; a key discriminator
+(`switch (@key long)`) isn't supported yet. Generated decoders still treat every
+kind as DISCARD.
+
 ### @nested
 Indicates that objects of this type are always nested inside another object and
 are never used as top-level DDS topic instances.
@@ -447,6 +476,7 @@ zidl: kept as raw (backends may inspect it; not yet auto-applied to member IDs).
 | `@unit` | Units/Ranges | `string value` | raw |
 | `@bit_bound` | Data Impl | `unsigned short value` | pre-interpreted → `EnumAnnotations.bit_bound` |
 | `@external` | Data Impl | `boolean value default TRUE` | pre-interpreted → `MemberAnnotations.is_external` |
+| `@try_construct` | XTypes | `TryConstructFailAction value default USE_DEFAULT` | pre-interpreted → `ir.TryConstruct` |
 | `@nested` | Data Impl | `boolean value default TRUE` | pre-interpreted → `TypeAnnotations.is_nested` |
 | `@verbatim` | Code Gen | `language`, `placement`, `text` | raw |
 | `@service` | Interfaces | `string platform default "*"` | raw |
