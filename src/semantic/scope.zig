@@ -129,6 +129,10 @@ pub const Symbol = struct {
     /// completed later.
     alias_of: ?*const ast.ScopedName = null,
     alias_scope: ?*const Scope = null,
+    /// For a typedef: false when it is an array or names a type that is not a
+    /// string, sequence or map, so `@try_construct(TRIM)` can't apply. A
+    /// typedef of a named type is true here; `alias_of` decides.
+    typedef_trimmable: bool = true,
     /// Enum declaration for the enum, its enumerators, and its constants.
     enum_decl: ?*const ast.EnumDcl = null,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an

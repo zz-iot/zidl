@@ -392,6 +392,7 @@ pub const Analyzer = struct {
                 var sym = lookupScopedQuiet(sn, self.currentScope(), self.global_scope) orelse break :blk true;
                 var hops: usize = 0;
                 while (sym.tag == .typedef_dcl and hops < max_alias_hops) : (hops += 1) {
+                    if (!sym.typedef_trimmable) break :blk false;
                     const target = sym.alias_of orelse break;
                     sym = lookupScopedQuiet(target, sym.alias_scope.?, self.global_scope) orelse break :blk true;
                 }
@@ -726,6 +727,11 @@ pub const Analyzer = struct {
             if (!already_declared) {
                 const sym = parent.symbols.getPtr(lower).?;
                 sym.typedef_const_type = if (decl.* == .array) .invalid else const_type;
+                sym.typedef_trimmable = decl.* != .array and switch (d.type_spec) {
+                    .base => false,
+                    .template => |*t| t.* != .fixed_pt,
+                    .scoped_name => true,
+                };
                 if (d.type_spec == .scoped_name) {
                     sym.alias_of = &d.type_spec.scoped_name;
                     sym.alias_scope = parent;
@@ -2437,6 +2443,10 @@ test "analyzer: @try_construct placement and values, with locations" {
         .{ .src = "struct S { @try_construct(KEEP) long a; };", .column = 12 },
         .{ .src = "struct S { @try_construct(TRIM) string<4> a[2]; };", .column = 12 },
         .{ .src = "struct T { long x; }; struct S { @try_construct(TRIM) T held; };", .column = 34 },
+        .{ .src = "typedef long L; struct S { @try_construct(TRIM) L held; };", .column = 28 },
+        .{ .src = "typedef string<4> A[3]; struct S { @try_construct(TRIM) A held; };", .column = 36 },
+        .{ .src = "typedef string<4> S4; typedef S4 A[3]; typedef A Again; struct S { @try_construct(TRIM) Again held; };", .column = 68 },
+        .{ .src = "typedef long L; struct S { sequence<@try_construct(TRIM) L> q; };", .column = 37 },
         .{ .src = "struct S { sequence<@key long> q; };", .column = 21 },
         .{ .src = "struct S { sequence<@try_construct(TRIM) long> q; };", .column = 21 },
         .{ .src = "struct S { map<string, @optional long> m; };", .column = 24 },
