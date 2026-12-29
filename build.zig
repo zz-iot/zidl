@@ -1928,7 +1928,7 @@ pub fn build(b: *std.Build) void {
         const wide = gen_wide.addOutputDirectoryArg("c-wide-defaults");
         gen_wide.addFileArg(b.path("test/integration/defaults/wide_defaults.idl"));
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
-        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Wgnu-empty-struct", "-Werror" };
         consumer.addCSourceFile(.{ .file = b.path("test/integration/c_views/test.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = generated.path(b, "views_cdr.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = wide.path(b, "wide_defaults_cdr.c"), .flags = flags });
@@ -1952,7 +1952,7 @@ pub fn build(b: *std.Build) void {
         const generated = gen.addOutputDirectoryArg("c-builders");
         gen.addFileArg(b.path("test/integration/c_builders/builders.idl"));
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
-        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+        const flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Wgnu-empty-struct", "-Werror" };
         consumer.addCSourceFile(.{ .file = b.path("test/integration/c_builders/test.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = views.path(b, "views_cdr.c"), .flags = flags });
         consumer.addCSourceFile(.{ .file = generated.path(b, "builders_cdr.c"), .flags = flags });
@@ -2952,7 +2952,7 @@ pub fn build(b: *std.Build) void {
             break :blk Provider.add(b, mirrors, rt.bindings, target, false);
         } else provider;
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
-        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Wgnu-empty-struct", "-Werror" } });
         consumer.addIncludePath(c_dir);
         consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
         consumer.linkLibrary(provider);
@@ -2969,8 +2969,8 @@ pub fn build(b: *std.Build) void {
             const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-mirrors-cpp");
             cpp_gen.addFileArg(source);
             const variants = [_]struct { name: []const u8, flags: []const []const u8 }{
-                .{ .name = "zidl-c-abi-mirrors-cpp", .flags = &.{ "-std=c++17", "-Wall", "-Werror", "-Wno-extern-c-compat" } },
-                .{ .name = "zidl-c-abi-mirrors-cpp-no-rtti-no-exceptions", .flags = &.{ "-std=c++17", "-Wall", "-Werror", "-Wno-extern-c-compat", "-fno-rtti", "-fno-exceptions" } },
+                .{ .name = "zidl-c-abi-mirrors-cpp", .flags = &.{ "-std=c++17", "-Wall", "-Werror" } },
+                .{ .name = "zidl-c-abi-mirrors-cpp-no-rtti-no-exceptions", .flags = &.{ "-std=c++17", "-Wall", "-Werror", "-fno-rtti", "-fno-exceptions" } },
             };
             for (variants) |variant| {
                 const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });

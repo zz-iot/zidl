@@ -2913,14 +2913,8 @@ const Generator = struct {
                 return self.emitField(m.name, m.type_ref, m.dimensions, false, m.annotations.default_value);
             }
             try self.ind();
-            if (m.annotations.is_optional) {
-                try self.print(
-                    "    @compileError(\"C-ABI mirror: @optional array of non-scalar elements ('{s}') not supported\"),\n",
-                    .{m.name},
-                );
-                return;
-            }
-            // Each element in its C layout: a C string, or its mirror.
+            // Each element in its C layout: a C string, or its mirror; an
+            // `@optional` array the same, under `_present`.
             const elem = try self.cApiMirrorFieldType(m.type_ref);
             defer self.alloc.free(elem);
             const elem_default = try self.cApiMirrorZero(m.type_ref);
@@ -3019,9 +3013,22 @@ const Generator = struct {
             return;
         }
         if (m.dimensions.len > 0) {
-            // An optional array of differing elements is a compile error in
-            // the mirror type.
-            if (try self.cApiArrayElemDiffers(m.type_ref)) return;
+            if (try self.cApiArrayElemDiffers(m.type_ref)) {
+                const stmt = (try self.cApiArrayElemStmt(m.type_ref, .from)).?;
+                defer self.alloc.free(stmt);
+                try self.ind();
+                try self.print("    out.{s} = null;\n", .{m.name});
+                try self.ind();
+                try self.print("    if (c._present & (@as(u64, 1) << {d}) != 0) {{\n", .{bit});
+                self.depth += 1;
+                defer self.depth -= 1;
+                // Every element is written by the loop.
+                try self.ind();
+                try self.print("    out.{s} = @as(@TypeOf(out.{s}.?), undefined);\n", .{ m.name, m.name });
+                try self.emitCApiMirrorArrayLoop(m.name, m.dimensions, "out", "c", .destination, stmt);
+                try self.ind();
+                return self.write("}\n");
+            }
             try self.ind();
             try self.print("    if (c._present & (@as(u64, 1) << {d}) != 0) out.{s} = c.{s};\n", .{ bit, m.name, m.name });
             return;
@@ -3039,6 +3046,36 @@ const Generator = struct {
         defer self.alloc.free(expr);
         try self.ind();
         try self.print("    if (c._present & (@as(u64, 1) << {d}) != 0) out.{s} = {s};\n", .{ bit, m.name, expr });
+    }
+
+    /// The statement converting one element of an array of `tr`, whose C
+    /// layout differs, between internal `_i`/`_o` and mirror `_i`/`_o`
+    /// (`emitCApiMirrorArrayLoop`'s names); null when freeing holds nothing.
+    fn cApiArrayElemStmt(self: *Generator, tr: ir.TypeRef, conv: CApiConversion) !?[]u8 {
+        const r = resolveAlias(tr);
+        if (isUnboundedCApiStr(r) and conv != .from) return try self.alloc.dupe(u8, switch (conv) {
+            .to => if (r == .string) "_o.* = zidlCAbiDupeCStr(_i.*);" else "_o.* = zidlCAbiDupeWStr(_i.*);",
+            .free => if (r == .string) "zidlCAbiFreeCStr(_o.*);" else "zidlCAbiFreeWStr(_o.*);",
+            .from => unreachable,
+        });
+        if (try self.cApiMirrorTypeName(tr)) |mirror_name| {
+            defer self.alloc.free(mirror_name);
+            const conv_name = cApiMirrorConvName(mirror_name);
+            return try switch (conv) {
+                .from => std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi(_i);", .{conv_name}),
+                .to => std.fmt.allocPrint(self.alloc, "{s}ToCAbi(_i, _o);", .{conv_name}),
+                .free => std.fmt.allocPrint(self.alloc, "{s}CAbiFree(_o);", .{conv_name}),
+            };
+        }
+        return switch (conv) {
+            .from => blk: {
+                const expr = try self.cApiFromExpr(tr, "_i.*", "@TypeOf(_o.*)");
+                defer self.alloc.free(expr);
+                break :blk try std.fmt.allocPrint(self.alloc, "_o.* = {s};", .{expr});
+            },
+            .to => try self.cApiToStmt(tr, "_o.*", "_i.*"),
+            .free => try self.cApiFreeStmt(tr, "_o.*"),
+        };
     }
 
     /// Converts mirror value `{src}.{m.name}` into internal `{dst}.{m.name}`;
@@ -3158,7 +3195,19 @@ const Generator = struct {
             try self.write("    }\n");
             return;
         }
-        if (m.dimensions.len > 0 and try self.cApiArrayElemDiffers(m.type_ref)) return;
+        if (m.dimensions.len > 0 and try self.cApiArrayElemDiffers(m.type_ref)) {
+            const stmt = (try self.cApiArrayElemStmt(m.type_ref, .to)).?;
+            defer self.alloc.free(stmt);
+            try self.ind();
+            try self.print("    if (v.{s} != null) {{\n", .{m.name});
+            self.depth += 1;
+            defer self.depth -= 1;
+            try self.emitCApiMirrorArrayLoop(m.name, m.dimensions, "out", "v", .source, stmt);
+            try self.ind();
+            try self.print("    out._present |= (@as(u64, 1) << {d});\n", .{bit});
+            try self.ind();
+            return self.write("}\n");
+        }
         if (isBinary128Scalar(m.type_ref)) {
             try self.ind();
             try self.print(
@@ -3267,7 +3316,19 @@ const Generator = struct {
             try self.print("    if (out._present & (@as(u64, 1) << {d}) != 0) out.{s}.deinit(zidlCAbiFreeAllocator());\n", .{ bit, m.name });
             return;
         }
-        if (m.dimensions.len > 0) return;
+        if (m.dimensions.len > 0) {
+            if (!try self.cApiArrayElemDiffers(m.type_ref)) return;
+            const stmt = try self.cApiArrayElemStmt(m.type_ref, .free) orelse return;
+            defer self.alloc.free(stmt);
+            // An absent one's elements are C's to leave as they are.
+            try self.ind();
+            try self.print("    if (out._present & (@as(u64, 1) << {d}) != 0) {{\n", .{bit});
+            self.depth += 1;
+            defer self.depth -= 1;
+            try self.emitCApiMirrorArrayLoop(m.name, m.dimensions, "out", null, .neither, stmt);
+            try self.ind();
+            return self.write("}\n");
+        }
         const value = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
         defer self.alloc.free(value);
         const stmt = try self.cApiFreeStmt(m.type_ref, value) orelse return;
@@ -3412,22 +3473,41 @@ const Generator = struct {
             try self.write("    _present: u64 = 0,\n");
         }
         for (s.members) |m| try self.emitCApiMirrorField(m);
+        // C's placeholder member: C has no empty struct.
+        if (s.base == null and s.members.len == 0) {
+            try self.ind();
+            try self.write("    _zidl_empty: u8 = 0,\n");
+        }
         try self.ind();
         try self.write("};\n\n");
 
         try self.ind();
+        const empty = s.base == null and s.members.len == 0;
         try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ name, name, name });
-        try self.ind();
-        try self.print("    var out: {s} = .{{}};\n", .{name});
-        if (base_member) |bm| try self.emitCApiFromValue("out", "c", bm);
-        for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
-        try self.ind();
-        try self.write("    return out;\n");
-        try self.ind();
-        try self.write("}\n\n");
+        if (empty) {
+            try self.ind();
+            try self.write("    _ = c;\n");
+            try self.ind();
+            try self.write("    return .{};\n");
+            try self.ind();
+            try self.write("}\n\n");
+        } else {
+            try self.ind();
+            try self.print("    var out: {s} = .{{}};\n", .{name});
+            if (base_member) |bm| try self.emitCApiFromValue("out", "c", bm);
+            for (s.members, 0..) |m, idx| try self.emitCApiMirrorFromCAbiField(s, m, idx);
+            try self.ind();
+            try self.write("    return out;\n");
+            try self.ind();
+            try self.write("}\n\n");
+        }
 
         try self.ind();
         try self.print("pub fn {s}ToCAbi(v: *const {s}, out: *{s}CAbi) void {{\n", .{ name, name, name });
+        if (empty) {
+            try self.ind();
+            try self.write("    _ = v;\n");
+        }
         try self.ind();
         try self.print("    {s}CAbiFree(out);\n", .{name});
         if (base_member) |bm| try self.emitCApiToValue("out", "v", bm);
@@ -5359,6 +5439,11 @@ const Generator = struct {
         try self.write("        out.* = .{};\n");
         try self.ind();
         try self.write("        errdefer out.deinit(allocator);\n");
+        // A final struct with nothing to read reads nothing.
+        if (!mutable and !appendable and wire_fields.len == 0) {
+            try self.ind();
+            try self.write("        _ = reader;\n");
+        }
         if (mutable) {
             try self.emitMutableReadOpen();
             if (wire_fields.len > 0) {
@@ -10123,8 +10208,9 @@ fn structHasUnboundedString(s: *const ir.Struct) bool {
 /// Whether `s`'s Zig layout differs from the C header's, so it crosses the C
 /// ABI through a mirror: an unbounded string (a slice here, `char *` there),
 /// an `@optional` member (`?T` here, a `_present` bit there), a `long double`,
-/// or a union (no Zig union has C's layout), in it, in a member's type, or in
-/// a sequence's elements, transitively.
+/// a union (no Zig union has C's layout), or an empty struct (C's has a
+/// placeholder byte), in it, in a member's type, or in a sequence's elements,
+/// transitively.
 fn structCApiLayoutDiffers(s: *const ir.Struct) bool {
     var walk: CLayoutWalk = .{};
     return walk.structDiffers(s);
@@ -10151,6 +10237,8 @@ const CLayoutWalk = struct {
 
     fn structDiffers(self: *CLayoutWalk, s: *const ir.Struct) bool {
         if (!(self.first(s) catch return true)) return false;
+        // C gives an empty struct a placeholder byte; Zig's is zero-sized.
+        if (s.base == null and s.members.len == 0) return true;
         if (s.base) |base| if (self.typeDiffers(.{ .named = base })) return true;
         for (s.members) |m| {
             // A Zig pointer to the native value: C points at its C value,
@@ -13113,6 +13201,19 @@ test "zig_backend: a toml-config struct without strings gets no C-ABI mirror" {
     try testing.expect(has(s, "pub fn applyToml("));
 }
 
+test "zig_backend: an empty struct, and one holding it, cross the C ABI in mirrors with C's placeholder byte" {
+    var out = try testGenOpts(
+        \\struct E { }; struct H { long a; E e; }; struct P { long a; };
+        \\interface I { H f(in E e); };
+    , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .generate_interfaces = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "pub const ECAbi = extern struct {\n    _zidl_empty: u8 = 0,\n};"));
+    try testing.expect(has(s, "pub const HCAbi = extern struct {\n    a: i32 = 0,\n    e: ECAbi = .{},\n};"));
+    // One with members has C's layout as it is.
+    try testing.expect(!has(s, "PCAbi"));
+}
+
 test "zig_backend: a toml-config struct with a string gets a mirror for the string alone" {
     var out = try testGenOpts(
         \\struct Cfg { long x; string name; };
@@ -13202,12 +13303,21 @@ test "zig_backend: an array of a struct with an @optional member gets a mirror c
     try testing.expect(has(s, "LimitsCAbiFree(_o);"));
 }
 
-test "zig_backend: an @optional array of non-scalars is a compile error in its mirror" {
+test "zig_backend: an @optional array of non-scalars crosses the C ABI element by element under its bit" {
     var out = try testGenOpts(
-        \\struct Cfg { @optional string names[2]; };
+        \\struct E { }; struct Cfg { @optional string names[2]; @optional E items[2]; };
     , "t", .{ .zig_generate_c_api = true, .no_typesupport = true, .no_typeobject_support = true });
     defer out.deinit(testing.allocator);
-    try testing.expect(has(out.items, "@compileError(\"C-ABI mirror: @optional array of non-scalar elements ('names') not supported\"),"));
+    const s = out.items;
+    try testing.expect(!has(s, "@compileError"));
+    try testing.expect(has(s, "names: [2]?[*:0]const u8 = @splat(null),"));
+    try testing.expect(has(s, "items: [2]ECAbi = @splat(.{}),"));
+    try testing.expect(has(s, "for (&out.items.?, &c.items) |*_o0, *_i0| {"));
+    try testing.expect(has(s, "_o.* = EFromCAbi(_i);"));
+    try testing.expect(has(s, "for (&out.items, &v.items.?) |*_o0, *_i0| {"));
+    try testing.expect(has(s, "EToCAbi(_i, _o);"));
+    try testing.expect(has(s, "    if (out._present & (@as(u64, 1) << 0) != 0) {"));
+    try testing.expect(has(s, "zidlCAbiFreeCStr(_o.*);"));
 }
 
 test "zig_backend: a toml-config struct holding one with a string delegates its cleanup" {

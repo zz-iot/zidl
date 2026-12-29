@@ -239,6 +239,7 @@ pub fn emitKeyValueSkip(self: anytype, s: *const ir.Struct, c_name: []const u8) 
     defer self.wire_key = previous;
     try emitReadFunction(self, name, null, false, "0");
     try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
+    try markEmptyParams(self, s, "_r");
     if (s.annotations.extensibility == .mutable) {
         try self.writeI("return zidl_cdr_skip_mutable(_r);\n");
     } else {
@@ -565,6 +566,15 @@ pub fn emitReadFunction(self: anytype, name: []const u8, value_type: ?[]const u8
     try self.writeI("return _rc;\n");
     try self.write("}\n\n");
     try self.print("static int {s}_bounded_impl({s}) {{\n", .{ name, args });
+}
+
+/// A struct with no members and no base reads and writes nothing: its
+/// functions' parameters (`params`, e.g. "_r, _v") are marked used, so
+/// `-Wall -Wextra -Werror` builds compile.
+pub fn markEmptyParams(self: anytype, s: *const ir.Struct, params: []const u8) !void {
+    if (s.base != null or s.members.len != 0) return;
+    var it = std.mem.tokenizeAny(u8, params, ", ");
+    while (it.next()) |p| try self.printI("(void){s};\n", .{p});
 }
 
 pub fn readRcCheck(self: anytype) !void {

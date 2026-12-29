@@ -611,6 +611,9 @@ const Generator = struct {
                 try self.emitExternalMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
             } else try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    ");
         }
+        // C requires a member (an empty struct is a GNU extension MSVC refuses);
+        // every C ABI mirror of the struct carries this byte too.
+        if (s.base == null and s.members.len == 0) try self.write("    uint8_t _zidl_empty;\n");
         if (was_forward_declared) {
             try self.write("};\n\n");
         } else {
@@ -790,6 +793,8 @@ const Generator = struct {
                 .owned => try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    "),
             }
         }
+        // As in the struct: C requires a member.
+        if (s.base == null and s.members.len == 0) try self.write("    uint8_t _zidl_empty;\n");
         try self.print("}} {s}View;\n", .{c_name});
         try self.write("/* Decodes a view of the sample at the reader; on failure the view is zeroed and owns nothing. */\n");
         try self.print("{s}{s}int {s}_deserialize_view(ZidlCdrReader *_r, {s}View *_v);\n", .{ em, sp, c_name, c_name });
@@ -838,6 +843,8 @@ const Generator = struct {
                 .owned => try self.emitMemberDecl(m.type_ref, m.name, m.dimensions, "    "),
             }
         }
+        // As in the struct: C requires a member.
+        if (s.base == null and s.members.len == 0) try self.write("    uint8_t _zidl_empty;\n");
         try self.print("}} {s}Builder;\n", .{c_name});
         try self.write("/* Serializes the builder, reserving its primitive members instead of writing\n");
         try self.write(" * them: each reservation records where its elements go in the writer. */\n");
@@ -966,7 +973,9 @@ const Generator = struct {
         try self.markDeclared(c_name);
 
         try self.print("typedef struct {s}_s {{\n", .{c_name});
+        var named: usize = 0;
         for (bs.fields) |field| {
+            named += field.names.len;
             const field_c_type = if (field.type_ref) |tr| blk: {
                 const s = try self.typeRefToC(tr);
                 break :blk s;
@@ -977,6 +986,8 @@ const Generator = struct {
                 try self.print("    {s}{s}{s} : {d};\n", .{ field_c_type, ptrSep(field_c_type), fname, field.bits });
             }
         }
+        // C requires a named member, as for a struct.
+        if (named == 0) try self.write("    uint8_t _zidl_empty;\n");
         try self.print("}} {s};\n\n", .{c_name});
     }
 
@@ -2637,6 +2648,7 @@ const CdrGenerator = struct {
         try self.print("int {s}(ZidlCdrReader *_r, {s} *_v);\n", .{ frame, view_type });
         try cdr_skip.emitReadFunction(self, frame, view_type, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_r, _v");
         if (mutable) {
             try cdr_skip.openMutableRead(self);
             try cdr_skip.openMemberLoop(self);
@@ -2756,6 +2768,7 @@ const CdrGenerator = struct {
             try self.print("int {s}_serialize{s}(ZidlCdrWriter *_w, const {s} *_v) {{\n", .{ c_name, suffix, c_name });
         }
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_w, _v");
         if (mutable) {
             try self.emitMutableStructWrite(s, projection);
             try self.writeI("return ZIDL_CDR_OK;\n");
@@ -2811,6 +2824,7 @@ const CdrGenerator = struct {
             defer self.alloc.free(name);
             try cdr_skip.emitReadFunction(self, name, c_name, false, if (mutable or appendable) "_r->xcdr_version == ZIDL_XCDR2" else "0");
         }
+        try cdr_skip.markEmptyParams(self, s, "_r, _v");
         if (mutable) {
             try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
             for (wire_fields) |field| {
@@ -2944,6 +2958,7 @@ const CdrGenerator = struct {
             try cdr_skip.emitReadFunction(self, name, null, false, "0");
         }
         try self.writeI("int _rc;\n");
+        try cdr_skip.markEmptyParams(self, s, "_r, _rc");
         if (mutable) {
             try self.writeI("_rc = zidl_cdr_skip_mutable(_r);\nreturn _rc;\n");
         } else {
@@ -7812,6 +7827,24 @@ test "c_backend: a constant default too long for its bounded string is refused" 
     try testing.expectError(error.DefaultStringTooLong, testGenCdr(
         \\module M { const string NAME = "toolong"; struct T { @default(NAME) string<3> b; }; };
     , "m"));
+}
+
+test "c_backend: an empty struct or exception has a placeholder member, as C requires one" {
+    var out = try testGen("struct E { }; struct D : E { }; exception X { };", "e");
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "typedef struct E_s {\n    uint8_t _zidl_empty;\n} E;"));
+    try testing.expect(has(out.items, "typedef struct X_s {\n    uint8_t _zidl_empty;\n} X;"));
+    // A derived struct holds its base, so needs none.
+    try testing.expect(has(out.items, "typedef struct D_s {\n    E _base;\n} D;"));
+}
+
+test "c_backend: an empty struct's view and builder, and a bitset with no named field, have a placeholder member" {
+    var out = try testGenFullOpts("struct E { }; bitset B { }; bitset P { bitfield<3>; };", "e", .{ .generate_views = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "typedef struct EView_s {\n    uint8_t _zidl_empty;\n} EView;"));
+    try testing.expect(has(out.items, "typedef struct EBuilder_s {\n    uint8_t _zidl_empty;\n} EBuilder;"));
+    try testing.expect(has(out.items, "typedef struct B_s {\n    uint8_t _zidl_empty;\n} B;"));
+    try testing.expect(has(out.items, "typedef struct P_s {\n    uint8_t _zidl_empty;\n} P;"));
 }
 
 test "c_backend: empty struct deserialize_selected omits invalid zero compound literal" {

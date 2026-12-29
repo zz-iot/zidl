@@ -60,6 +60,21 @@ module cbm {
         void on_update(inout Report value);
     };
 
+    // C gives an empty struct a placeholder byte, so it has a mirror, as
+    // does an @optional array of it, of strings or of mirrored structs.
+    struct Mark { };
+
+    struct Spare {
+        @optional string names[2];
+        @optional Inner inners[2];
+        @optional Mark marks[2];
+        Mark stamp;
+    };
+
+    @callback interface SpareListener {
+        void on_spare(in Spare value);
+    };
+
     @callback interface GridListener {
         void on_grid(in Grid value);
         void on_make_grid(out Grid value);

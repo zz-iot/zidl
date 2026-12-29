@@ -307,9 +307,6 @@ surrogate pair stays two units. A bounded string longer than its bound is
 truncated to it. Without exceptions, allocation failure in a conversion calls
 `std::abort()`; with them, it throws `std::bad_alloc`.
 
-C headers declare an empty struct with no members, which C++ sizes
-differently: compile code that includes both with `-Wno-extern-c-compat`.
-
 ---
 
 ## Known Limitations

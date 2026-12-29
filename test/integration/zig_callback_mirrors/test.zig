@@ -196,6 +196,46 @@ test "arrays in a callback's struct param cross through their mirrors with the C
     try checkGrid(c_api);
 }
 
+/// An @optional array of strings, of mirrored structs or of an empty struct
+/// crosses element by element under its bit, and absent stays absent.
+fn checkSpare(comptime M: type) !void {
+    try t.expectEqual(@as(usize, 1), @sizeOf(M.MarkCAbi));
+    var v: M.Spare = .{};
+    v.names = .{ "a", "bc" };
+    v.inners = .{ .{ .label = "x", .n = 1 }, .{ .label = "y", .n = 2 } };
+    v.marks = .{ .{}, .{} };
+    var mirror: M.SpareCAbi = .{};
+    M.SpareToCAbi(&v, &mirror);
+    defer M.SpareCAbiFree(&mirror);
+    try t.expectEqual(@as(u64, 0b111), mirror._present);
+    try t.expectEqualStrings("bc", std.mem.span(mirror.names[1].?));
+    try t.expectEqualStrings("y", std.mem.span(mirror.inners[1].label.?));
+
+    var back = M.SpareFromCAbi(&mirror);
+    defer back.deinit(std.heap.c_allocator);
+    try t.expectEqualStrings("a", back.names.?[0]);
+    try t.expectEqualStrings("bc", back.names.?[1]);
+    try t.expectEqualStrings("y", back.inners.?[1].label);
+    try t.expectEqual(@as(i32, 2), back.inners.?[1].n);
+    try t.expect(back.marks != null);
+
+    var none: M.SpareCAbi = .{};
+    defer M.SpareCAbiFree(&none);
+    M.SpareToCAbi(&M.Spare{}, &none);
+    try t.expectEqual(@as(u64, 0), none._present);
+    var absent = M.SpareFromCAbi(&none);
+    defer absent.deinit(std.heap.c_allocator);
+    try t.expect(absent.names == null and absent.inners == null and absent.marks == null);
+}
+
+test "@optional arrays of strings, mirrored structs and empty structs cross through mirrors without the C API" {
+    try checkSpare(plain);
+}
+
+test "@optional arrays of strings, mirrored structs and empty structs cross through mirrors with the C API" {
+    try checkSpare(c_api);
+}
+
 test "a callback's struct param arrives through its mirror without the C API" {
     try check(plain);
 }
