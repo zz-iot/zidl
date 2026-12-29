@@ -524,8 +524,10 @@ pub const Preprocessor = struct {
         }
 
         // Consume the newline that ends the directive.
-        if (!scanner.atEnd() and scanner.src[scanner.pos] == '\n')
+        if (!scanner.atEnd() and scanner.src[scanner.pos] == '\n') {
             scanner.pos += 1;
+            scanner.line += 1;
+        }
     }
 
     fn handleInclude(self: *Preprocessor, scanner: *TextScanner, current_path: []const u8) !void {
@@ -1494,6 +1496,18 @@ fn testPPWithOptions(src: []const u8, options: Preprocessor.Options) ![]const u8
     try pp.files.append(t.allocator, try t.allocator.dupe(u8, "test.idl"));
     try pp.processText(src, 0, "test.idl");
     return t.allocator.dupe(u8, pp.output.items);
+}
+
+test "source map: the line after a directive is its own" {
+    // Every directive, #include too, ends at the same newline.
+    var pp = Preprocessor.initWithOptions(t.allocator, .{ .context = undefined, .loadFn = undefined }, .{ .build_timestamp_seconds = 0 });
+    defer pp.deinit();
+    try pp.files.append(t.allocator, try t.allocator.dupe(u8, "top.idl"));
+    try pp.processText("#define X 1\n#ifdef X\nstruct Outer {};\n#endif\nstruct Last {};\n", 0, "top.idl");
+    const map: SourceMap = .{ .entries = pp.map_entries.items };
+    const out = pp.output.items;
+    try t.expectEqual(@as(u32, 3), map.resolve(@intCast(std.mem.indexOf(u8, out, "struct Outer").?)).line);
+    try t.expectEqual(@as(u32, 5), map.resolve(@intCast(std.mem.indexOf(u8, out, "struct Last").?)).line);
 }
 
 test "plain text passes through" {

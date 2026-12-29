@@ -17,8 +17,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   type other than a string, sequence or map is an error, and so is a key
   discriminator (`switch (@key long)`), which isn't supported yet. Decoders still
   treat every kind as DISCARD.
-- **Semantic errors print their location** (`file.idl:3:12: error: …`), as parse
-  errors do. Plugins get the `@try_construct` kinds as `try_construct`,
+- **Semantic errors print their location** (`file.idl:3:12: error: …`), and
+  parse and semantic errors name the file and line their text came from, an
+  `#include`d file's included. Lines after a preprocessor directive were counted
+  one short, `__LINE__` included. Plugins get the `@try_construct` kinds as `try_construct`,
   `element_try_construct`, `key_try_construct`, `value_try_construct` and
   `discriminant_try_construct`.
 - **All backends: decoding rejects an enum value the reader's enum doesn't name**
