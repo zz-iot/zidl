@@ -1523,17 +1523,20 @@ const Generator = struct {
         defer self.alloc.free(enum_type);
         const literal = try std.fmt.allocPrint(self.alloc, "{s}::{s}", .{ enum_type, found.def.name });
         defer self.alloc.free(literal);
-        try self.emitEnumArrayLevel(all.items, literal);
+        try self.emitEnumArrayLevel(all.items, dims.len, literal);
     }
 
-    fn emitEnumArrayLevel(self: *Generator, dims: []const u64, literal: []const u8) !void {
+    /// The member's own dimensions (`raw`) are C arrays; a typedef's are
+    /// `std::array`s, whose backing array takes another brace level.
+    fn emitEnumArrayLevel(self: *Generator, dims: []const u64, raw: usize, literal: []const u8) !void {
         if (dims.len == 0) return self.write(literal);
-        try self.write("{");
+        const open: []const u8 = if (raw > 0) "{" else "{{";
+        try self.write(open);
         for (0..dims[0]) |i| {
             if (i > 0) try self.write(", ");
-            try self.emitEnumArrayLevel(dims[1..], literal);
+            try self.emitEnumArrayLevel(dims[1..], raw -| 1, literal);
         }
-        try self.write("}");
+        try self.write(if (raw > 0) "}" else "}}");
     }
 
     /// The default enumerator of an enum member's type when its value is not

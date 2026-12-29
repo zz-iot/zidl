@@ -60,7 +60,9 @@ for n in '123':
 T['AppD'] = AppD = Struct('appendable', [M('a', I32), M('b', I32, default=5), M('s', STR, default='hi'), M('mode', KIND)])
 T['AppN'] = Struct('appendable', [M('a', I32), M('d', AppD), M('ds', ('arr', AppD, 2))])
 KINDS = ('arr', KIND, 2)
-T['AppE'] = Struct('appendable', [M('a', I32), M('x', I32, optional=True), M('modes', KINDS), M('ks', KINDS)])
+# A multidimensional array is one array on the wire, its elements flattened.
+T['AppE'] = Struct('appendable', [M('a', I32), M('x', I32, optional=True), M('modes', KINDS), M('ks', KINDS),
+                                  M('grid', ('arr', KIND, 4)), M('rows', ('arr', KIND, 4))])
 T['MutW'] = Struct('mutable', [M('a', I32, 1), M('extra', STR, 5), M('tail', I32, 4)])
 T['MutWlite'] = Struct('mutable', [M('a', I32, 1), M('tail', I32, 4)])
 T['MutWmu'] = Struct('mutable', [M('a', I32, 1), M('mu', I32, 8, mu=True), M('tail', I32, 4)])

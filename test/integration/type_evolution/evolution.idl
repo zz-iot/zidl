@@ -30,7 +30,8 @@ module TypeEvolution {
   // A missing optional is absent, though a fresh value has its @default; an
   // enum array's elements take the default literal.
   typedef Kind Kinds[2];
-  @appendable struct AppE { long a; @optional @default(7) long x; Kind modes[2]; Kinds ks; };
+  typedef Kind KindGrid[2][2];
+  @appendable struct AppE { long a; @optional @default(7) long x; Kind modes[2]; Kinds ks; KindGrid grid; Kinds rows[2]; };
 
   // Mutable: an unknown member, missing members, an unknown must-understand one.
   @mutable struct MutW { @id(1) long a; @id(5) string extra; @id(4) long tail; };
