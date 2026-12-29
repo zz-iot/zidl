@@ -15,7 +15,7 @@ pub mod reader;
 pub mod writer;
 
 pub use constants::{
-    encapsulation_id, parse_encapsulation, ByteOrder, Encapsulation, Extensibility, XcdrVersion,
+    encapsulation_id, parse_encapsulation, payload_end, ByteOrder, Encapsulation, Extensibility, XcdrVersion,
     ENCAP_CDR1_BE, ENCAP_CDR1_LE, ENCAP_CDR2_BE, ENCAP_CDR2_LE, ENCAP_D_CDR2_BE, ENCAP_D_CDR2_LE,
     ENCAP_PL_CDR2_BE, ENCAP_PL_CDR2_LE, ENCAP_PL_CDR_BE, ENCAP_PL_CDR_LE,
 };

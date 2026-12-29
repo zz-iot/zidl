@@ -245,9 +245,17 @@ fn check(comptime T: type, comptime name: []const u8, comptime ext: Ext, sample:
             try testing.expect(eql(sample, copy));
         }
 
-        // Every strict prefix fails without leaking or crashing.
+        // Every strict prefix fails without leaking or crashing, but in XCDR1
+        // a top-level appendable sample has no frame: one ending where a
+        // member does is a writer's type with fewer members (XTypes 1.3
+        // §7.2.4.4.8), and its value, the rest defaulted, encodes over it.
         for (4..reference.len) |cut| {
-            try testing.expect(std.meta.isError(decodeWith(T, reference[0..cut], testing.allocator)));
+            var got = decodeWith(T, reference[0..cut], testing.allocator) catch continue;
+            defer got.deinit(testing.allocator);
+            try testing.expect(v == .xcdr1 and ext == .appendable);
+            const again = try encode(T, v, ext, got);
+            defer testing.allocator.free(again);
+            try testing.expectEqualSlices(u8, reference[0..cut], again[0..cut]);
         }
 
         // Every allocation failure during decode + clone rolls back cleanly.

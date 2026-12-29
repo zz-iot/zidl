@@ -90,13 +90,17 @@ def main() -> int:
             )
             assert cb_hash == expected_hash, f"callback hash mismatch for {name}"
 
-            # Truncated payloads must be rejected cleanly.
+            # Truncated payloads must be rejected cleanly, but in XCDR1 a
+            # top-level appendable sample has no frame: one ending after its
+            # keys, where a member does, is a writer's type with fewer members
+            # (XTypes 1.3 §7.2.4.4.8), and keeps the key hash.
+            frameless = version == 1 and not key_only and cls.EXTENSIBILITY == zidl_cdr.Extensibility.APPENDABLE
             for n in range(4, len(expected)):
                 try:
-                    cls.process_sample_from_cdr(expected[:n], key_only=key_only)
-                    raise AssertionError(f"accepted truncated {name} key={key_only} len={n}")
+                    got = cls.process_sample_from_cdr(expected[:n], key_only=key_only)
                 except zidl_cdr.CdrError:
-                    pass
+                    continue
+                assert frameless and got == expected_hash, f"accepted truncated {name} key={key_only} len={n}"
         checked += 1
 
     assert checked == 24, f"expected 24 vectors (LE + BE), checked {checked}"

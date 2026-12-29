@@ -141,9 +141,21 @@ static void check_derived(const TYPE(Derived) *v, int present) {
             FAILURES(N,input,size,key); \
             assert(zidl_cdr_reader_init(&r,input,size)==0); \
             assert(OptionalWire_##N##_skip(&r)==0 && r.pos==size); \
+            /* In XCDR1 a top-level appendable sample (here only Derived) has no \
+             * frame: one ending where a member does is a writer's type with \
+             * fewer members (XTypes 1.3 §7.2.4.4.8), and its value encodes \
+             * over it (in long headers). */ \
             for (size_t n=4;n<size;++n) { \
                 TYPE(N) partial=INIT; assert(zidl_cdr_reader_init(&r,input,n)==0); \
-                assert((key ? OptionalWire_##N##_deserialize_key_value(&r,&partial) : OptionalWire_##N##_deserialize(&r,&partial))!=0); \
+                int prc=(key ? OptionalWire_##N##_deserialize_key_value(&r,&partial) : OptionalWire_##N##_deserialize(&r,&partial)); \
+                assert(prc!=0 || (version==ZIDL_XCDR1 && strcmp(name,"Derived")==0)); \
+                if (prc==0 && !compact) { \
+                    uint8_t again[1024]; ZidlCdrWriter w; \
+                    zidl_cdr_writer_init_fixed(&w,again,sizeof again,version); zidl_cdr_writer_set_byte_order(&w,order); \
+                    assert(zidl_cdr_write_encap_kind(&w,ZIDL_EXT_APPENDABLE)==0); \
+                    assert((key ? OptionalWire_##N##_serialize_key_value(&w,&partial) : OptionalWire_##N##_serialize(&w,&partial))==0); \
+                    assert(w.len>=n && memcmp(again,input,n)==0); \
+                } \
                 assert(r.data==input && r.data_len==n && r.pos<=n); FREE(N,partial); \
             } \
         } \

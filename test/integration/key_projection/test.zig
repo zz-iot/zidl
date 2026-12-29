@@ -43,7 +43,14 @@ fn check(comptime T: type, value: T, name: []const u8) !void {
                 var partial: T = .{};
                 defer if (@hasDecl(T, "deinit")) partial.deinit(testing.allocator);
                 const result = if (key == 1) T.deserializeKeyInto(&partial, &reader, testing.allocator) else T.deserializeInto(&partial, &reader, testing.allocator);
-                if (result) |_| return error.AcceptedTruncation else |_| {}
+                // In XCDR1 a top-level appendable sample (here only ADerived)
+                // has no frame: one ending after its keys, where a member
+                // does, is a writer's type with fewer members (XTypes 1.3
+                // §7.2.4.4.8), and keeps the key hash.
+                if (result) |_| {
+                    if (key == 1 or version != 1 or T != P.ADerived) return error.AcceptedTruncation;
+                    try testing.expectEqual(hash, try T.computeKeyHashChecked(&partial));
+                } else |_| {}
                 try testing.expectEqual(n, reader.data.len);
                 try testing.expect(reader.pos <= n);
             }

@@ -1223,10 +1223,7 @@ fn writeUnion(reg: *Registry, enc: *Encoder, eq: Equivalence, u: *const ir.Union
 
 /// The enumerator annotated `@default_literal`, else the first declared one.
 fn defaultLiteral(e: *const ir.Enum) []const u8 {
-    for (e.enumerators) |en| {
-        if (hasRaw(en.raw, "default_literal")) return en.name;
-    }
-    return if (e.enumerators.len > 0) e.enumerators[0].name else "";
+    return if (e.defaultEnumerator()) |en| en.name else "";
 }
 
 /// Minimal or complete enumerated header (@appendable).

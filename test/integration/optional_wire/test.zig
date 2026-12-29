@@ -101,7 +101,22 @@ fn check(comptime T: type, present: bool, version: u8, order: u8, full: []const 
                 var partial: T = .{};
                 defer partial.deinit(testing.allocator);
                 const result = if (key == 1) T.deserializeKeyValueInto(&partial, &r, testing.allocator) else T.deserializeInto(&partial, &r, testing.allocator);
-                if (result) |_| return error.AcceptedTruncation else |_| {}
+                // In XCDR1 a top-level appendable sample (here only Derived)
+                // has no frame: one ending where a member does is a writer's
+                // type with fewer members (XTypes 1.3 §7.2.4.4.8), and its
+                // value encodes over it (in long headers).
+                if (result) |_| {
+                    if (version != 1 or T != P.Derived) return error.AcceptedTruncation;
+                    if (bytes.ptr == full.ptr) {
+                        var again: [1024]u8 = undefined;
+                        var w = zidl_cdr.RuntimeWriter.initFixed(&again, .xcdr1, if (order == 0) .little else .big);
+                        try w.writeBytes(full[0..4]);
+                        w.resetPayload();
+                        if (key == 1) try T.serializeKeyValue(&w, partial) else try T.serialize(&w, partial);
+                        try testing.expect(w.len >= n);
+                        try testing.expectEqualSlices(u8, bytes[0..n], again[0..n]);
+                    }
+                } else |_| {}
                 try testing.expectEqual(n, r.data.len);
                 try testing.expectEqual(bytes.ptr, r.data.ptr);
                 try testing.expect(r.pos <= n);

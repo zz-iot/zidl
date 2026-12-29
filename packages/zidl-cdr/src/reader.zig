@@ -60,7 +60,7 @@ pub fn Reader(comptime cfg: ReaderConfig) type {
             const encap = try framing.parseEncapsulation(data);
             if (cfg.version) |v| if (encap.version != v) return error.EncapsulationMismatch;
             if (cfg.order) |o| if (encap.order != o) return error.EncapsulationMismatch;
-            return .{ .data = data, .pos = 4, .byte_order = encap.order, .xcdr_version = encap.version, .is_pl_cdr = encap.is_pl_cdr };
+            return .{ .data = data[0..framing.payloadEnd(data)], .pos = 4, .byte_order = encap.order, .xcdr_version = encap.version, .is_pl_cdr = encap.is_pl_cdr };
         }
 
         /// The stream's encoding: the instance's own when it has one.

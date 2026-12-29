@@ -1,0 +1,67 @@
+// Writer and reader versions of evolving types (XTypes 1.3 §7.2.4.4.8).
+// Each row of vectors.txt encodes a writer's value and decodes it as a reader
+// type the writer's is assignable to.
+module TypeEvolution {
+  // Appendable: the writer adds or drops trailing members.
+  @appendable struct App1 { long a; };
+  @appendable struct App2 { long a; long b; };
+  @appendable struct App3 { long a; long b; @optional long c; string s; };
+  @appendable struct HoldApp1 { App1 x; long tail; };
+  @appendable struct HoldApp2 { App2 x; long tail; };
+  @appendable struct HoldApp3 { App3 x; long tail; };
+  @final struct FHoldApp1 { App1 x; long tail; };
+  @final struct FHoldApp2 { App2 x; long tail; };
+  @final struct FHoldApp3 { App3 x; long tail; };
+  @appendable struct SeqApp1 { sequence<App1> v; long tail; };
+  @appendable struct SeqApp2 { sequence<App2> v; long tail; };
+  @appendable struct SeqApp3 { sequence<App3> v; long tail; };
+  @final struct ArrApp1 { App1 v[2]; long tail; };
+  @final struct ArrApp2 { App2 v[2]; long tail; };
+  @final struct ArrApp3 { App3 v[2]; long tail; };
+  @final struct MapApp1 { map<long, App1> m; long tail; };
+  @final struct MapApp2 { map<long, App2> m; long tail; };
+  @final struct MapApp3 { map<long, App3> m; long tail; };
+
+  // Members the writer lacks take their defaults: @default, the enum's
+  // @default_literal, and those of a nested struct's members.
+  enum Kind { K0, @default_literal K1 };
+  @appendable struct AppD { long a; @default(5) long b; @default("hi") string s; Kind mode; };
+  @appendable struct AppN { long a; AppD d; AppD ds[2]; };
+
+  // Mutable: an unknown member, missing members, an unknown must-understand one.
+  @mutable struct MutW { @id(1) long a; @id(5) string extra; @id(4) long tail; };
+  @mutable struct MutWlite { @id(1) long a; @id(4) long tail; };
+  @mutable struct MutWmu { @id(1) long a; @id(8) @must_understand long mu; @id(4) long tail; };
+  @mutable struct MutR { @id(1) long a; @id(4) long tail; };
+  @mutable struct MutR2 { @id(1) long a; @id(2) long b; @id(6) @optional long o; @id(7) string s; @id(4) long tail; };
+  @mutable struct MutRD { @id(1) long a; @id(2) @default(5) long b; @id(3) @default(7) octet o;
+                          @id(7) @default("hi") string s; @id(10) Kind mode; @id(4) long tail; };
+  @mutable struct MutN { @id(1) long a; @id(2) AppD d; @id(4) long tail; };
+  @mutable struct MHold1 { @id(1) App1 x; @id(2) long tail; };
+  @mutable struct MHold2 { @id(1) App2 x; @id(2) long tail; };
+  @mutable struct MHold3 { @id(1) App3 x; @id(2) long tail; };
+
+  // Inheritance: a base's members count as the derived type's own.
+  @appendable struct App5 { long a; long d; long b; long c; long e; };
+  @appendable struct BaseA { long a; @default(4) long d; };
+  @appendable struct DerA : BaseA { long b; @default(3) long c; };
+  @mutable struct MBase { @id(1) long a; @id(3) @default(2) long q; };
+  @mutable struct MDer : MBase { @id(4) long tail; @id(9) @default(6) long z; };
+
+  // Unions: a case the reader lacks, and one in the reader's default arm.
+  @appendable union UW switch (long) { case 1: long x; case 2: string y; case 3: double z; };
+  @appendable union UR switch (long) { case 1: long x; case 2: string y; };
+  @appendable union UDR switch (long) { case 1: long x; case 2: string y; default: double d; };
+  @appendable struct UnW { UW u; long tail; };
+  @appendable struct UnR { UR u; long tail; };
+  @appendable struct UnDR { UDR u; long tail; };
+  @mutable union MUW switch (long) { case 1: long x; case 3: double z; };
+  @mutable union MUR switch (long) { case 1: long x; };
+  @appendable struct MUnW { MUW u; long tail; };
+  @appendable struct MUnR { MUR u; long tail; };
+
+  // Trailing padding (§7.6.3.1.2) is not a member.
+  @final struct PadW { long a; octet o; };
+  @appendable struct PadAW { long a; octet o; };
+  @appendable struct PadAR { long a; octet o; @default(9) octet p; };
+};

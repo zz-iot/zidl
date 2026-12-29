@@ -822,7 +822,7 @@ const Generator = struct {
         self.depth -= 1;
         try self.writeI("}\n\n");
 
-        const first_val: i32 = if (e.enumerators.len > 0) @bitCast(@as(u32, @truncate(e.enumerators[0].value))) else 0;
+        const first_val: i32 = if (e.defaultEnumerator()) |def| @bitCast(@as(u32, @truncate(def.value))) else 0;
         try self.printI("impl ::core::default::Default for {s} {{\n", .{name});
         self.depth += 1;
         try self.printI("fn default() -> Self {{ Self({d}) }}\n", .{first_val});
@@ -1263,7 +1263,11 @@ const Generator = struct {
             .appendable => {
                 try self.writeI("_r.dheader_scope_if_xcdr2(|_r| {\n");
                 self.depth += 1;
-                for (all_fields) |f| try self.emitReadStructField(f.member.*, f.id);
+                const absent_from = canonical.absentFrom(all_fields);
+                for (all_fields, 0..) |f, k| {
+                    if (k >= absent_from) try self.emitFrameEndCheck();
+                    try self.emitReadStructField(f.member.*, f.id);
+                }
                 try self.writeI("Ok(())\n");
                 self.depth -= 1;
                 try self.writeI("})?;\n");
@@ -1401,7 +1405,9 @@ const Generator = struct {
             try self.writeI("let mut _out = Self::default();\n");
             const framed = s.annotations.extensibility == .appendable;
             if (framed) try self.beginSkipFrame();
+            const absent_from = canonical.absentFrom(fields);
             for (fields, 0..) |f, i| {
+                if (framed and i >= absent_from) try self.emitFrameEndCheck();
                 try self.printI("if _field_mask & (1u64 << {d}) != 0 {{\n", .{i});
                 self.depth += 1;
                 try self.emitReadStructField(f.member.*, f.id);
@@ -1417,6 +1423,18 @@ const Generator = struct {
         } else {
             try self.writeI("Self::deserialize(_r)\n");
         }
+        self.depth -= 1;
+        try self.writeI("}\n");
+    }
+
+    /// Before an appendable struct's member: the writer's data may end here
+    /// (the DHEADER's frame in XCDR2; in XCDR1 the parameter's or payload's),
+    /// leaving this member and those after it with their defaults (XTypes 1.3
+    /// §7.2.4.4.8, Table 19).
+    fn emitFrameEndCheck(self: *Generator) !void {
+        try self.writeI("if _r.remaining() == 0 {\n");
+        self.depth += 1;
+        try self.writeI("return Ok(());\n");
         self.depth -= 1;
         try self.writeI("}\n");
     }

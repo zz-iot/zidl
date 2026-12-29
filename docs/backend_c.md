@@ -330,23 +330,32 @@ after a key-only deserialize.
 > its type. Callers should ensure `@optional @key` members are always populated
 > before calling `serialize_key`.
 
-### `apply_defaults`
+### Defaults
 
-When any `@optional` member also carries `@default`, the backend emits an
-`apply_defaults` function that sets each absent optional member to its default:
+A struct whose members have defaults gets `Foo_default`, which initializes
+fresh storage, and `Foo_apply_defaults`, which sets those members again:
 
 ```c
+void Cfg_default(Cfg *v);
 void Cfg_apply_defaults(Cfg *v);
 ```
 
-Call this after zero-initializing a struct or after deserialization to ensure
-absent members hold their IDL-specified defaults. The function is idempotent:
-it only writes fields whose presence bit is clear.
+A member's default is its `@default` value or, for an enum, its default
+literal: the `@default_literal` enumerator, or else the first (XTypes 1.3
+Table 9). A nested struct's members take their own defaults. For an
+`@optional` member, `Foo_apply_defaults` writes the default only when the
+presence bit is clear.
 
-`@default` on a **non-optional** member is not supported in the C backend and
-returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time.
-Use `@optional @default(v)` together, or switch to the C++/Zig/Java backends
-which emit inline field initializers for non-optional defaults.
+### Members missing from a sample
+
+A sample written with an older or newer version of an appendable or mutable
+type can leave out members (XTypes 1.3 §7.2.4.4.8). `Foo_deserialize` and the
+`--generate-views` view decoder give those members their defaults where the
+writer's data ends: the DHEADER's frame in XCDR2, a parameter's in a mutable
+struct, or the end of the payload for a top-level XCDR1 sample. Only members
+after the last key member may be missing; a sample without a key member is
+rejected as truncated. View strings that take a default point to a static
+literal.
 
 ---
 
@@ -368,7 +377,6 @@ promise allocation-free execution or complete IDL coverage. Current gaps, includ
 | User-supplied allocator for strings/sequences | Process-wide only — `zidl_cdr_set_allocator` sets one global `ZidlAllocator`; no per-type / per-reader / per-call override |
 | `@optional`: more than 64 members per struct | Returns `error.TooManyOptionalMembers` at codegen time |
 | `@optional`: `_set_` macro omitted for array-backed members | Use direct assignment + manual `_present` bit update |
-| `@default` on non-optional members | Returns `error.DefaultOnNonOptionalNotSupportedInCBackend` at codegen time |
 | Union discriminant: complex types | Emits `/* TODO: unsupported discriminant */` |
 | `--generate-interfaces`: full DDS object/resource adaptation | Opaque handle typedefs + free function declarations are generated (see [`ecosystem.md`](ecosystem.md) §`--generate-interfaces`); richer DDS object binding semantics remain runtime-specific future work |
 

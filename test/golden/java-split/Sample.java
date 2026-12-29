@@ -277,7 +277,9 @@ public class Sample implements java.io.Serializable {
 
     public static byte[] computeKeyHashFromCdr(byte[] _payload) {
         java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        io.zidl.cdr.Cdr.requireApi(5);
         int _xcdrVersion = _cdrDetectXcdr(_payload);
+        _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
         _buf.position(4);
         Sample _obj = deserializeFrom(_buf, 4, _xcdrVersion);
         return _obj.computeKeyHash();
@@ -285,7 +287,9 @@ public class Sample implements java.io.Serializable {
 
     public static byte[] computeKeyHashFromCdrKeyOnly(byte[] _payload) {
         java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        io.zidl.cdr.Cdr.requireApi(5);
         int _xcdrVersion = _cdrDetectXcdr(_payload);
+        _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
         _buf.position(4);
         Sample _obj = deserializeKey(_buf, 4, _xcdrVersion);
         return _obj.computeKeyHash();
@@ -299,9 +303,10 @@ public class Sample implements java.io.Serializable {
 
     public static byte[] projectKeyFromCdr(byte[] _sample) {
         try {
-            io.zidl.cdr.Cdr.requireApi(2);
+            io.zidl.cdr.Cdr.requireApi(5);
             int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
             java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            _in.limit(io.zidl.cdr.Cdr.payloadEnd(_sample));
             _in.position(4);
             Sample _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
             for (int _cap = 64; ; _cap *= 2) {

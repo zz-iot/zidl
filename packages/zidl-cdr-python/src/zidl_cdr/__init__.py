@@ -20,6 +20,7 @@ from .constants import (
     XcdrVersion,
     encapsulation_id,
     parse_encapsulation,
+    payload_end,
 )
 from .errors import (
     CdrBoundsError,
@@ -78,5 +79,6 @@ __all__ = [
     "encapsulation_id",
     "fixed_byte_count",
     "parse_encapsulation",
+    "payload_end",
     "require_api",
 ]

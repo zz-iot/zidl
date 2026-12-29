@@ -60,6 +60,7 @@ static int Beacon_deserialize_bounded_impl(ZidlCdrReader *_r, ::Beacon *_v) {
     }
     _rc = zidl_cdr_read_u32(_r, &_v->id);
     if (_rc) return _rc;
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     { const char *_sp; uint32_t _sl;
         _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
         if (_rc) return _rc;
@@ -289,6 +290,7 @@ static int Beacon_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
         { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
         if (_rc) return _rc;
     }
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     if (_want & (1ull << 1)) {
         { const char *_sp; uint32_t _sl;
             _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);

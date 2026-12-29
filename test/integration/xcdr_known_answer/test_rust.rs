@@ -23,6 +23,7 @@ fn check<T>(
     sample: &T,
     ver: XcdrVersion,
     compare_bytes: bool,
+    appendable: bool,
     encode: fn(&T, XcdrVersion) -> Vec<u8>,
     decode: fn(&[u8], XcdrVersion) -> zidl_cdr::Result<T>,
 ) where
@@ -48,12 +49,18 @@ fn check<T>(
     let reencoded = encode(&got, ver);
     assert_eq!(reencoded, ours, "{name} xcdr{ver_num} re-encode mismatch");
 
-    // Verify every strict prefix fails to decode cleanly.
+    // Every strict prefix fails to decode cleanly, but in XCDR1 a top-level
+    // appendable sample has no frame: one ending where a member does is a
+    // writer's type with fewer members (XTypes 1.3 §7.2.4.4.8), and its value,
+    // the rest defaulted, encodes over it.
     for cut in 0..reference.len() {
-        assert!(
-            decode(&reference[..cut], ver).is_err(),
-            "{name} xcdr{ver_num} accepted truncated {cut}-byte prefix"
-        );
+        if let Ok(got) = decode(&reference[..cut], ver) {
+            assert!(
+                ver == XcdrVersion::Xcdr1 && appendable,
+                "{name} xcdr{ver_num} accepted truncated {cut}-byte prefix"
+            );
+            assert_eq!(&encode(&got, ver)[..cut], &reference[..cut], "{name} xcdr{ver_num} {cut}-byte prefix");
+        }
     }
 }
 
@@ -81,7 +88,7 @@ macro_rules! check_type {
             }
             Ok(v)
         }
-        check($vectors, $name, $sample, $ver, $cmp, enc, dec);
+        check($vectors, $name, $sample, $ver, $cmp, <$ty>::EXTENSIBILITY == zidl_cdr::Extensibility::Appendable, enc, dec);
     }};
 }
 

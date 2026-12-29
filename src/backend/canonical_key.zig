@@ -49,6 +49,22 @@ pub fn wireFields(alloc: std.mem.Allocator, s: *const ir.Struct, projection: boo
     return result.toOwnedSlice(alloc);
 }
 
+/// The first of an appendable struct's wire fields its writer's data may
+/// leave out (XTypes 1.3 §7.2.4.4.8): an assignable writer's type has the
+/// same key members, so only members after the last key can be missing.
+pub fn absentFrom(wire_fields: []const Field) usize {
+    var i = wire_fields.len;
+    while (i > 0 and !wire_fields[i - 1].member.annotations.is_key) i -= 1;
+    return i;
+}
+
+/// `absentFrom` over a struct's own members.
+pub fn absentFromMembers(members: []const ir.StructMember) usize {
+    var i = members.len;
+    while (i > 0 and !members[i - 1].annotations.is_key) i -= 1;
+    return i;
+}
+
 pub fn zigMemberPath(alloc: std.mem.Allocator, field: Field) ![]u8 {
     var path = std.ArrayList(u8).empty;
     errdefer path.deinit(alloc);

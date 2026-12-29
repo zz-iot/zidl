@@ -50,13 +50,17 @@ def main() -> int:
         got = decode(cls, reference, xcdr)
         assert got == sample, f"{name} xcdr{xcdr} decoded value mismatch:\n  got={got!r}\n  exp={sample!r}"
         assert encode(got, xcdr) == ours, f"{name} xcdr{xcdr} re-encode mismatch"
+        # In XCDR1 a top-level appendable sample has no frame: a prefix ending
+        # where a member does is a writer's type with fewer members (XTypes 1.3
+        # §7.2.4.4.8), and its value, the rest defaulted, encodes over it.
         for cut in range(len(reference)):
-            failed = False
             try:
-                decode(cls, reference[:cut], xcdr)
+                got = decode(cls, reference[:cut], xcdr)
             except (zidl_cdr.CdrError, AssertionError):
-                failed = True
-            assert failed, f"{name} xcdr{xcdr} accepted truncated {cut}-byte prefix"
+                continue
+            assert xcdr == 1 and cls.EXTENSIBILITY == zidl_cdr.Extensibility.APPENDABLE, (
+                f"{name} xcdr{xcdr} accepted truncated {cut}-byte prefix")
+            assert encode(got, xcdr)[:cut] == reference[:cut], f"{name} xcdr{xcdr} {cut}-byte prefix"
 
     def make_u(d: int) -> KA.U:
         u = KA.U()

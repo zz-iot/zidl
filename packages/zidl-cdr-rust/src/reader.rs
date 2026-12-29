@@ -3,7 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::constants::{parse_encapsulation, ByteOrder, Encapsulation, XcdrVersion};
+use crate::constants::{parse_encapsulation, payload_end, ByteOrder, Encapsulation, XcdrVersion};
 use crate::error::{CdrError, Result};
 use crate::fixed::{decode_fixed_mantissa, fixed_byte_count, Fixed};
 use crate::writer::CdrPrimitive;
@@ -41,7 +41,7 @@ impl<'a> CdrReader<'a> {
         Ok(Self {
             data,
             pos: 4,
-            end: data.len(),
+            end: payload_end(data),
             origin: 4,
             version: encap.version,
             order: encap.order,

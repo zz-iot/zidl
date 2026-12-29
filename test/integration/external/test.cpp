@@ -68,11 +68,19 @@ static void round_trip(Ser<T> ser, Des<T> des, const T &value, int kind) {
         assert(encode(ser, copy, kind, c, sizeof c) == na && !std::memcmp(a, c, na));
     }
     assert(live == before);
+    // In XCDR1 a top-level appendable sample has no frame: one ending where a
+    // member does is a writer's type with fewer members (XTypes 1.3
+    // §7.2.4.4.8), their external values allocated, and its value encodes
+    // over it.
     for (size_t cut = 4; cut < na; cut++) {
         {
             T out{};
             assert(zidl_cdr_reader_init(&r, a, cut) == 0);
-            assert(des(&r, &out) != 0);
+            if (des(&r, &out) == 0) {
+                assert(version == ZIDL_XCDR1 && kind == ZIDL_EXT_APPENDABLE);
+                const size_t nc = encode(ser, out, kind, c, sizeof c);
+                assert(nc >= cut && !std::memcmp(a, c, cut));
+            }
         }
         assert(live == before);
     }

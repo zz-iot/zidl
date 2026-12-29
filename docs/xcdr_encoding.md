@@ -35,6 +35,12 @@ extensibility (Zig `writeEncapHeader` / `writeEncapHeaderDelimited` /
 readers accept all six XCDR2 identifiers. In XCDR1 the identifier is PLAIN_CDR,
 or PL_CDR for a `@mutable` top-level type (XTypes 1.3 Table 35).
 
+The options' low two bits count padding after the data (XTypes 1.3 §7.6.3.1.2): a
+writer padding a payload to a multiple of 4 sets them. Readers end the data that much
+early, when the payload is a multiple of 4 long and holds that many bytes, and
+otherwise use the whole payload (`payloadEnd` in each runtime). Writers here send
+no padding and options 0.
+
 **After writing the encap header, CDR position resets to 0.**
 All alignment pads are computed from this reset position (the start of the CDR payload),
 not from the start of the buffer.
@@ -150,6 +156,21 @@ natural alignment.
 
 Members serialize in declaration order, each at natural alignment from the current CDR position.
 If the struct has a base type (`struct Derived : Base`), base members serialize first, then derived members.
+
+---
+
+## Members missing from a sample
+
+A writer and reader with assignable versions of an appendable or mutable type can
+disagree on its members (XTypes 1.3 §7.2.4.4.8). A reader skips the members it
+doesn't know. Its members that the writer's data leaves out take their defaults
+(Table 9): `@default`, an enum's default literal, a nested struct's defaults, and
+absent for `@optional`. An appendable struct's members end where its frame does: its
+DHEADER's in XCDR2; in XCDR1 the enclosing mutable parameter's, or the payload's
+for a top-level sample. So in XCDR1 only a top-level appendable struct, or one in a
+mutable member, can be shorter than the reader's type. Assignable types have the
+same key members, so only members after the last key can be missing, and key-only
+decoding never stops early.
 
 ---
 

@@ -1974,6 +1974,18 @@ fn structHasOptional(s: *const ir.Struct) bool {
     return false;
 }
 
+/// A member's default: its `@default`, else for a non-optional enum member
+/// the enum's default literal (XTypes 1.3 Table 9, §7.3.1.2.1.10) when its
+/// value is not the zero a zeroed struct already holds.
+fn memberDefault(m: ir.StructMember) ?ir.AnnotationParamValue {
+    if (m.annotations.default_value) |dv| return dv;
+    if (m.annotations.is_optional or m.annotations.is_external or m.dimensions.len > 0) return null;
+    const resolved = cdr_skip.resolveAlias(m.type_ref);
+    if (resolved != .named or resolved.named != .enum_) return null;
+    const def = resolved.named.enum_.defaultEnumerator() orelse return null;
+    return if (def.value != 0) .{ .scoped_name = def.name } else null;
+}
+
 fn structHasDefault(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
@@ -1982,7 +1994,7 @@ fn structHasDefault(s: *const ir.Struct) bool {
         }
     }
     for (s.members) |m| {
-        if (m.annotations.default_value != null) return true;
+        if (memberDefault(m) != null) return true;
         if (!m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) return true;
     }
     return false;
@@ -2377,6 +2389,161 @@ const CdrGenerator = struct {
         try self.writeI("}\n");
     }
 
+    /// Whether a member the writer's data leaves out needs a statement to take
+    /// its default (XTypes 1.3 §7.2.4.4.8, Table 19): an optional one takes
+    /// no value, and others hold zero, which is their default unless
+    /// `memberDefault` or a nested struct's says otherwise.
+    fn absentNeedsDefault(field: canonical.Field, view: bool) bool {
+        const m = field.member.*;
+        if (view) return viewMemberHasDefault(m);
+        if (m.annotations.is_optional) return false;
+        if (m.annotations.is_external) return true;
+        if (memberDefault(m) != null) return true;
+        return typeRefHasStructDefault(m.type_ref);
+    }
+
+    /// `absentNeedsDefault` for a view's member: a nested struct is a view
+    /// of its own, and a string borrows, so its default is a static literal.
+    fn viewMemberHasDefault(m: ir.StructMember) bool {
+        if (m.annotations.is_optional) return false;
+        return switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
+            .struct_view => viewStructHasDefault(cdr_skip.resolveAlias(m.type_ref).named.struct_),
+            .string => if (viewDefault(m)) |dv| dv == .string else false,
+            .primitives => false,
+            .owned => memberDefault(m) != null or typeRefHasStructDefault(m.type_ref),
+        };
+    }
+
+    fn viewStructHasDefault(s: *const ir.Struct) bool {
+        if (s.base) |base| switch (base) {
+            .struct_ => |parent| if (viewStructHasDefault(parent)) return true,
+            else => {},
+        };
+        for (s.members) |m| if (viewMemberHasDefault(m)) return true;
+        return false;
+    }
+
+    /// A view member's default as a value: one naming a constant is the
+    /// constant's (`emitMemberDefaultAssign`).
+    fn viewDefault(m: ir.StructMember) ?ir.AnnotationParamValue {
+        const dv = memberDefault(m) orelse return null;
+        return if (dv == .scoped_name) m.annotations.default_constant orelse dv else dv;
+    }
+
+    fn anyAbsentDefault(wire_fields: []const canonical.Field, view: bool) bool {
+        for (wire_fields) |field| if (absentNeedsDefault(field, view)) return true;
+        return false;
+    }
+
+    /// Sets an absent member to its default. The struct is zeroed or holds
+    /// its `_default` values, so a string default replaces NULL or itself.
+    fn emitAbsentDefault(self: *CdrGenerator, field: canonical.Field, view: bool) !void {
+        if (view) return self.emitViewAbsentDefault(field);
+        const m = field.member.*;
+        try self.openWireField(field, false, true);
+        if (memberDefault(m)) |dv| {
+            try self.emitMemberDefaultAssign(field.owner, m, field.index, dv, false);
+            // A heap string default the allocator couldn't copy fails the decode.
+            const heap_string = m.dimensions.len == 0 and boundedStringElem(m.type_ref) == null and switch (cdr_skip.resolveAlias(m.type_ref)) {
+                .string, .wstring => true,
+                else => false,
+            };
+            if (heap_string) try self.printI("if (!_s_{s}) return ZIDL_CDR_OVERFLOW;\n", .{m.name});
+        } else if (m.annotations.is_external) {
+            const ptr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            defer self.alloc.free(ptr);
+            try self.emitAllocExternal(ptr);
+        } else {
+            const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+            defer self.alloc.free(lval);
+            try self.emitNestedStructApplyDefaults(lval, m.type_ref, m.dimensions, 0);
+        }
+        try self.closeWireField(field, true);
+    }
+
+    /// `emitAbsentDefault` in a view, which starts zeroed: a nested view's
+    /// members take theirs in place, through `_v` rebound to it.
+    fn emitViewAbsentDefault(self: *CdrGenerator, field: canonical.Field) anyerror!void {
+        const m = field.member.*;
+        try self.openWireField(field, false, true);
+        switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
+            .struct_view => {
+                const nested = cdr_skip.resolveAlias(m.type_ref).named.struct_;
+                const nested_c = try self.prefixedCName(cdr_skip.viewStructQname(m.type_ref));
+                defer self.alloc.free(nested_c);
+                try self.printI("{{ {s}View *const _vn = &_v->{s};\n", .{ nested_c, m.name });
+                self.indent_depth += 1;
+                try self.printI("{s}View *_v = _vn;\n", .{nested_c});
+                const fields = try canonical.wireFields(self.alloc, nested, false);
+                defer self.alloc.free(fields);
+                for (fields) |f| if (viewMemberHasDefault(f.member.*)) try self.emitViewAbsentDefault(f);
+                self.indent_depth -= 1;
+                try self.writeI("}\n");
+            },
+            .string => {
+                const esc = try escapeStringC(self.alloc, viewDefault(m).?.string);
+                defer self.alloc.free(esc);
+                try self.printI("_v->{s} = \"{s}\";\n", .{ m.name, esc });
+            },
+            .primitives => {},
+            .owned => if (memberDefault(m)) |dv| {
+                try self.emitMemberDefaultAssign(field.owner, m, field.index, dv, false);
+            } else {
+                const lval = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
+                defer self.alloc.free(lval);
+                try self.emitNestedStructApplyDefaults(lval, m.type_ref, m.dimensions, 0);
+            },
+        }
+        try self.closeWireField(field, true);
+    }
+
+    /// Before an appendable struct's member: the writer's data may end here
+    /// (the DHEADER's frame in XCDR2; in XCDR1 the parameter's or payload's),
+    /// leaving this member and those after it absent.
+    fn emitFrameEndCheck(self: *CdrGenerator, k: usize, defaults: bool) !void {
+        if (defaults) {
+            try self.printI("if (_r->pos >= _r->data_len) {{ _absent = {d}u; goto _absent_members; }}\n", .{k});
+        } else try self.writeI("if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;\n");
+    }
+
+    /// The absent members' defaults, from `_absent` on.
+    fn emitAbsentMembers(self: *CdrGenerator, wire_fields: []const canonical.Field, from: usize, view: bool) !void {
+        try self.write("_absent_members:\n");
+        for (wire_fields, 0..) |field, k| {
+            if (k < from or !absentNeedsDefault(field, view)) continue;
+            try self.printI("if (_absent <= {d}u) {{\n", .{k});
+            self.indent_depth += 1;
+            try self.emitAbsentDefault(field, view);
+            self.indent_depth -= 1;
+            try self.writeI("}\n");
+        }
+        try self.writeI("return ZIDL_CDR_OK;\n");
+    }
+
+    /// A mutable struct's members its data left out take their defaults.
+    fn emitUnseenDefaults(self: *CdrGenerator, wire_fields: []const canonical.Field, view: bool) !void {
+        for (wire_fields, 0..) |field, k| {
+            if (!absentNeedsDefault(field, view) or field.member.annotations.is_external) continue;
+            try self.printI("if (!_seen_{d}) {{\n", .{k});
+            self.indent_depth += 1;
+            try self.emitAbsentDefault(field, view);
+            self.indent_depth -= 1;
+            try self.writeI("}\n");
+        }
+    }
+
+    fn emitSeenFlags(self: *CdrGenerator, wire_fields: []const canonical.Field, view: bool) !void {
+        for (wire_fields, 0..) |field, k| {
+            if (!absentNeedsDefault(field, view) or field.member.annotations.is_external) continue;
+            try self.printI("bool _seen_{d} = false;\n", .{k});
+        }
+    }
+
+    fn emitMarkSeen(self: *CdrGenerator, field: canonical.Field, k: usize, view: bool) !void {
+        if (!absentNeedsDefault(field, view) or field.member.annotations.is_external) return;
+        try self.printI("_seen_{d} = true;\n", .{k});
+    }
+
     fn emitOptionalValueFns(self: *CdrGenerator, c_name: []const u8, suffix: []const u8, field: canonical.Field) !void {
         const m = field.member.*;
         const id = m.annotations.memberId(@intCast(field.index));
@@ -2650,14 +2817,16 @@ const CdrGenerator = struct {
         try self.writeI("int _rc = ZIDL_CDR_OK; (void)_rc;\n");
         try cdr_skip.markEmptyParams(self, s, "_r, _v");
         if (mutable) {
+            try self.emitSeenFlags(wire_fields, true);
             try cdr_skip.openMutableRead(self);
             try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\n");
             self.indent_depth += 1;
-            for (wire_fields) |field| {
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
                 try self.printI("case {d}: {{\n", .{memberIdAtC(m, field.index)});
                 self.indent_depth += 1;
+                try self.emitMarkSeen(field, k, true);
                 try self.openWireField(field, false, false);
                 if (m.annotations.is_optional) {
                     try self.printI("_v->_present |= (1ULL << {d}u);\n", .{optBitIdxForMember(field.owner.*, field.index)});
@@ -2678,6 +2847,7 @@ const CdrGenerator = struct {
             try self.writeI("}\n");
             self.indent_depth -= 1;
             try self.writeI("}\n");
+            try self.emitUnseenDefaults(wire_fields, true);
         } else {
             if (appendable) {
                 try self.writeI("if (_r->xcdr_version == ZIDL_XCDR2) {\n");
@@ -2689,8 +2859,12 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             }
-            for (wire_fields) |field| {
+            const absent_from = canonical.absentFrom(wire_fields);
+            const defaults = appendable and anyAbsentDefault(wire_fields[absent_from..], true);
+            if (defaults) try self.writeI("size_t _absent = 0;\n");
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
+                if (appendable and k >= absent_from) try self.emitFrameEndCheck(k, defaults);
                 try self.openWireField(field, false, true);
                 if (m.annotations.is_optional) {
                     try self.printI("_rc = {s}_optional_read_view_{d}(_r, _v);\n", .{ c_name, m.annotations.memberId(@intCast(field.index)) });
@@ -2702,8 +2876,10 @@ const CdrGenerator = struct {
                 }
                 try self.closeWireField(field, true);
             }
+            try self.writeI("return ZIDL_CDR_OK;\n");
+            if (defaults) try self.emitAbsentMembers(wire_fields, absent_from, true);
         }
-        try self.writeI("return ZIDL_CDR_OK;\n");
+        if (mutable) try self.writeI("return ZIDL_CDR_OK;\n");
         try self.write("}\n\n");
 
         // The public entry: a failed decode leaves nothing to free.
@@ -2833,16 +3009,18 @@ const CdrGenerator = struct {
                 try self.writeI("_v->_present = 0;\n");
                 try self.closeWireField(field, true);
             }
+            try self.emitSeenFlags(wire_fields, false);
             try cdr_skip.openMutableRead(self);
             try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\n");
             self.indent_depth += 1;
-            for (wire_fields) |field| {
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
                 const idx = field.index;
                 const member_id: u32 = memberIdAtC(m, idx);
                 try self.printI("case {d}: {{\n", .{member_id});
                 self.indent_depth += 1;
+                try self.emitMarkSeen(field, k, false);
                 try self.openWireField(field, false, false);
                 if (hasPresentBit(m)) {
                     // @mutable + @optional: receiving the EMHEADER means the field is present.
@@ -2867,6 +3045,7 @@ const CdrGenerator = struct {
             try self.writeI("}\n"); // switch
             self.indent_depth -= 1;
             try self.writeI("}\n"); // while
+            try self.emitUnseenDefaults(wire_fields, false);
             try self.emitExternalDefaultsC(wire_fields);
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
@@ -2889,8 +3068,12 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
 
-            for (wire_fields) |field| {
+            const absent_from = canonical.absentFrom(wire_fields);
+            const defaults = appendable and anyAbsentDefault(wire_fields[absent_from..], false);
+            if (defaults) try self.writeI("size_t _absent = 0;\n");
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
+                if (appendable and k >= absent_from) try self.emitFrameEndCheck(k, defaults);
                 try self.openWireField(field, false, true);
                 if (m.annotations.is_optional) {
                     try self.printI("_rc = {s}_optional_read_{d}{s}(_r, _v);\n", .{ c_name, m.annotations.memberId(@intCast(field.index)), suffix });
@@ -2903,6 +3086,7 @@ const CdrGenerator = struct {
                 try self.closeWireField(field, true);
             }
             try self.writeI("return ZIDL_CDR_OK;\n");
+            if (defaults) try self.emitAbsentMembers(wire_fields, absent_from, false);
             try self.write("}\n\n");
         }
     }
@@ -3097,7 +3281,14 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             }
+            // Without a base (or the fallback above), wire fields are the members.
+            const fields = try canonical.wireFields(self.alloc, s, false);
+            defer self.alloc.free(fields);
+            const absent_from = canonical.absentFrom(fields);
+            const defaults = appendable and anyAbsentDefault(fields[absent_from..], false);
+            if (defaults) try self.writeI("size_t _absent = 0;\n");
             for (s.members, 0..) |m, idx| {
+                if (appendable and idx >= absent_from) try self.emitFrameEndCheck(idx, defaults);
                 try self.printI("if (_want & (1ull << {d})) {{\n", .{idx});
                 self.indent_depth += 1;
                 if (m.annotations.is_optional) {
@@ -3114,6 +3305,7 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
             try self.writeI("return ZIDL_CDR_OK;\n");
+            if (defaults) try self.emitAbsentMembers(fields, absent_from, false);
         }
         try self.write("}\n\n");
 
@@ -4445,7 +4637,7 @@ const CdrGenerator = struct {
             }
         }
         for (s.members, 0..) |m, idx| {
-            if (m.annotations.default_value) |dv| {
+            if (memberDefault(m)) |dv| {
                 try self.emitMemberDefaultAssign(s, m, idx, dv, true);
             } else if (!m.annotations.is_optional and !m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) {
                 const field_expr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});
@@ -4475,7 +4667,7 @@ const CdrGenerator = struct {
             }
         }
         for (s.members, 0..) |m, idx| {
-            if (m.annotations.default_value) |dv| {
+            if (memberDefault(m)) |dv| {
                 try self.emitMemberDefaultAssign(s, m, idx, dv, false);
             } else if (!m.annotations.is_external and typeRefHasStructDefault(m.type_ref)) {
                 const field_expr = try std.fmt.allocPrint(self.alloc, "_v->{s}", .{m.name});

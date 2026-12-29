@@ -282,6 +282,16 @@ pub const Enum = struct {
     enumerators: []const Enumerator,
     annotations: EnumAnnotations,
     is_imported: bool = false,
+
+    /// The enumerator the enum's default value takes (XTypes 1.3
+    /// §7.3.1.2.1.10, Table 9): the one annotated `@default_literal`, else
+    /// the first declared. Null only for an enum without enumerators.
+    pub fn defaultEnumerator(self: *const Enum) ?*const Enumerator {
+        for (self.enumerators) |*en| {
+            for (en.raw) |a| if (std.ascii.eqlIgnoreCase(a.name, "default_literal")) return en;
+        }
+        return if (self.enumerators.len > 0) &self.enumerators[0] else null;
+    }
 };
 
 pub const Enumerator = struct {

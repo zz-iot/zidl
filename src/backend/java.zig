@@ -530,6 +530,15 @@ const Generator = struct {
         try self.write("    try {\n");
     }
 
+    /// Before an appendable struct's member: the writer's data may end here
+    /// (the DHEADER's frame in XCDR2; in XCDR1 the parameter's or payload's),
+    /// leaving this member and those after it with their defaults (XTypes 1.3
+    /// §7.2.4.4.8, Table 19). The `finally` restores the limit.
+    fn emitFrameEndCheck(self: *Generator) !void {
+        try self.ind();
+        try self.write("    if (!_buf.hasRemaining()) return _out;\n");
+    }
+
     fn emitAppendableReadEnd(self: *Generator) !void {
         try self.ind();
         try self.write("    } finally { _buf.limit(_frameLimit); }\n");
@@ -683,6 +692,10 @@ const Generator = struct {
             defer self.alloc.free(dflt);
             try self.ind();
             try self.print("    this.{s} = {s};\n", .{ m.name, dflt });
+            if (m.annotations.is_optional) continue;
+            self.depth += 1;
+            defer self.depth -= 1;
+            try self.emitArrayElementDefaults(m.type_ref, m.dimensions, "this.", m.name);
         }
         try self.ind();
         try self.write("}\n");
@@ -948,10 +961,16 @@ const Generator = struct {
         defer self.alloc.free(initial);
         try self.ind();
         try self.print("{s}{s} = {s};\n", .{ prefix, cas.name, initial });
+        try self.emitArrayElementDefaults(cas.type_ref, cas.dimensions, prefix, cas.name);
+    }
+
+    /// Fills a new array's reference elements (structs, strings, enums,
+    /// collections), which Java leaves null, with their defaults.
+    fn emitArrayElementDefaults(self: *Generator, type_ref: ir.TypeRef, dimensions: []const u64, prefix: []const u8, name: []const u8) !void {
         var dims: std.ArrayList(u64) = .empty;
         defer dims.deinit(self.alloc);
-        try dims.appendSlice(self.alloc, cas.dimensions);
-        var elem = cas.type_ref;
+        try dims.appendSlice(self.alloc, dimensions);
+        var elem = type_ref;
         while (cdr_skip.arrayTypedefOf(elem)) |td| {
             try dims.appendSlice(self.alloc, td.dimensions);
             elem = td.type_ref;
@@ -961,7 +980,7 @@ const Generator = struct {
         var access: std.ArrayList(u8) = .empty;
         defer access.deinit(self.alloc);
         try access.appendSlice(self.alloc, prefix);
-        try access.appendSlice(self.alloc, cas.name);
+        try access.appendSlice(self.alloc, name);
         for (dims.items, 0..) |dim, i| {
             try self.ind();
             try self.print("for (int _init{d}=0; _init{d}<{d}; ++_init{d}) {{\n", .{ i, i, dim, i });
@@ -2085,7 +2104,9 @@ const Generator = struct {
             try self.emitMutableReadClose("    ");
         } else {
             if (appendable) try self.emitAppendableReadBegin();
-            for (wire_fields) |field| {
+            const absent_from = canonical.absentFrom(wire_fields);
+            for (wire_fields, 0..) |field, k| {
+                if (appendable and k >= absent_from) try self.emitFrameEndCheck();
                 try self.emitWireMemberRead(field, "_out", "    ", false);
             }
             if (appendable) try self.emitAppendableReadEnd();
@@ -2267,7 +2288,11 @@ const Generator = struct {
             try self.ind();
             try self.write("    java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
             try self.ind();
+            try self.write("    io.zidl.cdr.Cdr.requireApi(5);\n");
+            try self.ind();
             try self.write("    int _xcdrVersion = _cdrDetectXcdr(_payload);\n");
+            try self.ind();
+            try self.write("    _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));\n");
             try self.ind();
             try self.write("    _buf.position(4);\n");
             try self.ind();
@@ -2289,7 +2314,11 @@ const Generator = struct {
             try self.ind();
             try self.write("    java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
             try self.ind();
+            try self.write("    io.zidl.cdr.Cdr.requireApi(5);\n");
+            try self.ind();
             try self.write("    int _xcdrVersion = _cdrDetectXcdr(_payload);\n");
+            try self.ind();
+            try self.write("    _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));\n");
             try self.ind();
             try self.write("    _buf.position(4);\n");
             try self.ind();
@@ -2355,11 +2384,13 @@ const Generator = struct {
         try self.ind();
         try self.write("    try {\n");
         try self.ind();
-        try self.write("        io.zidl.cdr.Cdr.requireApi(2);\n");
+        try self.write("        io.zidl.cdr.Cdr.requireApi(5);\n");
         try self.ind();
         try self.write("        int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);\n");
         try self.ind();
         try self.write("        java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
+        try self.ind();
+        try self.write("        _in.limit(io.zidl.cdr.Cdr.payloadEnd(_sample));\n");
         try self.ind();
         try self.write("        _in.position(4);\n");
         try self.ind();
@@ -2448,7 +2479,9 @@ const Generator = struct {
             try self.ind();
             try self.print("    {s} _out = new {s}();\n", .{ jn, jn });
             if (appendable) try self.emitAppendableReadBegin();
+            const absent_from = canonical.absentFromMembers(s.members);
             for (s.members, 0..) |m, idx| {
+                if (appendable and idx >= absent_from) try self.emitFrameEndCheck();
                 try self.ind();
                 try self.print("    if ((_want & (1L << {d})) != 0) {{\n", .{idx});
                 try self.emitMemberDeserializeKey(m, "_out", "        ");
@@ -3541,10 +3574,12 @@ const Generator = struct {
                     break :blk try self.defaultForTypeRef(t.type_ref);
                 },
                 .enum_ => |e| blk: {
-                    if (e.enumerators.len == 0) break :blk self.alloc.dupe(u8, "null");
+                    const def = e.defaultEnumerator() orelse break :blk self.alloc.dupe(u8, "null");
                     const name = try self.qualNameToJava(e.qualified_name);
                     defer self.alloc.free(name);
-                    break :blk std.fmt.allocPrint(self.alloc, "{s}.values()[0]", .{name});
+                    // The default enumerator (XTypes 1.3 Table 9), by position.
+                    const index = (@intFromPtr(def) - @intFromPtr(e.enumerators.ptr)) / @sizeOf(ir.Enumerator);
+                    break :blk std.fmt.allocPrint(self.alloc, "{s}.values()[{d}]", .{ name, index });
                 },
                 .bitmask => self.alloc.dupe(u8, "0"),
                 .native, .interface => self.alloc.dupe(u8, "null"),

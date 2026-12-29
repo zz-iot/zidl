@@ -1453,7 +1453,11 @@ const Generator = struct {
                 if (all_fields.len == 0) {
                     try self.writeI("pass\n");
                 } else {
-                    for (all_fields) |f| try self.emitReadStructField(f.member.*, f.id);
+                    const absent_from = canonical.absentFrom(all_fields);
+                    for (all_fields, 0..) |f, k| {
+                        if (k >= absent_from) try self.emitFrameEndCheck();
+                        try self.emitReadStructField(f.member.*, f.id);
+                    }
                 }
                 self.depth -= 1;
             },
@@ -1617,7 +1621,9 @@ const Generator = struct {
             try self.writeI("with _r.dheader_scope_if_xcdr2():\n");
             self.depth += 1;
         }
+        const absent_from = canonical.absentFrom(fields);
         for (fields, 0..) |f, i| {
+            if (delimited and i >= absent_from) try self.emitFrameEndCheck();
             try self.printI("if field_mask & (1 << {d}):\n", .{i});
             self.depth += 1;
             try self.emitReadStructField(f.member.*, f.id);
@@ -1629,6 +1635,17 @@ const Generator = struct {
         }
         if (delimited) self.depth -= 1;
         try self.writeI("return _out\n");
+    }
+
+    /// Before an appendable struct's member: the writer's data may end here
+    /// (the DHEADER's frame in XCDR2; in XCDR1 the parameter's or payload's),
+    /// leaving this member and those after it with their defaults (XTypes 1.3
+    /// §7.2.4.4.8, Table 19).
+    fn emitFrameEndCheck(self: *Generator) !void {
+        try self.writeI("if _r.remaining == 0:\n");
+        self.depth += 1;
+        try self.writeI("return _out\n");
+        self.depth -= 1;
     }
 
     // A nested aggregate needs its own traversal even if it is not a topic.
@@ -3200,8 +3217,8 @@ const Generator = struct {
                 .enum_ => |e| blk: {
                     const q = try qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
                     defer self.alloc.free(q);
-                    if (e.enumerators.len > 0) {
-                        const first = try escapeIdent(self.alloc, e.enumerators[0].name);
+                    if (e.defaultEnumerator()) |def| {
+                        const first = try escapeIdent(self.alloc, def.name);
                         defer self.alloc.free(first);
                         break :blk std.fmt.allocPrint(self.alloc, "field(default_factory=lambda: {s}.{s})", .{ q, first });
                     }
@@ -3253,8 +3270,8 @@ const Generator = struct {
                 .enum_ => |e| blk: {
                     const q = try qualifiedToPy(self.alloc, e.qualified_name, self.opts.type_prefix, true);
                     defer self.alloc.free(q);
-                    if (e.enumerators.len > 0) {
-                        const first = try escapeIdent(self.alloc, e.enumerators[0].name);
+                    if (e.defaultEnumerator()) |def| {
+                        const first = try escapeIdent(self.alloc, def.name);
                         defer self.alloc.free(first);
                         break :blk std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ q, first });
                     }

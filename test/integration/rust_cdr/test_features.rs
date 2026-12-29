@@ -159,7 +159,15 @@ fn test_selection() {
     );
     assert_eq!(r.read_raw_bytes(4).unwrap(), b"tail");
 
+    // A frame holding only `lead` is a writer's type with only that member:
+    // the rest take their defaults (XTypes 1.3 §7.2.4.4.8, Table 19).
     wire[4..8].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        Projection::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 1 << 8).unwrap(),
+        Projection::default()
+    );
+    // One that ends inside a member is malformed.
+    wire[4..8].copy_from_slice(&2u32.to_le_bytes());
     assert_eq!(
         Projection::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 0),
         Err(CdrError::Truncated)

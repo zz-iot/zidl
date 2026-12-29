@@ -1479,9 +1479,21 @@ const Generator = struct {
             const dv_str = try self.formatDefaultValueCpp(dv, type_ref);
             defer self.alloc.free(dv_str);
             try self.print("{s}{s} {s}{{{s}}};\n", .{ indent, cpp_type, name, dv_str });
+        } else if (nonZeroDefaultEnumerator(type_ref)) |def| {
+            // `{}` is zero, not the enum's default (XTypes 1.3 Table 9).
+            try self.print("{s}{s} {s}{{{s}::{s}}};\n", .{ indent, cpp_type, name, cpp_type, def.name });
         } else {
             try self.print("{s}{s} {s}{{}};\n", .{ indent, cpp_type, name });
         }
+    }
+
+    /// The default enumerator of an enum member's type when its value is not
+    /// zero, which value-initialization would give instead.
+    fn nonZeroDefaultEnumerator(type_ref: ir.TypeRef) ?*const ir.Enumerator {
+        const resolved = resolveTypeRef(type_ref);
+        if (resolved != .named or resolved.named != .enum_) return null;
+        const def = resolved.named.enum_.defaultEnumerator() orelse return null;
+        return if (def.value != 0) def else null;
     }
 
     /// Format an `AnnotationParamValue` as a C++ initializer expression.
@@ -2255,8 +2267,10 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             }
-            for (wire_fields) |field| {
+            const absent_from = canonical.absentFrom(wire_fields);
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
+                if (appendable and k >= absent_from) try self.emitFrameEndCheck(false);
                 try self.openWireField(field, false, true);
                 if (m.annotations.is_optional) {
                     try self.printI("_rc = {s}_optional_read_view_{d}(_r, _v);\n", .{ c_name, m.annotations.memberId(@intCast(field.index)) });
@@ -2329,6 +2343,21 @@ const CdrGenerator = struct {
         }
         try self.writeI("return ZIDL_CDR_OK;\n");
         try self.write("}\n\n");
+    }
+
+    /// Before an appendable struct's member: the writer's data may end here
+    /// (the DHEADER's frame in XCDR2; in XCDR1 the parameter's or payload's),
+    /// leaving this member and those after it absent with their defaults
+    /// (XTypes 1.3 §7.2.4.4.8, Table 19).
+    fn emitFrameEndCheck(self: *CdrGenerator, in_block: bool) !void {
+        try self.writeI(if (in_block) "if (_r->pos >= _r->data_len) break;\n" else "if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;\n");
+    }
+
+    fn hasRequiredExternal(wire_fields: []const canonical.Field) bool {
+        for (wire_fields) |field| {
+            if (field.member.annotations.is_external and !field.member.annotations.is_optional) return true;
+        }
+        return false;
     }
 
     fn emitStructValueFns(self: *CdrGenerator, s: *const ir.Struct, c_name: []const u8, cpp_qname: []const u8, projection: bool) !void {
@@ -2428,8 +2457,16 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
 
-            for (wire_fields) |field| {
+            // Absent non-optional external members still get their values.
+            const absent_from = canonical.absentFrom(wire_fields);
+            const externals = appendable and hasRequiredExternal(wire_fields[absent_from..]);
+            if (externals) {
+                try self.writeI("do {\n");
+                self.indent_depth += 1;
+            }
+            for (wire_fields, 0..) |field, k| {
                 const m = field.member.*;
+                if (appendable and k >= absent_from) try self.emitFrameEndCheck(externals);
                 try self.openWireField(field, false, true);
                 if (m.annotations.is_optional) {
                     try self.printI("_rc = {s}_optional_read_{d}{s}(_r, _v);\n", .{ c_name, m.annotations.memberId(@intCast(field.index)), suffix });
@@ -2446,6 +2483,11 @@ const CdrGenerator = struct {
                 }
 
                 try self.closeWireField(field, true);
+            }
+            if (externals) {
+                self.indent_depth -= 1;
+                try self.writeI("} while (0);\n");
+                try self.emitExternalDefaultsCpp(wire_fields);
             }
             try self.writeI("return ZIDL_CDR_OK;\n");
             try self.write("}\n\n");
@@ -2627,7 +2669,9 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             }
+            const absent_from = canonical.absentFromMembers(s.members);
             for (s.members, 0..) |m, idx| {
+                if (appendable and idx >= absent_from) try self.emitFrameEndCheck(false);
                 try self.printI("if (_want & (1ull << {d})) {{\n", .{idx});
                 self.indent_depth += 1;
                 try self.emitReadMember(m);
