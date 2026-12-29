@@ -91,9 +91,15 @@ void check(const char *name, int ext, const T &sample, int xcdr, bool compare_by
         T copy = got;
         CHECK(encode(copy, xcdr, ext, ser) == ours);
     }
+    // In XCDR1 a top-level appendable sample has no frame: a prefix ending
+    // where a member does is a writer's type with fewer members (XTypes 1.3
+    // §7.2.4.4.8), and its value, the rest defaulted, encodes over it.
     for (size_t cut = 0; cut < reference.size(); cut++) {
         T got;
-        CHECK(decode(reference.data(), cut, got, de) != 0);
+        if (decode(reference.data(), cut, got, de) != 0) continue;
+        CHECK(xcdr == 1 && ext == ZIDL_EXT_APPENDABLE);
+        const auto again = encode(got, xcdr, ext, ser);
+        CHECK(again.size() >= cut && std::equal(reference.begin(), reference.begin() + cut, again.begin()));
     }
     std::printf("  %-9s xcdr%d ok\n", name, xcdr);
 }

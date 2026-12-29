@@ -106,14 +106,21 @@ static void put_word(uint8_t *data, int order, uint32_t n) {
             FREE_VALUE(NAME,_out); \
             assert((_key ? Projection_##NAME##_compute_key_hash_from_cdr_key_only(_bytes,_len,_hash) : Projection_##NAME##_compute_key_hash_from_cdr(_bytes,_len,_hash))==0); \
             assert(!memcmp(_hash,_e->hash,16)); \
+            /* In XCDR1 a top-level appendable sample has no frame: one ending \
+             * after its keys, where a member does, is a writer's type with \
+             * fewer members (XTypes 1.3 §7.2.4.4.8), and keeps the key hash. */ \
             for (size_t _n=4;_n<_len;_n++) { \
                 TYPE(NAME) _partial=INIT; \
                 assert(zidl_cdr_reader_init(&_r,_bytes,_n)==0); \
-                assert((_key ? Projection_##NAME##_deserialize_key(&_r,&_partial) : Projection_##NAME##_deserialize(&_r,&_partial))!=0); \
-                assert(_r.pos<=_n && _r.data_len==_n); FREE_VALUE(NAME,_partial); \
+                int _prc=(_key ? Projection_##NAME##_deserialize_key(&_r,&_partial) : Projection_##NAME##_deserialize(&_r,&_partial)); \
+                assert(_prc!=0 || (!_key && _e->version==1 && EXT_##NAME==ZIDL_EXT_APPENDABLE)); \
+                assert(_r.pos<=_n && _r.data_len==_n); \
+                if (!_prc) assert(Projection_##NAME##_compute_key_hash(&_partial,_hash)==0 && !memcmp(_hash,_e->hash,16)); \
+                FREE_VALUE(NAME,_partial); \
                 memset(_hash,0xa5,16); \
-                assert((_key ? Projection_##NAME##_compute_key_hash_from_cdr_key_only(_bytes,_n,_hash) : Projection_##NAME##_compute_key_hash_from_cdr(_bytes,_n,_hash))!=0); \
-                for (size_t _j=0;_j<16;_j++) assert(_hash[_j]==0xa5); \
+                int _hrc=(_key ? Projection_##NAME##_compute_key_hash_from_cdr_key_only(_bytes,_n,_hash) : Projection_##NAME##_compute_key_hash_from_cdr(_bytes,_n,_hash)); \
+                if (_prc) { assert(_hrc!=0); for (size_t _j=0;_j<16;_j++) assert(_hash[_j]==0xa5); } \
+                else assert(_hrc==0 && !memcmp(_hash,_e->hash,16)); \
             } \
         } \
         const size_t *_offsets; size_t _count=(_e->version==2 ? frame_offsets(#NAME,&_offsets) : 0); \

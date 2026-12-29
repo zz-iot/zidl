@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 
 /** Stateless Java CDR buffer operations. Byte order belongs to the caller. */
 public final class Cdr {
-    public static final int API_LEVEL = 4;
+    public static final int API_LEVEL = 5;
 
     /** Initialize an array of binary128 fields to positive zero. */
     public static <T> T[] zeroF128Array(T[] array) {
@@ -340,6 +340,19 @@ public final class Cdr {
         }
         try { return java.security.MessageDigest.getInstance("MD5").digest(_key); }
         catch (java.security.NoSuchAlgorithmException _e) { throw new IllegalStateException(_e); }
+    }
+
+    /**
+     * Where a sample's serialized data ends (XTypes 1.3 7.6.3.1.2): the low two
+     * bits of the options' second byte count the padding after it. Only a
+     * 4-aligned payload can carry padding; a writer that sets the bits without
+     * padding leaves an unaligned payload, which is taken whole. API 5.
+     */
+    public static int payloadEnd(byte[] payload) {
+        int n = payload.length;
+        if (n < 4 || n % 4 != 0) return n;
+        int pad = payload[3] & 3;
+        return n - 4 >= pad ? n - pad : n;
     }
 
     public static int detectXcdr(byte[] _payload) {

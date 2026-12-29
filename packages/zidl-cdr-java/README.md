@@ -35,7 +35,8 @@ Use `;` instead of `:` on Windows. `--no-typesupport` output remains runtime-fre
 Previously generated inline codecs remain usable without the JAR. Newly generated
 code calls `Cdr.requireApi(2)` when its shared helper class initializes, and classes
 for `long double` types call `Cdr.requireApi(3)`, and `@mutable` types call
-`Cdr.requireApi(4)`. Compatible
+`Cdr.requireApi(4)`. Methods that decode a whole payload (`computeKeyHashFromCdr`,
+`projectKeyFromCdr`) call `Cdr.requireApi(5)`, which adds `payloadEnd`. Compatible
 runtime releases continue supporting API 1; a lower API raises `LinkageError`.
 A missing JAR produces the JVM's missing-class diagnostic. Match the JAR to the zidl release
 that generated the sources, or use an explicitly compatible newer runtime. `API_LEVEL` is the highest

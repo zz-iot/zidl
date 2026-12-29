@@ -2501,6 +2501,109 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Type evolution: readers of assignable types decode writers' values.
+    {
+        const evolution_step = b.step("test-type-evolution", "Check readers decode assignable writers' values with missing members' defaults");
+        test_step.dependOn(evolution_step);
+        const dir = "test/integration/type_evolution/";
+        const gen_zig = gens.run();
+        gen_zig.addArgs(&.{ "-b", "zig", "--generate-views", "-o" });
+        const zig_dir = gen_zig.addOutputDirectoryArg("type-evolution-zig");
+        gen_zig.addFileArg(b.path(dir ++ "evolution.idl"));
+        const fixture = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "evolution.zig"),
+            .target = target,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const tests = b.addTest(.{ .name = "zidl-type-evolution", .root_module = b.createModule(.{
+            .root_source_file = b.path(dir ++ "test.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "fixture", .module = fixture } },
+        }) });
+        evolution_step.dependOn(&b.addRunArtifact(tests).step);
+        for ([_][]const u8{ "c", "cpp" }) |lang| {
+            const cpp = std.mem.eql(u8, lang, "cpp");
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", lang, "--generate-views", "-o" });
+            const generated = gen.addOutputDirectoryArg(b.fmt("type-evolution-{s}", .{lang}));
+            gen.addFileArg(b.path(dir ++ "evolution.idl"));
+            const m = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = cpp });
+            const flags: []const []const u8 = if (cpp) &.{ "-std=c++17", "-Wall", "-Wextra", "-Werror" } else &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+            m.addCSourceFile(.{ .file = b.path(if (cpp) dir ++ "test.cpp" else dir ++ "test.c"), .flags = flags });
+            m.addCSourceFile(.{ .file = generated.path(b, if (cpp) "evolution_cdr.cpp" else "evolution_cdr.c"), .flags = flags });
+            linkCdr(m, cdr_library);
+            m.addIncludePath(generated);
+            m.addIncludePath(b.path("packages/zidl-cdr/include"));
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = b.fmt("zidl-type-evolution-{s}", .{lang}), .root_module = m }));
+            run.addFileArg(b.path(dir ++ "vectors.txt"));
+            run.addFileInput(b.path(dir ++ "test.c"));
+            evolution_step.dependOn(&run.step);
+        }
+        if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const exe_suffix = if (b.graph.host.result.os.tag == .windows) ".exe" else "";
+            const runtime = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=zidl_cdr", "--cfg", "feature=\"std\"" });
+            runtime.addFileArg(b.path("packages/zidl-cdr-rust/src/lib.rs"));
+            for ([_][]const u8{ "error", "constants", "md5", "fixed", "writer", "reader", "key_hash" }) |name| {
+                runtime.addFileInput(b.path(b.fmt("packages/zidl-cdr-rust/src/{s}.rs", .{name})));
+            }
+            runtime.addArg("-o");
+            const runtime_rlib = runtime.addOutputFileArg("libzidl_cdr.rlib");
+            const gen_rs = gens.run();
+            gen_rs.addArgs(&.{ "-b", "rust", "-o" });
+            const rs_dir = gen_rs.addOutputDirectoryArg("type-evolution-rust");
+            gen_rs.addFileArg(b.path(dir ++ "evolution.idl"));
+            const lib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=evolution" });
+            lib.addPrefixedFileArg("--extern=zidl_cdr=", runtime_rlib);
+            lib.addFileArg(rs_dir.path(b, "evolution.rs"));
+            lib.addArg("-o");
+            const evolution_rlib = lib.addOutputFileArg("libevolution.rlib");
+            const test_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            test_bin.addPrefixedFileArg("--extern=zidl_cdr=", runtime_rlib);
+            test_bin.addPrefixedFileArg("--extern=evolution=", evolution_rlib);
+            test_bin.addPrefixedDirectoryArg("-Ldependency=", runtime_rlib.dirname());
+            test_bin.addFileArg(b.path(dir ++ "test_rust.rs"));
+            test_bin.addArg("-o");
+            const run_rs = std.Build.Step.Run.create(b, "run type evolution Rust vectors");
+            run_rs.addFileArg(test_bin.addOutputFileArg(b.fmt("test_type_evolution_rust{s}", .{exe_suffix})));
+            run_rs.addFileArg(b.path(dir ++ "vectors.txt"));
+            evolution_step.dependOn(&run_rs.step);
+        }
+        if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| {
+            const gen_py = gens.run();
+            gen_py.addArgs(&.{ "-b", "python", "-o" });
+            const py_dir = gen_py.addOutputDirectoryArg("type-evolution-python");
+            gen_py.addFileArg(b.path(dir ++ "evolution.idl"));
+            const run_py = b.addSystemCommand(&.{ python, "-B" });
+            run_py.addFileArg(b.path(dir ++ "test_python.py"));
+            run_py.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run_py.addDirectoryArg(py_dir);
+            run_py.addFileArg(b.path(dir ++ "vectors.txt"));
+            for ([_][]const u8{ "__init__", "constants", "errors", "fixed", "float128", "key_hash", "reader", "writer" }) |name| {
+                run_py.addFileInput(b.path(b.fmt("packages/zidl-cdr-python/src/zidl_cdr/{s}.py", .{name})));
+            }
+            evolution_step.dependOn(&run_py.step);
+        }
+        const maybe_javac = b.findProgram(.{ .names = &.{"javac"} });
+        const maybe_java = b.findProgram(.{ .names = &.{"java"} });
+        if (maybe_javac != null and maybe_java != null) {
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "java", "-o" });
+            const generated = gen.addOutputDirectoryArg("type-evolution-java");
+            gen.addFileArg(b.path(dir ++ "evolution.idl"));
+            const compile_java = javaCommand(b, &.{ maybe_javac.?, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            const classes = compile_java.addOutputDirectoryArg("type-evolution-java-classes");
+            compile_java.addFileArg(generated.path(b, "Evolution.java"));
+            compile_java.addFileArg(b.path(dir ++ "EvolutionTest.java"));
+            const run = javaCommand(b, &.{ maybe_java.?, "-cp" }, java_cdr);
+            run.addDirectoryArg(classes);
+            run.addArg("EvolutionTest");
+            run.addFileArg(b.path(dir ++ "vectors.txt"));
+            run.addArg("Evolution$TypeEvolution$");
+            evolution_step.dependOn(&run.step);
+        }
+    }
+
     // Optional member framing and scoped alignment.
     {
         const projection_step = b.step("test-optional-wire", "Check optional member framing and scoped alignment");

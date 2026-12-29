@@ -60,7 +60,9 @@ public class Frame implements java.io.Serializable {
         int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
         if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
         try {
+        if (!_buf.hasRemaining()) return _out;
         _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+        if (!_buf.hasRemaining()) return _out;
         _out.topic = _cdrReadString(_buf, _cdrBase);
         } finally { _buf.limit(_frameLimit); }
         if (_xcdrVersion == 2) _buf.position(_frameEnd);
@@ -82,7 +84,9 @@ public class Frame implements java.io.Serializable {
         int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
         if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
         try {
+        if (!_buf.hasRemaining()) return _out;
         _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+        if (!_buf.hasRemaining()) return _out;
         _out.topic = _cdrReadString(_buf, _cdrBase);
         } finally { _buf.limit(_frameLimit); }
         if (_xcdrVersion == 2) _buf.position(_frameEnd);
@@ -116,11 +120,13 @@ public class Frame implements java.io.Serializable {
         int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
         if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
         try {
+        if (!_buf.hasRemaining()) return _out;
         if ((_want & (1L << 0)) != 0) {
             _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
         } else {
             _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
         }
+        if (!_buf.hasRemaining()) return _out;
         if ((_want & (1L << 1)) != 0) {
             _out.topic = _cdrReadString(_buf, _cdrBase);
         } else {

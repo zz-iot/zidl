@@ -61,8 +61,10 @@ static int Frame_deserialize_bounded_impl(ZidlCdrReader *_r, ::Frame *_v) {
         _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
         if (_rc) return _rc;
     }
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     _rc = zidl_cdr_read_u32(_r, &_v->seq_num);
     if (_rc) return _rc;
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     { const char *_sp; uint32_t _sl;
         _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
         if (_rc) return _rc;
@@ -112,8 +114,10 @@ static int Frame_deserialize_key_value_bounded_impl(ZidlCdrReader *_r, ::Frame *
         _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
         if (_rc) return _rc;
     }
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     _rc = zidl_cdr_read_u32(_r, &_v->seq_num);
     if (_rc) return _rc;
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     { const char *_sp; uint32_t _sl;
         _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
         if (_rc) return _rc;
@@ -243,6 +247,7 @@ static int Frame_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _
         _rc = zidl_cdr_reader_limit(_r, _body_end, _r);
         if (_rc) return _rc;
     }
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     if (_want & (1ull << 0)) {
         _rc = zidl_cdr_read_u32(_r, &_v->seq_num);
         if (_rc) return _rc;
@@ -250,6 +255,7 @@ static int Frame_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t _
         { uint32_t _tmp; _rc = zidl_cdr_read_u32(_r, &_tmp); }
         if (_rc) return _rc;
     }
+    if (_r->pos >= _r->data_len) return ZIDL_CDR_OK;
     if (_want & (1ull << 1)) {
         { const char *_sp; uint32_t _sl;
             _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);

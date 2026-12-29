@@ -68,8 +68,13 @@ public final class CdrTest {
         Cdr.requireApi(2);
         Cdr.requireApi(3);
         Cdr.requireApi(4);
-        try { Cdr.requireApi(5); throw new AssertionError("accepted newer API"); }
-        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 4")); }
+        Cdr.requireApi(5);
+        try { Cdr.requireApi(6); throw new AssertionError("accepted newer API"); }
+        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 5")); }
+        check(Cdr.payloadEnd(new byte[]{0, 1, 0, 3, 1, 0, 0, 0, 9, 0, 0, 0}) == 9);
+        check(Cdr.payloadEnd(new byte[]{0, 1, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0}) == 12);
+        check(Cdr.payloadEnd(new byte[]{0, 1, 0, 3, 1, 0, 0, 0, 9}) == 9);
+        check(Cdr.payloadEnd(new byte[]{0, 1, 0, 3}) == 4);
         parameterLists();
         byte[] bytes = new byte[12]; Arrays.fill(bytes, (byte)127);
         ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);

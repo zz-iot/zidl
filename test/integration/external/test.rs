@@ -9,7 +9,10 @@ const VERSIONS: [XcdrVersion; 2] = [XcdrVersion::Xcdr1, XcdrVersion::Xcdr2];
 const ORDERS: [ByteOrder; 2] = [ByteOrder::Little, ByteOrder::Big];
 
 // Encodes `$v`, decodes it to an equal value that encodes the same, and fails
-// (without panicking) every decode cut short.
+// (without panicking) every decode cut short. In XCDR1 a top-level appendable
+// sample has no frame: one ending where a member does is a writer's type with
+// fewer members (XTypes 1.3 §7.2.4.4.8), their external values allocated, and
+// its value encodes over it.
 macro_rules! round_trip {
     ($t:ty, $v:expr, $ver:expr, $ord:expr) => {{
         let v: &$t = &$v;
@@ -18,7 +21,13 @@ macro_rules! round_trip {
         assert_eq!(&out, v);
         assert_eq!(out.to_cdr($ver, $ord).unwrap(), a);
         for cut in 4..a.len() {
-            assert!(<$t>::from_cdr(&a[..cut]).is_err(), "{} cut at {}", stringify!($t), cut);
+            if let Ok(partial) = <$t>::from_cdr(&a[..cut]) {
+                assert!(
+                    $ver == XcdrVersion::Xcdr1 && <$t>::EXTENSIBILITY == zidl_cdr::Extensibility::Appendable,
+                    "{} cut at {}", stringify!($t), cut
+                );
+                assert_eq!(&partial.to_cdr($ver, $ord).unwrap()[..cut], &a[..cut], "{} cut at {}", stringify!($t), cut);
+            }
         }
     }};
 }

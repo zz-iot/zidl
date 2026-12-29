@@ -85,7 +85,12 @@ def test_selection(types, cdr):
     reader = cdr.CdrReader.from_bytes(raw + b"moretail")
     assert types.Projection.deserialize_selected(reader, 1 << 8).from_ == 42
     assert reader.read_raw_bytes(4) == b"tail"
+    # A frame holding only `lead` is a writer's type with only that member:
+    # the rest take their defaults (XTypes 1.3 §7.2.4.4.8, Table 19).
     struct.pack_into("<I", raw, 4, 1)
+    assert types.Projection.deserialize_selected(cdr.CdrReader.from_bytes(raw), 1 << 8) == types.Projection()
+    # One that ends inside a member is malformed.
+    struct.pack_into("<I", raw, 4, 2)
     with raises(cdr.CdrTruncatedError):
         types.Projection.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0)
 

@@ -101,6 +101,19 @@ pub const fn encapsulation_id(
     Ok(base + le_bit)
 }
 
+/// Where a sample's serialized data ends (XTypes 1.3 7.6.3.1.2): the low two
+/// bits of the options' second byte count the padding after it. Only a
+/// 4-aligned payload can carry padding; a writer that sets the bits without
+/// padding leaves an unaligned payload, which is taken whole.
+pub const fn payload_end(data: &[u8]) -> usize {
+    let n = data.len();
+    if n < 4 || n % 4 != 0 {
+        return n;
+    }
+    let pad = (data[3] & 3) as usize;
+    if n - 4 >= pad { n - pad } else { n }
+}
+
 /// Parse and validate a 4-byte CDR encapsulation header.
 pub const fn parse_encapsulation(data: &[u8]) -> Result<Encapsulation> {
     if data.len() < 4 {

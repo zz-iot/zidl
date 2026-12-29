@@ -15,6 +15,7 @@ from .constants import (
     XcdrVersion,
     as_byte_view,
     parse_encapsulation,
+    payload_end,
 )
 from .errors import (
     CdrBoundsError,
@@ -103,6 +104,7 @@ class CdrReader:
             order=encap.order,
             pos=4,
             origin=4,
+            end=payload_end(data),
             encapsulation=encap,
         )
 

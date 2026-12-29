@@ -35,6 +35,16 @@ pub fn parseEncapsulation(data: []const u8) error{InvalidEncapsulation}!Encapsul
     };
 }
 
+/// Where a sample's serialized data ends (XTypes 1.3 §7.6.3.1.2): the low
+/// two bits of the options' second byte count the padding after it. Only a
+/// 4-aligned payload can carry padding; a writer that sets the bits without
+/// padding leaves an unaligned payload, which is taken whole.
+pub fn payloadEnd(data: []const u8) usize {
+    if (data.len < 4 or data.len % 4 != 0) return data.len;
+    const pad: usize = data[3] & 3;
+    return if (data.len - 4 >= pad) data.len - pad else data.len;
+}
+
 pub fn writeEncapsulation(sink: anytype, id: u16) !void {
     try sink.writeBytes(&.{ @truncate(id >> 8), @truncate(id), 0, 0 });
     sink.resetPayload();
@@ -384,4 +394,14 @@ test "XCDR1 parameter headers: extended and short member headers, impl-extension
     const third = (try readParameter(&be, &pos, .big)).?;
     try std.testing.expectEqual(@as(u28, 9), third.member_id);
     try std.testing.expectEqual(third.start, third.end);
+}
+
+test "payloadEnd: padding counted by the options ends the data" {
+    try std.testing.expectEqual(@as(usize, 9), payloadEnd(&.{ 0, 1, 0, 3, 7, 0, 0, 0, 1, 0, 0, 0 }));
+    try std.testing.expectEqual(@as(usize, 12), payloadEnd(&.{ 0, 1, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0 }));
+    // Bits set on an unpadded payload, and padding longer than the payload.
+    try std.testing.expectEqual(@as(usize, 9), payloadEnd(&.{ 0, 1, 0, 3, 7, 0, 0, 0, 1 }));
+    try std.testing.expectEqual(@as(usize, 4), payloadEnd(&.{ 0, 1, 0, 3 }));
+    // Other option bits are not padding.
+    try std.testing.expectEqual(@as(usize, 8), payloadEnd(&.{ 0, 1, 0x80, 0x04, 1, 2, 3, 4 }));
 }

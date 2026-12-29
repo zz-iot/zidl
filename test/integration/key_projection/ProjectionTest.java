@@ -32,16 +32,17 @@ public final class ProjectionTest {
         if (name.equals("MutBridge")) set(obj,"after",after);
         return obj;
     }
-    static Object decode(String name, byte[] bytes, int version, boolean key, boolean valid) throws Exception {
+    /** `valid` null: the bytes may or may not hold a sample. */
+    static Object decode(String name, byte[] bytes, int version, boolean key, Boolean valid) throws Exception {
         ByteBuffer buf=ByteBuffer.wrap(bytes).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); buf.position(4);
         int limit=buf.limit();
         try {
             Object obj=type(name).getMethod(key ? "deserializeKey" : "deserializeFrom",ByteBuffer.class,int.class,int.class).invoke(null,buf,4,version);
-            check(valid,"accepted malformed "+name);
+            check(valid==null || valid,"accepted malformed "+name);
             check(buf.position()==bytes.length,"reader extent "+name);
             return obj;
         } catch (InvocationTargetException e) {
-            check(!valid && e.getCause() instanceof RuntimeException,"unexpected read error "+name+": "+e.getCause());
+            check((valid==null || !valid) && e.getCause() instanceof RuntimeException,"unexpected read error "+name+": "+e.getCause());
             return null;
         } finally { check(buf.limit()==limit,"reader limit restored "+name); }
     }
@@ -82,7 +83,14 @@ public final class ProjectionTest {
                 check(Arrays.equals(hash(decode(name,expected,version,key==1,true)),expectedHash),"decoded hash "+name);
                 byte[] actualHash=(byte[])type(name).getMethod(key==1 ? "computeKeyHashFromCdrKeyOnly" : "computeKeyHashFromCdr",byte[].class).invoke(null,(Object)expected);
                 check(Arrays.equals(actualHash,expectedHash),"wire callback hash "+name);
-                for (int n=4;n<expected.length;n++) decode(name,Arrays.copyOf(expected,n),version,key==1,false);
+                // In XCDR1 a top-level appendable sample has no frame: one ending
+                // after its keys, where a member does, is a writer's type with
+                // fewer members (XTypes 1.3 §7.2.4.4.8), and keeps the key hash.
+                boolean frameless=version==1 && key==0 && name.equals("ADerived");
+                for (int n=4;n<expected.length;n++) {
+                    Object partial=decode(name,Arrays.copyOf(expected,n),version,key==1,frameless ? null : Boolean.FALSE);
+                    if (partial!=null) check(Arrays.equals(hash(partial),expectedHash),"truncated "+name+" keeps its key hash");
+                }
                 if (key==1) boundaries(name,expected,version);
             }
             checked++;

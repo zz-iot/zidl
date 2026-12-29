@@ -37,7 +37,10 @@ static size_t encode(int (*ser)(ZidlCdrWriter *, const void *), const void *v, i
 #define SER(T) ((int (*)(ZidlCdrWriter *, const void *))T##_serialize)
 
 /* Encodes VALUE, decodes and re-encodes it the same, and frees cleanly
- * every decode cut short or failing at any allocation. */
+ * every decode cut short or failing at any allocation. In XCDR1 a top-level
+ * appendable sample has no frame: one ending where a member does is a
+ * writer's type with fewer members (XTypes 1.3 §7.2.4.4.8), their external
+ * values allocated, and its value encodes over it. */
 #define ROUND_TRIP(T, VALUE, KIND) do { \
     uint8_t a[2048], c[2048]; \
     size_t na = encode(SER(T), &(VALUE), KIND, a, sizeof a); \
@@ -50,7 +53,10 @@ static size_t encode(int (*ser)(ZidlCdrWriter *, const void *), const void *v, i
     for (size_t cut = 4; cut < na; cut++) { \
       T out; memset(&out, 0, sizeof out); \
       assert(zidl_cdr_reader_init(&r, a, cut) == 0); \
-      assert(T##_deserialize(&r, &out) != 0); \
+      if (T##_deserialize(&r, &out) == 0) { \
+        assert(version == ZIDL_XCDR1 && (KIND) == ZIDL_EXT_APPENDABLE); \
+        size_t nc = encode(SER(T), &out, KIND, c, sizeof c); \
+        assert(nc >= cut && !memcmp(a, c, cut)); } \
       T##_free(&out); assert(!live); } \
     for (long limit = 0;; limit++) { \
       budget = limit; T out; memset(&out, 0, sizeof out); \

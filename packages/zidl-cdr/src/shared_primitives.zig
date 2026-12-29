@@ -429,7 +429,7 @@ export fn zidl_cdr_pl_write_encap(w: *Writer) c_int {
 export fn zidl_cdr_reader_init(r: *Reader, data: ?[*]const u8, len: usize) c_int {
     if (len < 4 or data == null) return -3;
     const encap = rt.cdr_framing.parseEncapsulation(data.?[0..len]) catch return -3;
-    r.* = .{ .data = data, .data_len = len, .pos = 4, .byte_order = if (encap.order == .little) 0 else 1, .xcdr_version = if (encap.version == .xcdr1) 1 else 2, .is_pl_cdr = @intFromBool(encap.is_pl_cdr) };
+    r.* = .{ .data = data, .data_len = rt.cdr_framing.payloadEnd(data.?[0..len]), .pos = 4, .byte_order = if (encap.order == .little) 0 else 1, .xcdr_version = if (encap.version == .xcdr1) 1 else 2, .is_pl_cdr = @intFromBool(encap.is_pl_cdr) };
     return 0;
 }
 

@@ -115,6 +115,21 @@ def as_byte_view(data: bytes | bytearray | memoryview, ctx: str = "bytes") -> me
     return view
 
 
+def payload_end(data: bytes | bytearray | memoryview) -> int:
+    """Where a sample's serialized data ends (XTypes 1.3 7.6.3.1.2).
+
+    The low two bits of the options' second byte count the padding after it.
+    Only a 4-aligned payload can carry padding; a writer that sets the bits
+    without padding leaves an unaligned payload, which is taken whole.
+    """
+    view = as_byte_view(data, "CDR payload")
+    n = len(view)
+    if n < 4 or n % 4 != 0:
+        return n
+    pad = view[3] & 3
+    return n - pad if n - 4 >= pad else n
+
+
 def parse_encapsulation(data: bytes | bytearray | memoryview) -> Encapsulation:
     """Parse and validate a 4-byte CDR encapsulation header."""
     view = as_byte_view(data, "encapsulation header")

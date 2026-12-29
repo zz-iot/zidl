@@ -222,7 +222,7 @@ test "a view enforces a bounded string's bound" {
     }
 }
 
-test "a view keeps a string's @default when a mutable sample omits it" {
+test "a view keeps a string's @default when a mutable sample omits it, and an omitted optional is absent" {
     // An older sample, from before `label` and `maybe`.
     var data = [_]u8{1};
     const bytes = try encode(V.DefaultsOld, .xcdr2, .mutable, .{ .name = "n", .data = .{ ._length = 1, ._maximum = 1, ._buffer = &data } });
@@ -241,7 +241,10 @@ test "a view keeps a string's @default when a mutable sample omits it" {
     // A default naming a constant too.
     try t.expectEqualStrings(owned.named, view.named);
     try t.expectEqualStrings("named fallback", view.named);
-    try t.expectEqualStrings(owned.maybe.?, view.maybe.?);
+    // An omitted optional takes no value, though a fresh one has its
+    // @default (XTypes 1.3 §7.4.3.5).
+    try t.expect((V.Defaults{}).maybe != null);
+    try t.expect(owned.maybe == null and view.maybe == null);
 }
 
 test "a final view's absent optional is null even with a @default" {

@@ -5450,6 +5450,7 @@ const Generator = struct {
                 try self.ind();
                 try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
             }
+            try self.emitClearOptionals(wire_fields);
             try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
@@ -5493,11 +5494,16 @@ const Generator = struct {
             if (appendable) {
                 try self.emitReaderWindow("        ", "if (reader.isXcdr2()) try reader.readMutableDheader() else null");
             }
-            for (wire_fields) |field| {
+            const absent_from = canonical.absentFrom(wire_fields);
+            const framed = appendable and absent_from < wire_fields.len;
+            if (framed) try self.emitClearOptionals(wire_fields[absent_from..]);
+            if (framed) try self.emitFrameEndOpen();
+            for (wire_fields, 0..) |field, k| {
                 var m = field.member.*;
                 const path = try canonical.zigMemberPath(self.alloc, field);
                 defer self.alloc.free(path);
                 m.name = path;
+                if (framed and k >= absent_from) try self.emitFrameEndCheck("        ");
                 if (m.annotations.is_optional) {
                     try self.ind();
                     try self.print("        {{ var _scope = try reader.beginOptionalMember({d});\n", .{m.annotations.memberId(@intCast(field.index))});
@@ -5518,6 +5524,7 @@ const Generator = struct {
                 defer self.alloc.free(out_expr);
                 try self.emitViewMemberRead(m, out_expr, "        ");
             }
+            if (framed) try self.emitFrameEndClose();
         }
         try self.ind();
         try self.write("    }\n");
@@ -6118,7 +6125,8 @@ const Generator = struct {
         // rules 21-25); an absent optional member is left out.
         try self.ind();
         try self.write("        const _mutable = try writer.beginMutable();\n");
-        for (wire_fields) |field| {
+        // Handles are named by wire position: a base's members restart `index`.
+        for (wire_fields, 0..) |field, k| {
             var m = field.member.*;
             const path = try canonical.zigMemberPath(self.alloc, field);
             defer self.alloc.free(path);
@@ -6136,10 +6144,10 @@ const Generator = struct {
                 try self.ind();
                 try self.print("        if (value.{s}) |{s}| {{\n", .{ m.name, cap.capture });
                 try self.ind();
-                try self.print("            const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ idx, member_id, mu_str, lc });
+                try self.print("            const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ k, member_id, mu_str, lc });
                 try self.emitStructMemberWrite(m, cap.access, "            ");
                 try self.ind();
-                try self.print("            try writer.finishMember(_em{d});\n", .{idx});
+                try self.print("            try writer.finishMember(_em{d});\n", .{k});
                 try self.ind();
                 try self.write("        }\n");
                 continue;
@@ -6147,10 +6155,10 @@ const Generator = struct {
             const access = try self.memberValueAccess(m);
             defer self.alloc.free(access);
             try self.ind();
-            try self.print("        const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ idx, member_id, mu_str, lc });
+            try self.print("        const _em{d} = try writer.beginMember({d}, {s}, {s});\n", .{ k, member_id, mu_str, lc });
             try self.emitStructMemberWrite(m, access, "        ");
             try self.ind();
-            try self.print("        try writer.finishMember(_em{d});\n", .{idx});
+            try self.print("        try writer.finishMember(_em{d});\n", .{k});
         }
         try self.ind();
         try self.write("        try writer.finishMutable(_mutable);\n");
@@ -6254,7 +6262,12 @@ const Generator = struct {
         if (mutable) {
             // @mutable: read DHEADER for end pos, loop on EMHEADER-framed members.
             try self.emitMutableReadOpen();
-            if (wire_fields.len > 0) try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
+            if (wire_fields.len > 0) {
+                try self.ind();
+                try self.print("        var _seen: [{d}]bool = @splat(false);\n", .{wire_fields.len});
+            }
+            // Omitted optionals are absent, though their field default may be set.
+            try self.emitClearOptionals(wire_fields);
             try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n");
@@ -6303,12 +6316,17 @@ const Generator = struct {
             if (appendable) {
                 try self.emitReaderWindow("        ", "if (reader.isXcdr2()) try reader.readMutableDheader() else null");
             }
+            const absent_from = canonical.absentFrom(wire_fields);
+            const framed = appendable and absent_from < wire_fields.len;
+            if (framed) try self.emitClearOptionals(wire_fields[absent_from..]);
+            if (framed) try self.emitFrameEndOpen();
 
-            for (wire_fields) |field| {
+            for (wire_fields, 0..) |field, k| {
                 var m = field.member.*;
                 const path = try canonical.zigMemberPath(self.alloc, field);
                 defer self.alloc.free(path);
                 m.name = path;
+                if (framed and k >= absent_from) try self.emitFrameEndCheck("        ");
                 if (m.annotations.is_optional) {
                     try self.ind();
                     try self.print("        {{ var _scope = try reader.beginOptionalMember({d});\n", .{m.annotations.memberId(@intCast(field.index))});
@@ -6335,6 +6353,7 @@ const Generator = struct {
                     try self.emitReadForTypeRef(m.type_ref, out_expr, "        ");
                 }
             }
+            if (framed) try self.emitFrameEndClose();
         }
         try self.emitExternalDefaults(wire_fields);
         try self.ind();
@@ -6971,9 +6990,18 @@ const Generator = struct {
             if (appendable) {
                 try self.emitReaderWindow("        ", "if (reader.isXcdr2()) try reader.readMutableDheader() else null");
             }
+            const absent_from = canonical.absentFromMembers(s.members);
+            const framed = appendable and absent_from < s.members.len;
+            // A missing optional is absent, though its field default may be set.
+            if (framed) for (s.members[absent_from..]) |m| if (m.annotations.is_optional) {
+                try self.ind();
+                try self.print("        out.{s} = null;\n", .{m.name});
+            };
+            if (framed) try self.emitFrameEndOpen();
             for (s.members, 0..) |m, idx| {
                 const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                 defer self.alloc.free(out_expr);
+                if (framed and idx >= absent_from) try self.emitFrameEndCheck("        ");
                 try self.ind();
                 try self.print("        if (want & (1 << {d}) != 0) {{\n", .{idx});
                 try self.emitReadMember(m, out_expr, "            ");
@@ -6983,6 +7011,7 @@ const Generator = struct {
                 try self.ind();
                 try self.write("        }\n");
             }
+            if (framed) try self.emitFrameEndClose();
             try self.ind();
             try self.write("    }\n");
         }
@@ -9110,6 +9139,41 @@ const Generator = struct {
         try self.print("{s}errdefer if (_read_window_{d}) |*_window| _window.cancel();\n", .{ extra, id });
     }
 
+    /// An appendable struct's members past the end of the writer's data keep
+    /// their defaults (XTypes 1.3 §7.2.4.4.8, Table 19): the reader's type may
+    /// have more members than the writer's. The frame ends at the DHEADER in
+    /// XCDR2, and in XCDR1 at the enclosing parameter or the payload's end.
+    /// Optionals the writer's data may leave out start absent: an
+    /// `@optional @default` field defaults to present, and a missing one is
+    /// absent (XTypes 1.3 §7.2.4.4.8).
+    fn emitClearOptionals(self: *Generator, fields: []const canonical.Field) !void {
+        for (fields) |field| {
+            if (!field.member.annotations.is_optional) continue;
+            const path = try canonical.zigMemberPath(self.alloc, field);
+            defer self.alloc.free(path);
+            try self.ind();
+            try self.print("        out.{s} = null;\n", .{path});
+        }
+    }
+
+    /// Opens the block a member check breaks out of; its contents indent one more level.
+    fn emitFrameEndOpen(self: *Generator) !void {
+        try self.ind();
+        try self.write("        _frame: {\n");
+        self.depth += 1;
+    }
+
+    fn emitFrameEndCheck(self: *Generator, extra: []const u8) !void {
+        try self.ind();
+        try self.print("{s}if (reader.remaining() == 0) break :_frame;\n", .{extra});
+    }
+
+    fn emitFrameEndClose(self: *Generator) !void {
+        self.depth -= 1;
+        try self.ind();
+        try self.write("        }\n");
+    }
+
     /// Emit index-based read loops for an IDL array (see `emitWriteArray`).
     fn emitReadArray(self: *Generator, elem_tr: ir.TypeRef, base_access: []const u8, dims: []const u64, extra: []const u8, depth: usize) anyerror!void {
         const framed = depth == 0 and !isPrimitiveElement(arrayInnermost(elem_tr));
@@ -9636,15 +9700,15 @@ const Generator = struct {
                 self.alloc.dupe(u8, "&.{}"),
             .sequence => self.alloc.dupe(u8, ".{}"), // BoundedArray and extern struct both use .{}
             .named => |td| switch (td) {
-                .enum_ => |e| if (e.enumerators.len > 0) blk: {
+                .enum_ => |e| if (e.defaultEnumerator()) |def| blk: {
                     // In a type-inferred context (struct field), .Name resolves
-                    // to the first enumerator of the field's declared enum type.
+                    // to the default enumerator of the field's declared enum type.
                     if (self.opts.zig_idiomatic_enums) {
-                        const tag = try self.idiomaticEnumTag(e.enumerators[0].name);
+                        const tag = try self.idiomaticEnumTag(def.name);
                         defer self.alloc.free(tag);
                         break :blk std.fmt.allocPrint(self.alloc, ".{s}", .{tag});
                     }
-                    break :blk std.fmt.allocPrint(self.alloc, ".{s}", .{e.enumerators[0].name});
+                    break :blk std.fmt.allocPrint(self.alloc, ".{s}", .{def.name});
                 } else self.alloc.dupe(u8, "@fromBackingInt(0)"),
                 .bitmask => self.alloc.dupe(u8, "0"),
                 .native, .interface => self.alloc.dupe(u8, "undefined"),

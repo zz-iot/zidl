@@ -308,9 +308,16 @@ typedef struct {
         CHECK(again_.len == ours_.len && memcmp(again_.buf, ours_.buf, ours_.len) == 0); \
         T##_free(&got_);                                                              \
         CHECK(live_count == 0);                                                       \
+        /* In XCDR1 a top-level appendable sample has no frame: a prefix ending   \
+         * where a member does is a writer's type with fewer members (XTypes     \
+         * 1.3 §7.2.4.4.8), and its value, the rest defaulted, encodes over it. */\
         for (size_t cut_ = 0; cut_ < reference_.len; cut_++) {                          \
             DECODE(T, reference_.buf, cut_, got_, rc_);                                 \
-            CHECK(rc_ != 0);                                                          \
+            if (rc_ == 0) {                                                           \
+                CHECK(xcdr == 1 && (ext) == ZIDL_EXT_APPENDABLE);                     \
+                ENCODE(T, got_, xcdr, ext, again_);                                   \
+                CHECK(again_.len >= cut_ && memcmp(again_.buf, reference_.buf, cut_) == 0); \
+            }                                                                         \
             T##_free(&got_);                                                          \
             CHECK(live_count == 0);                                                   \
         }                                                                             \

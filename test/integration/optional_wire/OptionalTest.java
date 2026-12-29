@@ -31,12 +31,14 @@ public final class OptionalTest {
         }
         return o;
     }
-    static void read(String name, byte[] bytes, int version, boolean key, boolean valid, boolean present) throws Exception {
+    /** `valid` null: the bytes may hold a writer's type with fewer members. */
+    static void read(String name, byte[] bytes, int version, boolean key, Boolean valid, boolean present) throws Exception {
         ByteBuffer b=ByteBuffer.wrap(bytes).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); b.position(4);
         try {
             Object o=type(name).getMethod(key ? "deserializeKeyValue" : "deserializeFrom",ByteBuffer.class,int.class,int.class).invoke(null,b,4,version);
-            check(valid,"accepted truncation "+name);
+            check(valid==null || valid,"accepted truncation "+name);
             check(b.position()==bytes.length,"reader position "+name);
+            if (valid==null) return;
             check((long)o.getClass().getMethod("get_tail").invoke(o)==0x1122334455667788L,"tail");
             Object optional=o.getClass().getMethod(name.equals("Values") ? "get_number" : "get_item").invoke(o);
             check((optional!=null)==present,"optional presence");
@@ -49,7 +51,7 @@ public final class OptionalTest {
             Object text=o.getClass().getMethod(name.equals("Values") ? "get_text" : "get_extra").invoke(o);
             check(present ? text.equals(name.equals("Values") ? "" : "extra") : text==null,"optional text");
         } catch (InvocationTargetException e) {
-            check(!valid && e.getCause() instanceof RuntimeException,"unexpected decode "+e.getCause());
+            check((valid==null || !valid) && e.getCause() instanceof RuntimeException,"unexpected decode "+e.getCause());
         } finally { check(b.limit()==bytes.length,"restore reader limit"); }
     }
     public static void main(String[] args) throws Exception {
@@ -70,7 +72,11 @@ public final class OptionalTest {
                         check(selected.position()==bytes.length && selected.limit()==bytes.length,"selected bounds");
                         if (mask!=0 || name.equals("Derived")) check((long)decoded.getClass().getMethod("get_tail").invoke(decoded)==0x1122334455667788L,"selected tail");
                     }
-                    for (int n=4;n<bytes.length;n++) read(name,Arrays.copyOf(bytes,n),version,key,false,present);
+                    // In XCDR1 a top-level appendable sample (here only Derived)
+                    // has no frame: one ending where a member does is a writer's
+                    // type with fewer members (XTypes 1.3 §7.2.4.4.8).
+                    Boolean truncated=version==1 && name.equals("Derived") ? null : Boolean.FALSE;
+                    for (int n=4;n<bytes.length;n++) read(name,Arrays.copyOf(bytes,n),version,key,truncated,present);
                 }
             }
             checked++;

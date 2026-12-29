@@ -338,7 +338,8 @@ void zidl_cdr_end_optional_read(ZidlCdrReader *r, const ZidlCdrOptionalRead *sco
 /**
  * Parse the 4-byte CDR encapsulation header and initialize the reader.
  * Returns ZIDL_CDR_INVALID for unknown encapsulation IDs or data shorter
- * than 4 bytes.
+ * than 4 bytes. The data ends before the padding the options count
+ * (XTypes 1.3 7.6.3.1.2) when data_len is a multiple of 4.
  */
 int zidl_cdr_reader_init(ZidlCdrReader *r, const uint8_t *data, size_t data_len);
 /* Bound a stack copy at absolute end, retaining alignment origin 4.

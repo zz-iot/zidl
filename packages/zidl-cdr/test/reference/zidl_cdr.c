@@ -422,7 +422,10 @@ int zidl_cdr_reader_init(ZidlCdrReader *r, const uint8_t *data, size_t data_len)
         default: return ZIDL_CDR_INVALID;
     }
     r->data     = data;
+    /* The options' low two bits count padding after a 4-aligned payload's
+     * data (XTypes 1.3 7.6.3.1.2). */
     r->data_len = data_len;
+    if (data_len % 4 == 0 && data_len - 4 >= (size_t)(data[3] & 3)) r->data_len -= (size_t)(data[3] & 3);
     r->pos      = 4; /* CDR payload starts after the 4-byte encap header */
     return ZIDL_CDR_OK;
 }

@@ -9,6 +9,37 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **All backends: a reader gives the members a writer's sample leaves out their
+  defaults** (XTypes 1.3 §7.2.4.4.8). This covers an appendable struct whose frame
+  ends before the reader's last members, and a mutable struct without some
+  parameters, through whole, selected and view decoding. A default is the member's
+  `@default`, an enum's default literal, or a nested struct's defaults. Only members
+  after the last key member may be missing. In XCDR1, a top-level appendable sample
+  ends at the payload's end.
+- **Enums default to their `@default_literal` enumerator** (else the first, Table 9)
+  in every backend's default values and TypeObject defaults.
+- **Readers end the data before the trailing padding the encapsulation options
+  count** (§7.6.3.1.2), in the Zig, C, Python, Rust and Java runtimes (`payloadEnd`).
+  Java runtime API level 5 adds `Cdr.payloadEnd`; generated key-hash and key
+  projection methods from whole payloads require it.
+- **C: `Foo_deserialize` and views apply defaults themselves;** `@default` on a
+  non-optional member was already supported, and the docs now say so. A default
+  string that can't be allocated fails the decode with `ZIDL_CDR_OVERFLOW`, and
+  `Foo_deserialize_selected` gives defaults only to the members it selects.
+- **C: `Foo_apply_defaults` returns `int`:** `ZIDL_CDR_OVERFLOW` when a default
+  string can't be allocated, which it used to skip silently. Callers that ignore
+  the result still compile.
+- **C and C++: an array of enums starts with the default literal in each
+  element,** directly or through a typedef, as the other backends already did.
+- **C++ and Zig: a missing `@optional` member is absent** after decoding, though
+  a fresh value has its `@default`.
+- **Java: a struct's array of structs, strings or enums starts with default
+  elements,** as a union's did, instead of nulls that failed to serialize.
+- **Zig: a mutable struct that inherits members compiles;** its member handles
+  were named by member index, which a base's members repeat.
+
+## v0.6.9-zig.0.17.1 — 2026-12-29
+
 - **C: a struct or exception with no members has a `uint8_t _zidl_empty`
   member,** as do its `--generate-views` view and builder and a bitset with no
   named field, since C requires one: MSVC refused the header (an empty struct

@@ -239,11 +239,20 @@ fn decodeAndRelease(comptime T: type) fn (std.mem.Allocator, []const u8) anyerro
 }
 
 /// Decoding `bytes` fails cleanly at each allocation and at each length
-/// short of the whole.
+/// short of the whole. But in XCDR1 a top-level appendable sample has no
+/// frame: one ending where a member does is a writer's type with fewer
+/// members (XTypes 1.3 §7.2.4.4.8), their external values allocated, and
+/// its value encodes over it.
 fn expectCleanFailures(comptime T: type, bytes: []const u8) !void {
     try testing.checkAllAllocationFailures(testing.allocator, decodeAndRelease(T), .{bytes});
+    const appendable = T == fx.AppExt or T == fx.ArrExt or T == fx.List;
     for (4..bytes.len) |len| {
-        if (decodeAndRelease(T)(testing.allocator, bytes[0..len])) |_| return error.TestUnexpectedSuccess else |_| {}
+        var value = decode(T, bytes[0..len], testing.allocator) catch continue;
+        defer value.deinit(testing.allocator);
+        if (!appendable or bytes[1] >= 4) return error.TestUnexpectedSuccess;
+        var buf: [4096]u8 = undefined;
+        const again = try encode(T, value, .appendable, .xcdr1, if (bytes[1] == 1) .little else .big, &buf);
+        try testing.expectEqualSlices(u8, bytes[0..len], again[0..len]);
     }
 }
 

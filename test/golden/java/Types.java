@@ -446,7 +446,9 @@ public class Types {
 
         public static byte[] computeKeyHashFromCdr(byte[] _payload) {
             java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            io.zidl.cdr.Cdr.requireApi(5);
             int _xcdrVersion = _cdrDetectXcdr(_payload);
+            _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
             _buf.position(4);
             Sample _obj = deserializeFrom(_buf, 4, _xcdrVersion);
             return _obj.computeKeyHash();
@@ -454,7 +456,9 @@ public class Types {
 
         public static byte[] computeKeyHashFromCdrKeyOnly(byte[] _payload) {
             java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            io.zidl.cdr.Cdr.requireApi(5);
             int _xcdrVersion = _cdrDetectXcdr(_payload);
+            _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
             _buf.position(4);
             Sample _obj = deserializeKey(_buf, 4, _xcdrVersion);
             return _obj.computeKeyHash();
@@ -468,9 +472,10 @@ public class Types {
 
         public static byte[] projectKeyFromCdr(byte[] _sample) {
             try {
-                io.zidl.cdr.Cdr.requireApi(2);
+                io.zidl.cdr.Cdr.requireApi(5);
                 int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
                 java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                _in.limit(io.zidl.cdr.Cdr.payloadEnd(_sample));
                 _in.position(4);
                 Sample _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
                 for (int _cap = 64; ; _cap *= 2) {
@@ -680,7 +685,9 @@ public class Types {
             int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
             if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
             try {
+            if (!_buf.hasRemaining()) return _out;
             _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+            if (!_buf.hasRemaining()) return _out;
             _out.topic = _cdrReadString(_buf, _cdrBase);
             } finally { _buf.limit(_frameLimit); }
             if (_xcdrVersion == 2) _buf.position(_frameEnd);
@@ -702,7 +709,9 @@ public class Types {
             int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
             if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
             try {
+            if (!_buf.hasRemaining()) return _out;
             _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
+            if (!_buf.hasRemaining()) return _out;
             _out.topic = _cdrReadString(_buf, _cdrBase);
             } finally { _buf.limit(_frameLimit); }
             if (_xcdrVersion == 2) _buf.position(_frameEnd);
@@ -736,11 +745,13 @@ public class Types {
             int _frameLimit = _buf.limit(), _frameEnd = _frameLimit;
             if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
             try {
+            if (!_buf.hasRemaining()) return _out;
             if ((_want & (1L << 0)) != 0) {
                 _cdrAlign(_buf, _cdrBase, 4); _out.seq_num = _buf.getInt();
             } else {
                 _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
             }
+            if (!_buf.hasRemaining()) return _out;
             if ((_want & (1L << 1)) != 0) {
                 _out.topic = _cdrReadString(_buf, _cdrBase);
             } else {
@@ -819,6 +830,7 @@ public class Types {
             if (_xcdrVersion == 2) { _frameEnd = _cdrReadFrameEnd(_buf, _cdrBase); _buf.limit(_frameEnd); }
             try {
             _cdrAlign(_buf, _cdrBase, 4); _out.id = _buf.getInt();
+            if (!_buf.hasRemaining()) return _out;
             _out.payload = _cdrReadString(_buf, _cdrBase);
             } finally { _buf.limit(_frameLimit); }
             if (_xcdrVersion == 2) _buf.position(_frameEnd);
@@ -881,7 +893,9 @@ public class Types {
 
         public static byte[] computeKeyHashFromCdr(byte[] _payload) {
             java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            io.zidl.cdr.Cdr.requireApi(5);
             int _xcdrVersion = _cdrDetectXcdr(_payload);
+            _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
             _buf.position(4);
             Beacon _obj = deserializeFrom(_buf, 4, _xcdrVersion);
             return _obj.computeKeyHash();
@@ -889,7 +903,9 @@ public class Types {
 
         public static byte[] computeKeyHashFromCdrKeyOnly(byte[] _payload) {
             java.nio.ByteBuffer _buf = java.nio.ByteBuffer.wrap(_payload).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            io.zidl.cdr.Cdr.requireApi(5);
             int _xcdrVersion = _cdrDetectXcdr(_payload);
+            _buf.limit(io.zidl.cdr.Cdr.payloadEnd(_payload));
             _buf.position(4);
             Beacon _obj = deserializeKey(_buf, 4, _xcdrVersion);
             return _obj.computeKeyHash();
@@ -903,9 +919,10 @@ public class Types {
 
         public static byte[] projectKeyFromCdr(byte[] _sample) {
             try {
-                io.zidl.cdr.Cdr.requireApi(2);
+                io.zidl.cdr.Cdr.requireApi(5);
                 int _xcdrVersion = io.zidl.cdr.Cdr.detectXcdr(_sample);
                 java.nio.ByteBuffer _in = java.nio.ByteBuffer.wrap(_sample).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                _in.limit(io.zidl.cdr.Cdr.payloadEnd(_sample));
                 _in.position(4);
                 Beacon _key = deserializeSelected(_in, 4, _xcdrVersion, KEY_FIELD_MASK);
                 for (int _cap = 64; ; _cap *= 2) {
@@ -943,6 +960,7 @@ public class Types {
             } else {
                 _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
             }
+            if (!_buf.hasRemaining()) return _out;
             if ((_want & (1L << 1)) != 0) {
                 _out.payload = _cdrReadString(_buf, _cdrBase);
             } else {

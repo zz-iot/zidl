@@ -53,21 +53,26 @@ public class KaTest {
         return v;
     }
 
-    static <T> void check(String name, T sample, int xcdr, boolean compareBytes, Ser<T> ser, De<T> de) {
+    static <T> void check(String name, T sample, int xcdr, boolean compareBytes, boolean appendable, Ser<T> ser, De<T> de) {
         byte[] reference = vector(name, xcdr);
         byte[] ours = encode(sample, xcdr, ser);
         if (compareBytes) check(Arrays.equals(ours, reference), name + " xcdr" + xcdr + " encodes to the reference bytes");
         T got = decode(reference, reference.length, xcdr, de);
         check(Arrays.equals(encode(got, xcdr, ser), ours), name + " xcdr" + xcdr + " decodes the reference bytes");
+        // In XCDR1 a top-level appendable sample has no frame: a prefix ending
+        // where a member does is a writer's type with fewer members (XTypes
+        // 1.3 §7.2.4.4.8), and its value, the rest defaulted, encodes over it.
         for (int cut = 0; cut < reference.length; cut++) {
-            boolean failed;
+            T partial;
             try {
-                decode(reference, cut, xcdr, de);
-                failed = false;
+                partial = decode(reference, cut, xcdr, de);
             } catch (RuntimeException e) {
-                failed = true;
+                continue;
             }
-            check(failed, name + " xcdr" + xcdr + " rejects a " + cut + "-byte prefix");
+            check(xcdr == 1 && appendable, name + " xcdr" + xcdr + " rejects a " + cut + "-byte prefix");
+            byte[] again = encode(partial, xcdr, ser);
+            check(again.length >= cut && Arrays.equals(Arrays.copyOf(again, cut), Arrays.copyOf(reference, cut)),
+                name + " xcdr" + xcdr + " " + cut + "-byte prefix encodes under its value");
         }
         System.out.println("  " + name + " xcdr" + xcdr + " ok");
     }
@@ -159,13 +164,13 @@ public class KaTest {
     public static void main(String[] args) throws Exception {
         vectors = new String(Files.readAllBytes(Paths.get(args[0])), "UTF-8");
         for (int x = 1; x <= 2; x++) {
-            check("Prims", prims(), x, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Prims::deserializeFrom);
-            check("NonPrims", nonPrims(), x, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.NonPrims::deserializeFrom);
-            check("Nested", nested(), x, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Nested::deserializeFrom);
-            check("Arrays", arrays(), x, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Arrays::deserializeFrom);
-            check("App", app(), x, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.App::deserializeFrom);
+            check("Prims", prims(), x, true, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Prims::deserializeFrom);
+            check("NonPrims", nonPrims(), x, true, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.NonPrims::deserializeFrom);
+            check("Nested", nested(), x, true, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Nested::deserializeFrom);
+            check("Arrays", arrays(), x, true, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Arrays::deserializeFrom);
+            check("App", app(), x, true, true, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.App::deserializeFrom);
         }
-        check("Mut", mut(), 2, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Mut::deserializeFrom);
+        check("Mut", mut(), 2, false, false, (v, b, base, xcdr) -> v.serialize(b, base, xcdr), Ka.KA.Mut::deserializeFrom);
         System.out.println("xcdr_known_answer Java: all checks passed");
     }
 }
