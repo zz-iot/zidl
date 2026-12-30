@@ -8,7 +8,7 @@ public class AdvancedGreeterImpl implements Types.AdvancedGreeter {
     public AdvancedGreeterImpl(long ptr) { this.ptr_ = ptr; }
 
     @Override
-    public String greet(String name) {
+    public java.lang.String greet(java.lang.String name) {
         return n_greet(ptr_, name);
     }
     @Override
@@ -16,14 +16,14 @@ public class AdvancedGreeterImpl implements Types.AdvancedGreeter {
         n_reset(ptr_);
     }
     @Override
-    public void greetAdvanced(String name) {
+    public void greetAdvanced(java.lang.String name) {
         n_greetAdvanced(ptr_, name);
     }
     @Override
     public int get_count() { return n_get_count(ptr_); }
 
-    private native String n_greet(long ptr, String name);
+    private native java.lang.String n_greet(long ptr, java.lang.String name);
     private native void n_reset(long ptr);
-    private native void n_greetAdvanced(long ptr, String name);
+    private native void n_greetAdvanced(long ptr, java.lang.String name);
     private native int n_get_count(long ptr);
 }

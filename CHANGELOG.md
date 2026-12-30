@@ -9,6 +9,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Java: generated code names `java.lang.String` in full**, so an IDL type
+  named `String`, as DDS-XTypes 1.3 Annex E's `DDS::String` is, no longer
+  hides it from its module's other types. Members, accessors, sequences and
+  maps of strings, and the CDR helpers, change spelling only.
+
+## v0.6.10-zig.0.17.1 — 2026-12-30
+
 - **All backends: decoders apply `@try_construct`** to a value the reader can't
   construct (over its bound, or an unknown enumerator; XTypes 1.3 Tables 11 and
   18). USE_DEFAULT gives the member, element, map value or union arm its default

@@ -2,7 +2,7 @@
 
 
 public interface Greeter {
-    String greet(String name);
+    java.lang.String greet(java.lang.String name);
     void reset();
     int get_count();
 } // interface Greeter

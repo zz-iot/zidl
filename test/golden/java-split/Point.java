@@ -31,14 +31,14 @@ public class Point implements java.io.Serializable {
 
     /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeInformation() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "YAAAAAEQAEAoAAAAJAAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAAAAAAEAAAAAAAAAAIQAEAo"
             + "AAAAJAAAABQAAADyMMzZ1dysUslXNcsWwNMATAAAAAAAAAAEAAAAAAAAAA=="));
     }
 
     /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeObjects() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "qAAAAAIAAADxDDgL2ijasCUNskriPBYAMwAAAPFRAQABAAAAAAAAACMAAAACAAAACwAAAAAAAAAB"
             + "AASd1ORhAAsAAAABAAAAAQAEQVKQdvIwzNnV3KxSyVc1yxbA0wAASAAAAPJRAQAOAAAAAAAAAAYA"
             + "AABQb2ludAAAACwAAAACAAAAEAAAAAAAAAABAAQAAgAAAHgAAAAQAAAAAQAAAAEABAACAAAAeQAA"
@@ -81,7 +81,7 @@ public class Point implements java.io.Serializable {
     }
 
     public static final long KEY_FIELD_MASK = 0L;
-    public static int fieldIndex(String _name) {
+    public static int fieldIndex(java.lang.String _name) {
         switch (_name) {
             case "x": return 0;
             case "y": return 1;

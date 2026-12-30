@@ -5,7 +5,7 @@ import static zidl.generated.TypesCdrUtils.*;
 public class Beacon implements java.io.Serializable {
     private static final long serialVersionUID = 1L;
     private int id;
-    private String payload;
+    private java.lang.String payload;
 
     public Beacon() {
         this.id = 0;
@@ -16,7 +16,7 @@ public class Beacon implements java.io.Serializable {
         return new Beacon();
     }
 
-    public Beacon(int id, String payload) {
+    public Beacon(int id, java.lang.String payload) {
         this.id = id;
         this.payload = payload;
     }
@@ -24,21 +24,21 @@ public class Beacon implements java.io.Serializable {
     public int get_id() { return id; }
     public void set_id(int id) { this.id = id; }
 
-    public String get_payload() { return payload; }
-    public void set_payload(String payload) { this.payload = payload; }
+    public java.lang.String get_payload() { return payload; }
+    public void set_payload(java.lang.String payload) { this.payload = payload; }
 
     public static final boolean HAS_KEY = true;
 
     /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeInformation() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "YAAAAAEQAEAoAAAAJAAAABQAAADxfuZqK5Zu/phCwfwmitMAOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
             + "AAAAJAAAABQAAADyG5q5QcE6uUJd57TkgoIAVgAAAAAAAAAEAAAAAAAAAA=="));
     }
 
     /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeObjects() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "sgAAAAIAAADxfuZqK5Zu/phCwfwmitMANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAh"
             + "AAe4C7d0AAwAAAABAAAAAQBwADIcPPTyG5q5QcE6uUJd57TkgoIAUgAAAPJRAgAPAAAAAAAAAAcA"
             + "AABCZWFjb24AADYAAAACAAAAEQAAAAAAAAAhAAcAAwAAAGlkAAAAAAAAFgAAAAEAAAABAHAACAAA"
@@ -172,7 +172,7 @@ public class Beacon implements java.io.Serializable {
             return null;
         }
     }
-    public static int fieldIndex(String _name) {
+    public static int fieldIndex(java.lang.String _name) {
         switch (_name) {
             case "id": return 0;
             case "payload": return 1;

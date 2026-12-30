@@ -468,11 +468,11 @@ const Generator = struct {
 
     fn emitWideStringHelpers(self: *Generator, visibility: []const u8) !void {
         try self.ind();
-        try self.print("{s} static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, String value) {{ io.zidl.cdr.Cdr.writeWstring(b, base, value); }}\n", .{visibility});
+        try self.print("{s} static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, java.lang.String value) {{ io.zidl.cdr.Cdr.writeWstring(b, base, value); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static int _cdrWstringBytes(java.nio.ByteBuffer b, int base) {{ return io.zidl.cdr.Cdr.wstringBytes(b, base); }}\n", .{visibility});
         try self.ind();
-        try self.print("{s} static String _cdrReadWstring(java.nio.ByteBuffer b, int base) {{ return io.zidl.cdr.Cdr.readWstring(b, base); }}\n", .{visibility});
+        try self.print("{s} static java.lang.String _cdrReadWstring(java.nio.ByteBuffer b, int base) {{ return io.zidl.cdr.Cdr.readWstring(b, base); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static void _cdrSkipWstring(java.nio.ByteBuffer b, int base) {{ io.zidl.cdr.Cdr.skipWstring(b, base); }}\n", .{visibility});
     }
@@ -504,15 +504,15 @@ const Generator = struct {
         try self.ind();
         try self.print("{s} static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) {{ return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }}\n", .{visibility});
         try self.ind();
-        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) {{ io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
+        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s) {{ io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
-        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }}\n", .{visibility});
+        try self.print("{s} static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }}\n", .{visibility});
         // `string<N>`: a reader can't construct a longer value, nor a writer
         // send one; N counts bytes without the terminating NUL.
         try self.ind();
-        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }}\n", .{visibility});
+        try self.print("{s} static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }}\n", .{visibility});
         try self.ind();
-        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) {{ if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
+        try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s, int _bound) {{ if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) {{ io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }}\n", .{visibility});
     }
@@ -2220,7 +2220,7 @@ const Generator = struct {
             try self.ind();
             try self.write("public static byte[] " ++ name ++ "() {\n");
             try self.ind();
-            try self.write("    return java.util.Base64.getDecoder().decode(String.join(\"\",");
+            try self.write("    return java.util.Base64.getDecoder().decode(java.lang.String.join(\"\",");
             var line: usize = 0;
             while (line < text.len) : (line += java_base64_line) {
                 const first = line % java_base64_literal == 0;
@@ -2515,7 +2515,7 @@ const Generator = struct {
 
         // fieldIndex
         try self.ind();
-        try self.write("public static int fieldIndex(String _name) {\n");
+        try self.write("public static int fieldIndex(java.lang.String _name) {\n");
         if (!fallback) {
             try self.ind();
             try self.write("    switch (_name) {\n");
@@ -2965,7 +2965,7 @@ const Generator = struct {
             .string, .wstring => |bound| {
                 if (self.canonical_key) {
                     try self.ind();
-                    try self.print("{s}{{ String _keyString = {s};\n", .{ extra, access });
+                    try self.print("{s}{{ java.lang.String _keyString = {s};\n", .{ extra, access });
                     try self.ind();
                     if (tr == .wstring) {
                         if (javaStringBound(bound)) |n| try self.print("{s}  if (_keyString.length() > {d}) throw new IllegalArgumentException(\"wide key exceeds bound\");\n", .{ extra, n });
@@ -3145,7 +3145,7 @@ const Generator = struct {
             },
             .wstring => |bound| {
                 try self.ind();
-                try self.print("{s}{{ String _wide = _cdrReadWstring(_buf, _cdrBase);\n", .{extra});
+                try self.print("{s}{{ java.lang.String _wide = _cdrReadWstring(_buf, _cdrBase);\n", .{extra});
                 if (javaStringBound(bound)) |n| {
                     try self.ind();
                     if (trim) {
@@ -3619,7 +3619,7 @@ const Generator = struct {
                 defer self.alloc.free(elem);
                 break :blk std.fmt.allocPrint(self.alloc, "java.util.List<{s}>", .{elem});
             },
-            .string, .wstring => self.alloc.dupe(u8, "String"),
+            .string, .wstring => self.alloc.dupe(u8, "java.lang.String"),
             .fixed_pt => self.alloc.dupe(u8, "double"),
             .map => |m| blk: {
                 const key_s = try self.typeRefToJavaElem(m.key.*);
@@ -3639,7 +3639,7 @@ const Generator = struct {
     fn typeRefToJavaElem(self: *Generator, tr: ir.TypeRef) anyerror![]u8 {
         return switch (tr) {
             .base => |b| self.alloc.dupe(u8, baseToJavaBoxedType(b)),
-            .string, .wstring => self.alloc.dupe(u8, "String"),
+            .string, .wstring => self.alloc.dupe(u8, "java.lang.String"),
             .named => |td| switch (td) {
                 .typedef => |t| if (t.dimensions.len > 0) self.typeRefToJava(t.type_ref, t.dimensions) else self.typeRefToJavaElem(t.type_ref),
                 .bitmask => |bm| self.alloc.dupe(u8, if (std.mem.eql(u8, bitmaskJavaType(bm.annotations), "long")) "Long" else "Integer"),
@@ -5099,7 +5099,7 @@ const ImplFileGenerator = struct {
                 .bitmask => |bm| self.alloc.dupe(u8, bitmaskJavaType(bm.annotations)),
                 else => self.qualifiedJavaPath(ir.typeDeclQualifiedName(td)),
             },
-            .string, .wstring => self.alloc.dupe(u8, "String"),
+            .string, .wstring => self.alloc.dupe(u8, "java.lang.String"),
             .sequence => |seq| blk: {
                 const elem = try self.typeRefToJavaBoxed(seq.element.*);
                 defer self.alloc.free(elem);
@@ -10113,18 +10113,55 @@ test "java: const" {
     , "test", "public static final int value = 256;");
     try testGen(alloc,
         \\const string VERSION = "1.0";
-    , "test", "public static final String value = \"1.0\";");
+    , "test", "public static final java.lang.String value = \"1.0\";");
 }
 
 test "java: string field" {
     const alloc = testing.allocator;
     try testGen(alloc,
         \\struct Msg { string text; string<128> bounded; };
-    , "test", "private String text;");
+    , "test", "private java.lang.String text;");
     // bounded string also maps to String
     try testGen(alloc,
         \\struct Msg { string text; string<128> bounded; };
-    , "test", "private String bounded;");
+    , "test", "private java.lang.String bounded;");
+}
+
+test "java: a type named String does not hide java.lang.String" {
+    // DDS-XTypes 1.3 Annex E's DDS::String sits beside types with string
+    // members: every Java string the generator writes is java.lang.String.
+    const idl =
+        \\module DDS {
+        \\  @extensibility(APPENDABLE) struct _String { string value; };
+        \\  @extensibility(APPENDABLE) struct KeyedString { @key string key; string value; };
+        \\};
+    ;
+    const out = try genJava(testing.allocator, idl, .{ .input_stem = "builtin" });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "public static class String implements") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "private java.lang.String value;") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "private java.lang.String key;") != null);
+    var it = std.mem.splitScalar(u8, out, '\n');
+    while (it.next()) |line| {
+        // The only bare String is the class's own name and constructors.
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, line, i, "String")) |at| : (i = at + 6) {
+            const before = if (at == 0) ' ' else line[at - 1];
+            const after = if (at + 6 < line.len) line[at + 6] else ' ';
+            if (std.ascii.isAlphanumeric(before) or before == '_' or before == '.') continue;
+            if (std.ascii.isAlphanumeric(after) or after == '_') continue;
+            const ok = std.mem.indexOf(u8, line, "class String") != null or
+                std.mem.indexOf(u8, line, "public String(") != null or
+                std.mem.indexOf(u8, line, "return new String(") != null or
+                std.mem.indexOf(u8, line, "public static String ") != null or
+                std.mem.indexOf(u8, line, "String _out = new String(") != null or
+                std.mem.indexOf(u8, line, "} // String") != null;
+            if (!ok) {
+                std.debug.print("bare String: {s}\n", .{line});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
 }
 
 test "java: sequence field" {
@@ -10267,7 +10304,7 @@ test "java: map field declaration" {
     // Field type is the interface; initialization happens in the constructor.
     try testGen(alloc,
         \\struct S { map<long, string> m; };
-    , "test", "private java.util.Map<Integer,String> m;");
+    , "test", "private java.util.Map<Integer,java.lang.String> m;");
     try testGen(alloc,
         \\struct S { map<long, string> m; };
     , "test", "this.m = new java.util.LinkedHashMap<>();");
@@ -10280,7 +10317,7 @@ test "java: map cdr serialize" {
     , "test", "_buf.putInt(this.m.size());");
     try testGen(alloc,
         \\struct S { map<long, string> m; };
-    , "test", "for (java.util.Map.Entry<Integer,String> _me : this.m.entrySet())");
+    , "test", "for (java.util.Map.Entry<Integer,java.lang.String> _me : this.m.entrySet())");
     try testGen(alloc,
         \\struct S { map<long, string> m; };
     , "test", "_buf.putInt(_me.getKey());");
@@ -10365,7 +10402,7 @@ test "java: exception" {
     , "test", "this.code = 7;");
     try testGen(alloc,
         \\exception MyError { long code; string message; };
-    , "test", "public void set_message(String message)");
+    , "test", "public void set_message(java.lang.String message)");
     try testGen(alloc,
         \\typedef long double Quad;
         \\exception WideError { Quad detail; };
@@ -10387,10 +10424,10 @@ test "java: CDR helpers emitted" {
     , "test", "private static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) {");
     try testGen(alloc,
         \\struct S { long x; };
-    , "test", "private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) {");
+    , "test", "private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s) {");
     try testGen(alloc,
         \\struct S { long x; };
-    , "test", "private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {");
+    , "test", "private static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) {");
 }
 
 test "java: CDR primitive serialize" {
@@ -11524,7 +11561,7 @@ test "java: bare sequence<T> params get real JNI marshaling, not a stub throw" {
     defer java_out.deinit(alloc);
     try generateImplFile(alloc, &ir_spec, ifaces.items[0], stem_class, .{ .input_stem = "widget" }, &java_out);
     const j = java_out.items;
-    try testing.expect(std.mem.indexOf(u8, j, "public void set_params(java.util.List<String> params)") != null);
+    try testing.expect(std.mem.indexOf(u8, j, "public void set_params(java.util.List<java.lang.String> params)") != null);
     try testing.expect(std.mem.indexOf(u8, j, "n_set_params(ptr_, params);") != null);
     try testing.expect(std.mem.indexOf(u8, j, "public void get_values(java.util.List<Integer> values)") != null);
     try testing.expect(std.mem.indexOf(u8, j, "n_get_values(ptr_, values);") != null);
@@ -12652,7 +12689,7 @@ fn javaWideLiteral(alloc: std.mem.Allocator, cps: []const u32) ![]u8 {
 test "java: wide string constants and defaults are their UTF-16 text" {
     const idl = "module M { const wstring W = L\"h\\\"\u{1F600}\"; struct T { @default(W) wstring named; @default(L\"a\u{E9}\") wstring lit; }; };";
     // The constant's holder, and both defaults.
-    try testGen(testing.allocator, idl, "constants", "public static final String value = \"h\\\"\\uD83D\\uDE00\";");
+    try testGen(testing.allocator, idl, "constants", "public static final java.lang.String value = \"h\\\"\\uD83D\\uDE00\";");
     try testGen(testing.allocator, idl, "constants", "this.named = \"h\\\"\\uD83D\\uDE00\";");
     try testGen(testing.allocator, idl, "constants", "this.lit = \"a\\u00E9\";");
 }
@@ -12861,7 +12898,7 @@ test "java: allocates arrays during deserialization for optional members and map
     try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_arr == null) _out.opt_arr = new int[3];") != null);
     try testing.expect(std.mem.indexOf(u8, out, "if (_out.opt_seq_arr == null) { @SuppressWarnings(\"unchecked\") java.util.List<Integer>[] _arr = new java.util.List[2]; _out.opt_seq_arr = _arr; }") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_mv__out_int_map = new int[3];") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_mv__out_str_map = new String[2];") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_mv__out_str_map = new java.lang.String[2];") != null);
 }
 
 test "java: union char, wchar, and bit-bound enum discriminators use exact wire widths" {
