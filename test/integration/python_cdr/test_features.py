@@ -95,17 +95,21 @@ def test_selection(types, cdr):
     with raises(cdr.CdrTruncatedError):
         types.Projection.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0)
 
-    # A skipped bounded string still has to fit its declared wire bound.
+    # Selecting nothing skips the string, structurally; reading it checks
+    # its bound.
     raw = bytearray(types.ShortKey(tag="abcd").to_cdr())
     struct.pack_into("<I", raw, 8, 6)
+    assert types.ShortKey.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0) == types.ShortKey()
     with raises(cdr.CdrBoundsError):
-        types.ShortKey.deserialize_selected(cdr.CdrReader.from_bytes(raw), 0)
+        types.ShortKey.deserialize(cdr.CdrReader.from_bytes(raw))
 
     envelope = types.Envelope(types.MutableValue(10), types.MutUnion(1, 11), 12)
     assert project(envelope, 4, 2, cdr.ByteOrder.LITTLE) == types.Envelope(tail=12)
     raw = bytearray(frame.to_cdr())
+    # A member the selection skips is skipped structurally: the count over
+    # its bound fails only on the bytes it names, which aren't there.
     struct.pack_into("<I", raw, 8, 49153)
-    with raises(cdr.CdrBoundsError):
+    with raises(cdr.CdrTruncatedError):
         frame.deserialize_selected(cdr.CdrReader.from_bytes(raw), 1)
 
 

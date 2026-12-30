@@ -143,6 +143,12 @@ class CdrReader:
                 raise CdrTruncatedError("truncated alignment padding")
             self._pos += pad
 
+    def rewind(self, pos: int) -> None:
+        """Return to ``pos``, a position read earlier in the current frame."""
+        if pos < self._origin or pos > self._end:
+            raise ValueError(f"rewind position {pos} outside the current frame")
+        self._pos = pos
+
     def skip(self, count: int) -> None:
         if count < 0 or count > self._end - self._pos:
             raise CdrTruncatedError("truncated skip")
@@ -369,6 +375,23 @@ class CdrReader:
         self._pos = end
         return text
 
+    def read_string_trimmed(self, bound: int) -> str:
+        """``@try_construct(TRIM)``: the string cut to at most ``bound`` bytes,
+        before a character it would split (XTypes 1.3 Table 11)."""
+        saved = self._pos
+        start, end = self._string_span()
+        cut = min(end - 1, start + bound)
+        if cut < end - 1:
+            while cut > start and (self._view[cut] & 0xC0) == 0x80:
+                cut -= 1
+        try:
+            text = bytes(self._view[start:cut]).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            self._pos = saved
+            raise CdrInvalidDataError("invalid UTF-8 in CDR string") from exc
+        self._pos = end
+        return text
+
     def skip_string(self) -> None:
         _, end = self._string_span()
         self._pos = end
@@ -393,6 +416,23 @@ class CdrReader:
     def read_wstring(self, *, bound: int | None = None) -> str:
         start, end = self._wstring_span(bound=bound)
         raw = bytes(self._view[start:end])
+        text = raw.decode(self._order.utf16_codec, errors="surrogatepass")
+        self._pos = end
+        return text
+
+    def read_wstring_trimmed(self, bound: int) -> str:
+        """``@try_construct(TRIM)``: the wstring cut to at most ``bound`` code
+        units, before a surrogate pair it would split."""
+        start, end = self._wstring_span()
+        units = (end - start) // 2
+        keep = min(units, bound)
+        if keep < units and keep > 0:
+            fmt = f"{self._prefix}H"
+            low = struct.unpack_from(fmt, self._view, start + 2 * keep)[0]
+            high = struct.unpack_from(fmt, self._view, start + 2 * keep - 2)[0]
+            if (low & 0xFC00) == 0xDC00 and (high & 0xFC00) == 0xD800:
+                keep -= 1
+        raw = bytes(self._view[start : start + 2 * keep])
         text = raw.decode(self._order.utf16_codec, errors="surrogatepass")
         self._pos = end
         return text

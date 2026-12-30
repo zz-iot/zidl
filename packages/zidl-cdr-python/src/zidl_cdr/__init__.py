@@ -23,10 +23,12 @@ from .constants import (
     payload_end,
 )
 from .errors import (
+    CANNOT_CONSTRUCT_ERRORS,
     CdrBoundsError,
     CdrError,
     CdrInvalidDataError,
     CdrTruncatedError,
+    CdrUnknownEnumeratorError,
     CdrUnsupportedEncodingError,
 )
 from .fixed import decode_fixed, encode_fixed, fixed_byte_count
@@ -34,7 +36,7 @@ from .key_hash import KeyHashWriter, compute_key_hash
 from .reader import CdrReader, EmHeader
 from .writer import CdrWriter
 
-API_LEVEL = 4
+API_LEVEL = 5
 
 
 def require_api(required: int) -> None:
@@ -49,6 +51,7 @@ def require_api(required: int) -> None:
 
 __all__ = [
     "API_LEVEL",
+    "CANNOT_CONSTRUCT_ERRORS",
     "Float128",
     "ByteOrder",
     "CdrBoundsError",
@@ -56,6 +59,7 @@ __all__ = [
     "CdrInvalidDataError",
     "CdrReader",
     "CdrTruncatedError",
+    "CdrUnknownEnumeratorError",
     "CdrUnsupportedEncodingError",
     "CdrWriter",
     "ENCAP_CDR1_BE",
