@@ -76,6 +76,15 @@ class TryConstructTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.rewind(r.end + 1)
 
+    def test_trimmed_string_rejects_malformed_tail(self) -> None:
+        # The dropped tail has to be valid UTF-8 too, as an untrimmed read.
+        data = struct.pack("<I", 5) + b"ab\xff\xff\x00"
+        r = CdrReader(data, version=XcdrVersion.XCDR2, order=ByteOrder.LITTLE)
+        start = r.pos
+        with self.assertRaises(CdrInvalidDataError):
+            r.read_string_trimmed(2)
+        self.assertEqual(r.pos, start)
+
     def test_cannot_construct_errors(self) -> None:
         self.assertTrue(issubclass(zidl_cdr.CdrUnknownEnumeratorError, CdrInvalidDataError))
         self.assertEqual(zidl_cdr.CANNOT_CONSTRUCT_ERRORS, (CdrBoundsError, zidl_cdr.CdrUnknownEnumeratorError))

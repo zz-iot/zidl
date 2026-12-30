@@ -126,7 +126,11 @@ module TypeEvolution {
   @appendable struct UnTcR { UTcR u; long tail; };
   @appendable union USTR switch (long) { case 1: @try_construct(TRIM) string<4> s; case 2: long x; };
   @appendable struct UnSTR { USTR u; long tail; };
-  @mutable struct MutTcW { @id(1) string s; @id(4) long tail; };
+  @appendable union UAW switch (long) { case 1: Wide a[2]; case 2: long x; };
+  @appendable union UAR switch (long) { case 1: @try_construct(USE_DEFAULT) Kind a[2]; case 2: long x; };
+  @appendable struct UnAW { UAW u; long tail; };
+  @appendable struct UnAR { UAR u; long tail; };
+  @mutable struct MutTcW { @id(1) string s; @id(2) @optional string o; @id(4) long tail; };
   typedef string<4> Str4;
   @mutable union MUKW switch (Wide) { case WIDE0: long x; case WIDE2: long z; };
   @mutable union MUTcR switch (@try_construct Kind) { case K0: long x; case K1: long y; };
@@ -146,5 +150,5 @@ module TypeEvolution {
   // Compiled in every language, without rows: wide strings and a key.
   @appendable struct TcWide { @try_construct(TRIM) wstring<3> w; @try_construct(USE_DEFAULT) wstring<3> wd; long tail; };
   @appendable struct TcKey { @key @try_construct(TRIM) string<4> id; @try_construct sequence<long, 2> v; @optional @try_construct Kind k; };
-  @mutable struct MutTcR { @id(1) @try_construct(USE_DEFAULT) string<2> s; @id(4) long tail; };
+  @mutable struct MutTcR { @id(1) @try_construct(USE_DEFAULT) string<2> s; @id(2) @optional @try_construct(USE_DEFAULT) string<2> o; @id(4) long tail; };
 };

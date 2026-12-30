@@ -154,6 +154,19 @@ fn test_selection() {
         Err(CdrError::Bounds)
     );
 
+    // TRIM keeps whole characters, and the dropped tail has to be valid
+    // UTF-16 too, as an untrimmed read.
+    let trimmed = [0, 7, 0, 0, 6, 0, 0, 0, b'a', 0, b'b', 0, b'c', 0];
+    assert_eq!(
+        TrimWide::deserialize(&mut CdrReader::from_bytes(&trimmed).unwrap()).map(|v| v.w),
+        Ok("ab".to_string())
+    );
+    let malformed = [0, 7, 0, 0, 6, 0, 0, 0, b'a', 0, b'b', 0, 0x00, 0xd8];
+    assert_eq!(
+        TrimWide::deserialize(&mut CdrReader::from_bytes(&malformed).unwrap()).map(|v| v.w),
+        Err(CdrError::InvalidData)
+    );
+
     let mut wire = Projection::default()
         .to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little)
         .unwrap();

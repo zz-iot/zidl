@@ -15,6 +15,10 @@ API 4 frames mutable structs and unions in either version: `CdrWriter.mutable`,
 `member_scope` writing and reading parameter lists in XCDR1 (XTypes 1.3
 §7.4.1.2). XCDR1 mutable types get the PL_CDR encapsulation identifier.
 
+API 5 supplies `@try_construct` decoding (XTypes 1.3 Tables 11 and 18):
+`CdrUnknownEnumeratorError`, `CANNOT_CONSTRUCT_ERRORS`, `CdrReader.rewind`, and
+`read_string_trimmed`/`read_wstring_trimmed`.
+
 ## Build and test
 
 ```sh

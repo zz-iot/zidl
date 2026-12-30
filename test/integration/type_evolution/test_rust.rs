@@ -56,7 +56,7 @@ types!(
     UnDR selected, UnR selected, UnW selected,
     EnW selected, EnR selected, BmW selected, BmR selected, UnKW selected, UnKR selected,
     StrW selected, StrR selected, UnSW selected, UnSR selected,
-    TcW selected, TcR selected, MapKeyW selected, MapKeyR selected, UnTcR selected, UnSTR selected,
+    TcW selected, TcR selected, MapKeyW selected, MapKeyR selected, UnTcR selected, UnSTR selected, UnAW selected, UnAR selected,
     MutTcW, MutTcR, TcMoreW selected, TcMoreR selected,
 );
 

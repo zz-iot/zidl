@@ -4007,11 +4007,27 @@ const CdrGenerator = struct {
             try self.printI("{{ auto _tc_owner = std::remove_reference_t<decltype(*_v)>{{}}; using std::swap; swap({s}, _tc_owner.{s}); }}\n", .{ lval, member.?.name });
         } else {
             try self.printI("{{ std::remove_reference_t<decltype({s})> _tc_default{{}}; using std::swap; swap({s}, _tc_default); }}\n", .{ lval, lval });
-            if (dims.len == 0) if (nonZeroDefaultEnumeratorOf(tr)) |def| {
-                const enum_type = try cppTypeStr(self.alloc, self.opts, tr);
+            // Value-initialized enums are zero: give each one, through
+            // array dimensions and array typedefs, its default literal.
+            var levels: usize = dims.len;
+            var elem = tr;
+            while (cdr_skip.arrayTypedefOf(elem)) |t| {
+                levels += t.dimensions.len;
+                elem = t.type_ref;
+            }
+            if (nonZeroDefaultEnumeratorOf(elem)) |def| {
+                const enum_type = try cppTypeStr(self.alloc, self.opts, cdr_skip.resolveAlias(elem));
                 defer self.alloc.free(enum_type);
-                try self.printI("{s} = {s}::{s};\n", .{ lval, enum_type, def.name });
-            };
+                var target = try self.alloc.dupe(u8, lval);
+                defer self.alloc.free(target);
+                for (0..levels) |level| {
+                    const next = try std.fmt.allocPrint(self.alloc, "_tc_e{d}_{d}", .{ id, level });
+                    try self.printI("for (auto &{s} : {s})\n", .{ next, target });
+                    self.alloc.free(target);
+                    target = next;
+                }
+                try self.printI("{s} = {s}::{s};\n", .{ target, enum_type, def.name });
+            }
         }
         try self.writeI("_rc = ZIDL_CDR_OK;\n");
         if (dims.len > 0) try cdr_skip.emitSkipArray(self, tr, dims, 0) else try cdr_skip.emitSkipForTypeRef(self, tr);
@@ -11003,4 +11019,16 @@ test "cpp_backend: a member named default_value keeps the name, and the struct g
     try testing.expect(has(out.items, "    int32_t default_value{};\n"));
     try testing.expect(!has(out.items, "static P default_value()"));
     try testing.expect(has(out.items, "static Q default_value() { return Q{}; }"));
+}
+
+test "cpp_backend: USE_DEFAULT gives each enum behind an array typedef its default literal" {
+    var out = try testGenCdr(
+        \\enum Kind { K0, @default_literal K1 };
+        \\typedef Kind Pair[2];
+        \\struct S { sequence<@try_construct(USE_DEFAULT) Pair> v; };
+    , "t");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    const loop = std.mem.indexOf(u8, s, "for (auto &_tc_e") orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOfPos(u8, s, loop, "= ::Kind::K1;") != null);
 }

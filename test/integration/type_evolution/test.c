@@ -50,11 +50,11 @@
     X(UnDR, 1, 1) X(UnR, 1, 1) X(UnW, 1, 1) \
     X(EnW, 1, 1) X(EnR, 1, 1) X(BmW, 1, 1) X(BmR, 1, 1) X(UnKW, 0, 1) X(UnKR, 1, 1) \
     X(StrW, 1, 1) X(StrR, 1, 1) X(UnSW, 1, 1) X(UnSR, 0, 1) \
-    X(TcW, 1, 1) X(TcR, 1, 1) X(MapKeyW, 1, 1) X(MapKeyR, 1, 1) X(UnTcR, 0, 1) X(UnSTR, 0, 1) \
+    X(TcW, 1, 1) X(TcR, 1, 1) X(MapKeyW, 1, 1) X(MapKeyR, 1, 1) X(UnTcR, 0, 1) X(UnSTR, 0, 1) X(UnAW, 0, 1) X(UnAR, 0, 1) \
     X(MutTcW, 1, 0) X(MutTcR, 0, 0) X(TcMoreW, 1, 1) X(TcMoreR, 1, 1)
 
 typedef struct {
-    char name[48], writer[16], reader[16];
+    char name[96], writer[32], reader[32];
     int version, rejects;
     uint8_t in[512], expected[512];
     size_t in_len, expected_len;
@@ -82,7 +82,11 @@ static void load(const char *path) {
         Row *row = &rows[row_count];
         /* A full table would silently drop the remaining rows. */
         assert(row_count < sizeof rows / sizeof rows[0]);
-        if (fscanf(f, "%47s %d %15s %15s %1099s %1099s", row->name, &row->version, row->writer, row->reader, in, expected) != 6) break;
+        /* A field too long for its buffer would end the table early. */
+        int fields = fscanf(f, "%95s %d %31s %31s %1099s %1099s", row->name, &row->version, row->writer, row->reader, in, expected);
+        if (fields == EOF) break;
+        assert(fields == 6 && strlen(row->name) < sizeof row->name - 1 && strlen(row->writer) < sizeof row->writer - 1 &&
+               strlen(row->reader) < sizeof row->reader - 1 && strlen(in) < sizeof in - 1 && strlen(expected) < sizeof expected - 1);
         row->in_len = hex(in, row->in, sizeof row->in);
         row->rejects = strcmp(expected, "ERR") == 0;
         if (!row->rejects) row->expected_len = hex(expected, row->expected, sizeof row->expected);

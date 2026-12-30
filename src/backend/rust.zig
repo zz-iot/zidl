@@ -336,6 +336,11 @@ pub fn generateFile(
         .out = out,
     };
     try gen.emitFile();
+    // API 5 has `CdrError::UnknownEnumerator`, `cannot_construct` and the
+    // trim helpers; the requirement is written before the code using them.
+    if (gen.needs_api5) if (gen.require_api_at) |at| {
+        out.items[at] = '5';
+    };
 }
 
 /// Whether a file declares a mutable struct or union, whose codecs need the
@@ -370,6 +375,10 @@ const Generator = struct {
     coll_depth: usize = 0,
     /// The next string, sequence or map read is `@try_construct(TRIM)`.
     tc_trim: bool = false,
+    /// Generated code uses runtime API 5 (see `generateFile`).
+    needs_api5: bool = false,
+    /// Offset of the `require_api` level digit, patched when `needs_api5`.
+    require_api_at: ?usize = null,
     /// The next enum read is a `@try_construct(USE_DEFAULT)` discriminator.
     tc_enum_default: bool = false,
     tc_count: usize = 0,
@@ -411,7 +420,9 @@ const Generator = struct {
         if (!self.opts.no_typesupport or wide) {
             // API 4 frames mutable types in either version.
             const mutable = !self.opts.no_typesupport and itemsUseMutable(self.spec.items);
-            try self.print("\nconst _: () = ::zidl_cdr::require_api::<{d}>();\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
+            const prefix = "\nconst _: () = ::zidl_cdr::require_api::<";
+            self.require_api_at = self.out.items.len + prefix.len;
+            try self.print(prefix ++ "{d}>();\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
         }
 
         const wrap_mod = self.opts.rust_module.len > 0;
@@ -2011,6 +2022,7 @@ const Generator = struct {
         try self.printI("match _tc_res_{d} {{\n", .{id});
         self.depth += 1;
         try self.writeI("Ok(_tc_v) => ::core::option::Option::Some(_tc_v),\n");
+        self.needs_api5 = true;
         try self.writeI("Err(_tc_e) if _tc_e.cannot_construct() => {\n");
         self.depth += 1;
         try self.printI("*_r = _tc_saved_{d};\n", .{id});
@@ -3007,7 +3019,10 @@ const Generator = struct {
             },
             .string => |bound| {
                 if (bound) |n| {
-                    if (trim) return self.printI("let {s} = ::zidl_cdr::trim_utf8(_r.read_str(::core::option::Option::None)?, {d}).to_owned();\n", .{ var_name, n });
+                    if (trim) {
+                        self.needs_api5 = true;
+                        return self.printI("let {s} = ::zidl_cdr::trim_utf8(_r.read_str(::core::option::Option::None)?, {d}).to_owned();\n", .{ var_name, n });
+                    }
                     try self.printI("let {s} = _r.read_string(::core::option::Option::Some({d}))?;\n", .{ var_name, n });
                 } else {
                     try self.printI("let {s} = _r.read_string(::core::option::Option::None)?;\n", .{var_name});
@@ -3015,7 +3030,12 @@ const Generator = struct {
             },
             .wstring => |bound| {
                 if (bound) |n| {
-                    if (trim) return self.printI("let {s} = ::std::string::String::from_utf16(::zidl_cdr::trim_utf16(&_r.read_wstring_units(::core::option::Option::None)?, {d})).map_err(|_| ::zidl_cdr::CdrError::InvalidData)?;\n", .{ var_name, n });
+                    // The whole text has to be valid, as untrimmed; then the
+                    // kept units, which end at a character, are too.
+                    if (trim) {
+                        self.needs_api5 = true;
+                        return self.printI("let {s} = {{ let _u = _r.read_wstring_units(::core::option::Option::None)?; ::std::string::String::from_utf16(&_u).map_err(|_| ::zidl_cdr::CdrError::InvalidData)?; ::std::string::String::from_utf16(::zidl_cdr::trim_utf16(&_u, {d})).map_err(|_| ::zidl_cdr::CdrError::InvalidData)? }};\n", .{ var_name, n });
+                    }
                     try self.printI("let {s} = _r.read_wstring(::core::option::Option::Some({d}))?;\n", .{ var_name, n });
                 } else {
                     try self.printI("let {s} = _r.read_wstring(::core::option::Option::None)?;\n", .{var_name});
@@ -3180,7 +3200,10 @@ const Generator = struct {
                     if (enum_default) {
                         const def = e.defaultEnumerator() orelse &e.enumerators[0];
                         try self.print("_ => {s}::from_raw({d}), }} }};\n", .{ q, def.value });
-                    } else try self.print("_ => ::core::result::Result::Err(::zidl_cdr::CdrError::UnknownEnumerator)?, }} }};\n", .{});
+                    } else {
+                        self.needs_api5 = true;
+                        try self.print("_ => ::core::result::Result::Err(::zidl_cdr::CdrError::UnknownEnumerator)?, }} }};\n", .{});
+                    }
                 },
                 .bitmask => |bm| {
                     const q = try self.qualifiedToRust(bm.qualified_name);
@@ -3474,7 +3497,7 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "demo" });
     defer testing.allocator.free(code);
 
-    try testing.expect(std.mem.indexOf(u8, code, "zidl_cdr::require_api::<1>()") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "zidl_cdr::require_api::<5>()") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub mod Demo") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Color(pub i32);") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Perm(pub u16);") != null);
@@ -4242,4 +4265,21 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
     try testing.expect(std.mem.indexOf(u8, code, "(*_buf0.add(_si0)) =") != null);
     // Scalar-only struct prep failure must not emit an empty `unsafe {}` block.
     try testing.expect(std.mem.indexOf(u8, code, "unsafe {\n                }\n                panic!") == null);
+}
+
+test "rust: code using runtime API 5 requires it" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "enum E { A, B }; struct S { E e; };",
+        "struct S { @try_construct(TRIM) string<4> s; };",
+        "struct S { @try_construct(USE_DEFAULT) sequence<long, 2> v; };",
+    }) |idl| {
+        const code = try parseAndGenerateRust(alloc, idl, .{ .input_stem = "t" });
+        defer alloc.free(code);
+        try testing.expect(std.mem.indexOf(u8, code, "::zidl_cdr::require_api::<5>()") != null);
+    }
+    const plain = try parseAndGenerateRust(alloc, "struct S { long x; };", .{ .input_stem = "t" });
+    defer alloc.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "::zidl_cdr::require_api::<1>()") != null);
 }

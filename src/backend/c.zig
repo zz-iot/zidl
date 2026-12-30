@@ -4334,7 +4334,10 @@ const CdrGenerator = struct {
         const lval = if (m.annotations.is_external) try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name}) else try self.alloc.dupe(u8, ptr);
         defer self.alloc.free(lval);
         if (m.annotations.is_external) try self.emitAllocExternal(ptr);
-        try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, m.annotations.try_construct, .{ .member = .{ .owner = owner, .m = m, .idx = idx } });
+        // A mutable optional member is marked present before it's read; a
+        // fallback clears the mark, the member then being absent.
+        const bit: ?u32 = if (hasPresentBit(m)) optBitIdxForMember(owner.*, idx) else null;
+        try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, m.annotations.try_construct, .{ .member = .{ .owner = owner, .m = m, .idx = idx, .bit = bit } });
     }
 
     /// What a value its reader can't construct is set to under

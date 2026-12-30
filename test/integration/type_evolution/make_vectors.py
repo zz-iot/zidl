@@ -110,9 +110,11 @@ for side, kind, inner in [('W', WIDE, InW), ('R', KIND, InR)]:
         M('qk', ('seq', kind)), M('qn', ('seq', inner)), M('mt', ('map', I32, I32)), M('mv', ('map', I32, STR)),
         M('k', kind), M('n', inner), M('tail', I32)])
     T['MapKey' + side] = Struct('appendable', [M('m', ('map', kind, I32)), M('tail', I32)])
-    T['MutTc' + side] = Struct('mutable', [M('s', STR, 1), M('tail', I32, 4)])
+    T['MutTc' + side] = Struct('mutable', [M('s', STR, 1), M('o', STR, 2, optional=True), M('tail', I32, 4)])
 T['UnTcR'] = Struct('appendable', [M('u', Union('appendable', {0: ('x', I32), 1: ('y', I32)})), M('tail', I32)])
 T['UnSTR'] = T['UnSR']
+T['UnAW'] = Struct('appendable', [M('u', Union('appendable', {1: ('a', ('arr', WIDE, 2)), 2: ('x', I32)})), M('tail', I32)])
+T['UnAR'] = Struct('appendable', [M('u', Union('appendable', {1: ('a', ('arr', KIND, 2)), 2: ('x', I32)})), M('tail', I32)])
 for side, kind, inner, arms in [('W', WIDE, InW, {0: ('x', I32), 2: ('z', I32)}), ('R', KIND, InR, {0: ('x', I32), 1: ('y', I32)})]:
     T['TcMore' + side] = Struct('appendable', [
         M('mt', ('map', I32, inner)), M('qq', ('seq', ('seq', I32))), M('ka', ('arr', kind, 2)), M('ts', STR),
@@ -412,6 +414,8 @@ case('try_construct_map_key_kept', V12, 'MapKeyW', {'m': {1: 1}, 'tail': 99}, 'M
 case('try_construct_map_key', V12, 'MapKeyW', {'m': {2: 1}, 'tail': 99}, 'MapKeyR', None)
 # The discriminator takes its default, K1, whose arm reads the writer's arm.
 case('try_construct_discriminator_default', V12, 'UnKW', {'u': (2, 5), 'tail': 99}, 'UnTcR', {'u': (1, 5), 'tail': 99})
+# The arm takes its default whole: each element the enum's default literal.
+case('try_construct_union_arm_array_default', V12, 'UnAW', {'u': (1, [2, 0]), 'tail': 99}, 'UnAR', {'u': (1, [1, 1]), 'tail': 99})
 case('try_construct_union_arm_trim', V12, 'UnSW', {'u': (1, 'abcdef'), 'tail': 99}, 'UnSTR', {'u': (1, 'abcd'), 'tail': 99})
 more = {'mt': {1: {'a': 'x', 'b': 4}}, 'qq': [[1]], 'ka': [0, 1], 'ts': 'abcd', 'u': (0, 5), 'mu': (0, 5), 'fu': (0, 5), 'tail': 99}
 for name, given, expected in [
@@ -425,5 +429,8 @@ for name, given, expected in [
     ('final_discriminator_default', {'fu': (2, 5)}, {'fu': (1, 5)}),
 ]:
     case('try_construct_more_' + name, V12, 'TcMoreW', {**more, **given}, 'TcMoreR', {**more, **expected})
-case('try_construct_mutable_default', V12, 'MutTcW', {'s': 'abc', 'tail': 99}, 'MutTcR', {'s': '', 'tail': 99})
+case('try_construct_mutable_default', V12, 'MutTcW', {'s': 'abc', 'o': 'ab', 'tail': 99}, 'MutTcR', {'s': '', 'o': 'ab', 'tail': 99})
+# A mutable optional member is present once its parameter arrives; the
+# fallback makes it absent again.
+case('try_construct_mutable_optional_default', V12, 'MutTcW', {'s': 'ab', 'o': 'abc', 'tail': 99}, 'MutTcR', {'s': 'ab', 'o': None, 'tail': 99})
 Path(__file__).with_name('vectors.txt').write_text('\n'.join(rows) + '\n')

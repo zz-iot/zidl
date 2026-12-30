@@ -20,7 +20,8 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **"Can't construct" has its own error in each runtime.** C and C++ return the
   new `ZIDL_CDR_CANNOT_CONSTRUCT` (-4) for bounds and unknown enumerators, which
   were `ZIDL_CDR_INVALID`; Rust adds `CdrError::UnknownEnumerator` (it was
-  `InvalidData`) and `CdrError::cannot_construct()`; Python adds
+  `InvalidData`) and `CdrError::cannot_construct()` (runtime API 5, which code
+  decoding an enum or using `@try_construct` now requires); Python adds
   `CdrUnknownEnumeratorError` and `CANNOT_CONSTRUCT_ERRORS` (runtime API 5); Java
   adds `io.zidl.cdr.CdrCannotConstructException`, a subclass of
   `IllegalArgumentException` (runtime API 6). A Java collection count past

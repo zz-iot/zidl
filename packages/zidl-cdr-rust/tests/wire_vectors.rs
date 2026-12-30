@@ -42,7 +42,7 @@ fn wire_u32_le(words: &[u32]) -> Vec<u8> {
 
 #[test]
 fn api_level_checks() {
-    assert_eq!(API_LEVEL, 4);
+    assert_eq!(API_LEVEL, 5);
     const _: () = require_api::<4>();
     const _: () = require_api::<3>();
     const _: () = require_api::<2>();
