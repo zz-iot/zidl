@@ -101,6 +101,23 @@ T['UnKR'] = Struct('appendable', [M('u', Union('appendable', {0: ('x', I32), 1: 
 for side in 'WR':
     T['UnS' + side] = Struct('appendable', [M('u', Union('appendable', {1: ('s', STR), 2: ('x', I32)})), M('tail', I32)])
 
+T['InW'] = InW = Struct('appendable', [M('a', STR), M('b', I32)])
+T['InR'] = InR = Struct('appendable', [M('a', STR), M('b', I32, default=3)])
+for side, kind, inner in [('W', WIDE, InW), ('R', KIND, InR)]:
+    T['Tc' + side] = Struct('appendable', [
+        M('t', STR), M('d', STR, default='hi' if side == 'R' else None), M('o', STR, optional=True),
+        M('qt', ('seq', I32)), M('qd', ('seq', I32)), M('qst', ('seq', STR)), M('qs', ('seq', STR)),
+        M('qk', ('seq', kind)), M('qn', ('seq', inner)), M('mt', ('map', I32, I32)), M('mv', ('map', I32, STR)),
+        M('k', kind), M('n', inner), M('tail', I32)])
+    T['MapKey' + side] = Struct('appendable', [M('m', ('map', kind, I32)), M('tail', I32)])
+    T['MutTc' + side] = Struct('mutable', [M('s', STR, 1), M('tail', I32, 4)])
+T['UnTcR'] = Struct('appendable', [M('u', Union('appendable', {0: ('x', I32), 1: ('y', I32)})), M('tail', I32)])
+T['UnSTR'] = T['UnSR']
+for side, kind, inner, arms in [('W', WIDE, InW, {0: ('x', I32), 2: ('z', I32)}), ('R', KIND, InR, {0: ('x', I32), 1: ('y', I32)})]:
+    T['TcMore' + side] = Struct('appendable', [
+        M('mt', ('map', I32, inner)), M('qq', ('seq', ('seq', I32))), M('ka', ('arr', kind, 2)), M('ts', STR),
+        M('u', Union('appendable', arms)), M('mu', Union('mutable', arms)), M('fu', Union('final', arms)), M('tail', I32)])
+
 
 def default(t):
     """A member's value when the writer's data leaves it out (Table 9)."""
@@ -367,4 +384,46 @@ case('sequence_string_over_bound', V12, 'StrW', {**st, 'ss': ['ab', 'abcde']}, '
 case('array_string_over_bound', V12, 'StrW', {**st, 'sa': ['a', 'abcde']}, 'StrR', None)
 case('union_string_arm_kept', V12, 'UnSW', {'u': (1, 'abcd'), 'tail': 99}, 'UnSR', {'u': (1, 'abcd'), 'tail': 99})
 case('union_string_arm_over_bound', V12, 'UnSW', {'u': (1, 'abcde'), 'tail': 99}, 'UnSR', None)
+# @try_construct (Table 11): each row puts one member past what the reader
+# can construct; the rest of the sample, the tail included, reads as written.
+tc = {'t': 'abcd', 'd': 'ok', 'o': 'ab', 'qt': [1, 2], 'qd': [3], 'qst': ['a'], 'qs': ['ab'], 'qk': [0, 1],
+      'qn': [{'a': 'x', 'b': 4}], 'mt': {1: 10}, 'mv': {1: 'ab'}, 'k': 0, 'n': {'a': 'y', 'b': 5}, 'tail': 99}
+in_default = {'a': '', 'b': 3}
+for name, given, expected in [
+    ('kept', {}, {}),
+    ('string_trim', {'t': 'abcdef'}, {'t': 'abcd'}),
+    # Trimming to four bytes would split the two-byte character.
+    ('string_trim_utf8', {'t': 'abc\u00e9'}, {'t': 'abc'}),
+    ('string_default', {'d': 'abc'}, {'d': 'hi'}),
+    ('optional_default', {'o': 'abc'}, {'o': None}),
+    ('sequence_trim', {'qt': [1, 2, 3]}, {'qt': [1, 2]}),
+    ('sequence_default', {'qd': [1, 2, 3]}, {'qd': []}),
+    ('sequence_trim_framed', {'qst': ['a', 'b', 'c']}, {'qst': ['a']}),
+    ('element_trim', {'qs': ['abc', 'd']}, {'qs': ['ab', 'd']}),
+    ('element_enum_default', {'qk': [2, 0]}, {'qk': [1, 0]}),
+    ('element_struct_default', {'qn': [{'a': 'abc', 'b': 4}, {'a': 'x', 'b': 5}]}, {'qn': [in_default, {'a': 'x', 'b': 5}]}),
+    ('map_trim', {'mt': {1: 10, 2: 20}}, {'mt': {1: 10}}),
+    ('map_value_default', {'mv': {1: 'abc', 2: 'x'}}, {'mv': {1: '', 2: 'x'}}),
+    ('enum_default', {'k': 2}, {'k': 1}),
+    ('struct_default', {'n': {'a': 'abc', 'b': 4}}, {'n': in_default}),
+]:
+    case('try_construct_' + name, V12, 'TcW', {**tc, **given}, 'TcR', {**tc, **expected})
+case('try_construct_map_key_kept', V12, 'MapKeyW', {'m': {1: 1}, 'tail': 99}, 'MapKeyR', {'m': {1: 1}, 'tail': 99})
+case('try_construct_map_key', V12, 'MapKeyW', {'m': {2: 1}, 'tail': 99}, 'MapKeyR', None)
+# The discriminator takes its default, K1, whose arm reads the writer's arm.
+case('try_construct_discriminator_default', V12, 'UnKW', {'u': (2, 5), 'tail': 99}, 'UnTcR', {'u': (1, 5), 'tail': 99})
+case('try_construct_union_arm_trim', V12, 'UnSW', {'u': (1, 'abcdef'), 'tail': 99}, 'UnSTR', {'u': (1, 'abcd'), 'tail': 99})
+more = {'mt': {1: {'a': 'x', 'b': 4}}, 'qq': [[1]], 'ka': [0, 1], 'ts': 'abcd', 'u': (0, 5), 'mu': (0, 5), 'fu': (0, 5), 'tail': 99}
+for name, given, expected in [
+    ('kept', {}, {}),
+    ('map_trim_struct', {'mt': {1: {'a': 'x', 'b': 4}, 2: {'a': 'y', 'b': 5}}}, {'mt': {1: {'a': 'x', 'b': 4}}}),
+    ('element_sequence_default', {'qq': [[1, 2], [3]]}, {'qq': [[], [3]]}),
+    # The array takes its default whole: each element the default literal.
+    ('array_default', {'ka': [2, 0]}, {'ka': [1, 1]}),
+    ('typedef_trim', {'ts': 'abcdef'}, {'ts': 'abcd'}),
+    ('mutable_discriminator_default', {'mu': (2, 5)}, {'mu': (1, 5)}),
+    ('final_discriminator_default', {'fu': (2, 5)}, {'fu': (1, 5)}),
+]:
+    case('try_construct_more_' + name, V12, 'TcMoreW', {**more, **given}, 'TcMoreR', {**more, **expected})
+case('try_construct_mutable_default', V12, 'MutTcW', {'s': 'abc', 'tail': 99}, 'MutTcR', {'s': '', 'tail': 99})
 Path(__file__).with_name('vectors.txt').write_text('\n'.join(rows) + '\n')

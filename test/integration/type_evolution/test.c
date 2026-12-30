@@ -49,7 +49,9 @@
     X(PadAR, 0, 1) X(PadAW, 0, 1) X(PadW, 0, 1) X(SeqApp1, 1, 1) X(SeqApp2, 1, 1) X(SeqApp3, 1, 1) \
     X(UnDR, 1, 1) X(UnR, 1, 1) X(UnW, 1, 1) \
     X(EnW, 1, 1) X(EnR, 1, 1) X(BmW, 1, 1) X(BmR, 1, 1) X(UnKW, 0, 1) X(UnKR, 1, 1) \
-    X(StrW, 1, 1) X(StrR, 1, 1) X(UnSW, 1, 1) X(UnSR, 0, 1)
+    X(StrW, 1, 1) X(StrR, 1, 1) X(UnSW, 1, 1) X(UnSR, 0, 1) \
+    X(TcW, 1, 1) X(TcR, 1, 1) X(MapKeyW, 1, 1) X(MapKeyR, 1, 1) X(UnTcR, 0, 1) X(UnSTR, 0, 1) \
+    X(MutTcW, 1, 0) X(MutTcR, 0, 0) X(TcMoreW, 1, 1) X(TcMoreR, 1, 1)
 
 typedef struct {
     char name[48], writer[16], reader[16];

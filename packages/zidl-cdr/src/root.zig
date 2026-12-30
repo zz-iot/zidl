@@ -46,6 +46,51 @@ pub fn knownEnumerator(comptime E: type, raw: anytype) error{UnknownEnumerator}!
     return error.UnknownEnumerator;
 }
 
+/// Whether decode error `err` means a value can't construct the reader's
+/// type (XTypes 1.3 Table 18), which `@try_construct` USE_DEFAULT or TRIM
+/// contains (Table 11), rather than data that isn't valid CDR.
+pub fn cannotConstruct(err: anyerror) bool {
+    return switch (err) {
+        error.StringTooLong, error.SequenceTooLong, error.MapTooLong, error.UnknownEnumerator => true,
+        else => false,
+    };
+}
+
+/// `s` trimmed to at most `bound` bytes, `@try_construct(TRIM)`'s string
+/// (XTypes 1.3 Table 11): it ends before a UTF-8 character it would split.
+pub fn trimUtf8(s: []const u8, bound: usize) []const u8 {
+    if (s.len <= bound) return s;
+    var end = bound;
+    // Back off over continuation bytes to the start of the split character.
+    while (end > 0 and s[end] & 0xc0 == 0x80) end -= 1;
+    return s[0..end];
+}
+
+/// `s` trimmed to at most `bound` UTF-16 units; it ends before a
+/// surrogate pair it would split.
+pub fn trimUtf16(s: []const u16, bound: usize) []const u16 {
+    if (s.len <= bound) return s;
+    var end = bound;
+    if (end > 0 and s[end] & 0xfc00 == 0xdc00 and s[end - 1] & 0xfc00 == 0xd800) end -= 1;
+    return s[0..end];
+}
+
+test "cannotConstruct: bounds and enumerators, not malformed data" {
+    try std.testing.expect(cannotConstruct(error.StringTooLong));
+    try std.testing.expect(cannotConstruct(error.UnknownEnumerator));
+    try std.testing.expect(!cannotConstruct(error.EndOfStream));
+    try std.testing.expect(!cannotConstruct(error.DuplicateMapKey));
+}
+
+test "trimUtf8 and trimUtf16 end at a character" {
+    try std.testing.expectEqualStrings("abcd", trimUtf8("abcdef", 4));
+    try std.testing.expectEqualStrings("abc", trimUtf8("abc\u{e9}", 4));
+    try std.testing.expectEqualStrings("ab", trimUtf8("ab\u{20ac}", 4));
+    try std.testing.expectEqualStrings("ab", trimUtf8("ab", 4));
+    try std.testing.expectEqualSlices(u16, &.{ 'a', 'b' }, trimUtf16(&.{ 'a', 'b', 0xd83d, 0xde00 }, 3));
+    try std.testing.expectEqualSlices(u16, &.{ 'a', 0xd83d, 0xde00 }, trimUtf16(&.{ 'a', 0xd83d, 0xde00, 'b' }, 3));
+}
+
 test "knownEnumerator: only named values construct" {
     const E = enum(u32) { a = 0, b = 5, _ };
     try std.testing.expectEqual(E.b, try knownEnumerator(E, @as(u32, 5)));
