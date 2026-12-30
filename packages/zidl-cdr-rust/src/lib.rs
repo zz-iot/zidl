@@ -19,7 +19,7 @@ pub use constants::{
     ENCAP_CDR1_BE, ENCAP_CDR1_LE, ENCAP_CDR2_BE, ENCAP_CDR2_LE, ENCAP_D_CDR2_BE, ENCAP_D_CDR2_LE,
     ENCAP_PL_CDR2_BE, ENCAP_PL_CDR2_LE, ENCAP_PL_CDR_BE, ENCAP_PL_CDR_LE,
 };
-pub use error::{CdrError, Result};
+pub use error::{trim_utf16, trim_utf8, CdrError, Result};
 pub use fixed::{decode_fixed_mantissa, encode_fixed_mantissa_into, fixed_byte_count, Fixed};
 pub use key_hash::{compute_key_hash, KeyHashOutput, KeyHashWriter};
 /// IEEE 754 binary128 bits in most-significant-byte-first order.

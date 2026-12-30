@@ -125,10 +125,12 @@ fn test_selection() {
     );
 
     let mut wire = frame.to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little).unwrap();
+    // A member the selection skips is skipped structurally: the count over
+    // its bound fails only on the bytes it names, which aren't there.
     wire[8..12].copy_from_slice(&49153u32.to_le_bytes());
     assert_eq!(
         Frame::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 1),
-        Err(CdrError::Bounds)
+        Err(CdrError::Truncated)
     );
 
     let mut wire = ShortKey {
@@ -141,8 +143,14 @@ fn test_selection() {
     // Replace the NUL with a fifth character and use the first padding byte as NUL.
     wire[16] = b'e';
     wire[8..12].copy_from_slice(&6u32.to_le_bytes());
+    // Selecting nothing skips the string, structurally; reading it checks
+    // its bound.
     assert_eq!(
         ShortKey::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 0),
+        Ok(ShortKey::default())
+    );
+    assert_eq!(
+        ShortKey::deserialize(&mut CdrReader::from_bytes(&wire).unwrap()),
         Err(CdrError::Bounds)
     );
 
