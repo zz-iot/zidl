@@ -234,7 +234,7 @@ static int bounded(int version, int order) {
     begin(&w, version, order);
     CHECK(views_WideTag_serialize(&w, &wide) == 0);
     CHECK(zidl_cdr_reader_init(&r, bytes, w.len) == 0);
-    CHECK(views_NarrowTag_deserialize_view(&r, &view) == ZIDL_CDR_INVALID && view.tag == NULL);
+    CHECK(views_NarrowTag_deserialize_view(&r, &view) == ZIDL_CDR_CANNOT_CONSTRUCT && view.tag == NULL);
     wide.tag = short_tag;
     begin(&w, version, order);
     CHECK(views_WideTag_serialize(&w, &wide) == 0);

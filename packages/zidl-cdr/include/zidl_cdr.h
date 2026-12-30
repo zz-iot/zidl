@@ -19,6 +19,9 @@
  *   ZIDL_CDR_OVERFLOW   (-1) — buffer full (fixed mode) or allocation failed
  *   ZIDL_CDR_TRUNCATED  (-2) — reader hit end of data before read completed
  *   ZIDL_CDR_INVALID    (-3) — bad encap ID, invalid bool byte, etc.
+ *   ZIDL_CDR_CANNOT_CONSTRUCT (-4) — valid data the reader's type can't hold:
+ *                          over a bound, or an enumerator it doesn't name
+ *                          (XTypes 1.3 Table 18); @try_construct contains it
  */
 #ifndef ZIDL_CDR_H
 #define ZIDL_CDR_H
@@ -38,6 +41,23 @@ extern "C" {
 #define ZIDL_CDR_OVERFLOW  (-1)
 #define ZIDL_CDR_TRUNCATED (-2)
 #define ZIDL_CDR_INVALID   (-3)
+#define ZIDL_CDR_CANNOT_CONSTRUCT (-4)
+
+/* `@try_construct(TRIM)` (XTypes 1.3 Table 11): the length of `s`, of `len`
+ * bytes, cut to at most `bound` before a UTF-8 character it would split. */
+static inline uint32_t zidl_cdr_trim_utf8(const char *s, uint32_t len, uint32_t bound) {
+    if (len <= bound) return len;
+    while (bound > 0 && (((unsigned char)s[bound]) & 0xc0u) == 0x80u) bound--;
+    return bound;
+}
+
+/* The length of `s`, of `len` UTF-16 units, cut to at most `bound` before a
+ * surrogate pair it would split. */
+static inline uint32_t zidl_cdr_trim_utf16(const uint16_t *s, uint32_t len, uint32_t bound) {
+    if (len <= bound) return len;
+    if (bound > 0 && (s[bound] & 0xfc00u) == 0xdc00u && (s[bound - 1] & 0xfc00u) == 0xd800u) bound--;
+    return bound;
+}
 
 /* ── XCDR version ────────────────────────────────────────────────────────── */
 

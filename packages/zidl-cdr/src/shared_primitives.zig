@@ -239,7 +239,9 @@ export fn zidl_cdr_read_sequence_count(r: *Reader, elem_wire_size: usize, bound:
     const data = input(r) catch return -2;
     const n = rt.cdr_primitives.readSequenceCount(data, &r.pos, 4, if (r.xcdr_version == 2) 4 else 8, if (r.byte_order == 0) .little else .big, elem_wire_size, if (bound == 0) null else bound) catch |err| return switch (err) {
         error.EndOfStream => -2,
-        error.InvalidPrimitiveSize, error.SequenceTooLong => -3,
+        error.InvalidPrimitiveSize => -3,
+        // ZIDL_CDR_CANNOT_CONSTRUCT: over the bound (XTypes 1.3 Table 18).
+        error.SequenceTooLong => -4,
     };
     out.* = n;
     return 0;
