@@ -12,6 +12,14 @@ See the [testing guide](testing.md) for build targets, runtime checks and
 toolchain prerequisites. Run `zig build test integration-test interop-test --summary all`
 to see the checks run, cached or skipped on your host.
 
+## Reader construction and defaults
+
+All six backends implement [`@try_construct`](idl4_annotations.md#try_construct).
+An omitted annotation defaults to DISCARD. A bare `@try_construct` selects
+USE_DEFAULT. TRIM applies to strings, sequences and maps. A malformed wire
+value still fails decoding. Missing trailing appendable members and omitted
+mutable parameters use member defaults, subject to required-member checks.
+
 ## Selective decoding
 
 All six backends can decode requested fields of keyed and keyless topics.

@@ -10,10 +10,10 @@ mapping (formal/21-08-01 v1.0).
 
 | File | Contents |
 |---|---|
-| `Types.java` | All types from the IDL (default single-file mode) |
+| `<Stem>.java` | Enclosing class for the input, e.g. `Sensor.java` for `sensor.idl` (default) |
 
 With `--split-files`, one `.java` file is produced per top-level named type, named
-after the type (e.g. `MyStruct.java`, `MyEnum.java`), plus a shared
+after the emitted type, including any `--type-prefix` (e.g. `DemoReading.java`), plus a shared
 `<Stem>CdrUtils.java` for that IDL input. With `--java-package`, helpers share the
 types' package. Without it, types stay in the default package and helpers use
 `zidl.generated`, allowing legal static imports. Compile all generated sources

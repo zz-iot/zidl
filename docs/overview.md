@@ -1,6 +1,6 @@
 # zidl — Overview and Documentation Index
 
-zidl is a fully-featured, spec-compliant OMG IDL 4.2 parser and multi-language code generator
+zidl is an OMG IDL 4.2 parser and multi-language code generator
 written in Zig. It generates type definitions, CDR serialization code, and TypeObject/TypeIdentifier
 streams from IDL source files. It also generates the DCPS abstract API binding layer used to
 bootstrap a DDS runtime (`--generate-interfaces`).
@@ -13,16 +13,15 @@ For each IDL source file, zidl produces language-specific output depending on th
 All backends generate:
 - Type definitions (structs, enums, unions, constants, typedefs)
 - CDR serialize/deserialize functions
-- `serializeKey`, `deserializeKey`, and `computeKeyHash` for types with `@key` members
+- Key serialization, key decoding and key hashing for keyed structs, with language-specific names
 
 | Backend | Flag | Output | Runtime dependency |
 |---|---|---|---|
 | Zig | `-b zig` | `.zig` source | `zidl-cdr` and `zidl-bindings` (included in this repo) |
 | C | `-b c` | `.h` + `.c` | `zidl-cdr` (included in this repo) |
 | C++11 | `-b cpp` | `.hpp` + `_cdr.cpp` | `zidl-cdr` (included in this repo) |
-| Java | `-b java` | `.java` | none (CDR inlined) |
+| Java | `-b java` | `.java` | [`zidl-cdr-java`](../packages/zidl-cdr-java/README.md) |
 | Python | `-b python` | `.py` (+ `abi3` `.c` for `--generate-interfaces`) | `zidl-cdr-python` (pure-Python runtime, included in this repo) |
-| C# *(planned)* | `-b csharp` | `.cs` | none (CDR inlined) |
 | Rust | `-b rust` | `.rs` | `zidl-cdr-rust` (pure-Rust `zidl-cdr` crate, included in this repo) |
 
 See the per-backend reference documents for type mapping tables, generated function signatures,
@@ -32,8 +31,8 @@ and backend-specific options and limitations.
 
 ## How zidl Fits Into a DDS Stack
 
-zidl is the code-generation component of a forthcoming Zig-native DDS implementation. It is not
-itself a DDS runtime. See [`ecosystem.md`](ecosystem.md) for a full description of how zidl fits
+zidl generates types and codecs. Middleware such as zzdds can add topic wrappers
+through [subprocess plugins](plugins.md). See [`ecosystem.md`](ecosystem.md) for a full description of how zidl fits
 into a DDS stack, the full-DDS vs XRCE profile distinction, and how the `--generate-interfaces`
 option generates the abstract DCPS API layer.
 
@@ -47,7 +46,7 @@ option generates the abstract DCPS API layer.
 | [`backend_zig.md`](backend_zig.md) | Zig type mapping, generated file structure, TypeObject output, serialization API |
 | [`backend_c.md`](backend_c.md) | C type mapping, `.h`/`.c` structure, `zidl-cdr` usage, known limitations |
 | [`backend_cpp.md`](backend_cpp.md) | C++11 type mapping, `.hpp` structure, `zidl-cdr` usage, known limitations |
-| [`backend_java.md`](backend_java.md) | Java type mapping, `.java` structure, inline CDR, options |
+| [`backend_java.md`](backend_java.md) | Java type mapping, `.java` structure, Java CDR runtime, options |
 | [`runtime_libraries.md`](runtime_libraries.md) | `zidl-cdr`, `zidl-bindings`, `zidl-xtypes` API reference; CDR runtime strategy per language |
 | [`features.md`](features.md) | Completed feature inventory per backend; test coverage summary |
 | [`testing.md`](testing.md) | Running tests; golden files; Cyclone DDS interop harness |

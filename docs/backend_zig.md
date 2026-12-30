@@ -124,15 +124,13 @@ pub const MyStruct = struct {
     // convention (deliberate: avoids an implicit temporary, and Zig's own
     // hidden-pointer ABI for large struct returns means the value-returning
     // form was never actually cheaper).
-    pub fn serialize(writer: anytype, value: *const MyStruct) !void { ... }
+    pub fn serialize(writer: anytype, value: MyStruct) !void { ... }
     pub fn deserializeInto(out: *MyStruct, reader: anytype, alloc: std.mem.Allocator) !void { ... }
     // Only if at least one @key member:
-    pub fn serializeKey(writer: anytype, value: *const MyStruct) !void { ... }
+    pub fn serializeKey(writer: anytype, value: MyStruct) !void { ... }
     // Genuine key-only wire payload (RTPS DISPOSE/UNREGISTER). Assumes the
-    // bytes are *just* the @key members, back to back -- correct regardless
-    // of where @key sits in the struct, since serializeKey never emits
-    // non-key bytes to skip over. Do not feed this a full sample.
-    pub fn deserializeKeyInto(out: *MyStruct, reader: *zidl_cdr.CdrReader, alloc: std.mem.Allocator) !void { ... }
+    // bytes use the key-only encoding for this type. Do not feed this a full sample.
+    pub fn deserializeKeyInto(out: *MyStruct, reader: anytype, alloc: std.mem.Allocator) !void { ... }
     // Takes a pointer, not a value -- same reasoning as deserializeInto above.
     pub fn computeKeyHash(value: *const MyStruct) [16]u8 { ... }
     // Hash directly from wire bytes. Two
@@ -491,7 +489,7 @@ pub const LABEL: []const u8 = "hello";
 
 ## CDR Serialization API
 
-Generated `serialize` and `deserialize` methods use `anytype` duck-typing
+Generated `serialize` and `deserializeInto` methods use `anytype` duck-typing
 so they work with every writer and reader instance (XCDR1 or XCDR2, either byte
 order, fast or run-time; `docs/design/cdr-specialized-instances.md`).
 
@@ -499,7 +497,7 @@ order, fast or run-time; `docs/design/cdr-specialized-instances.md`).
 
 ```zig
 var buf: [1024]u8 = undefined;
-var w = zidl_cdr.WriterFor(_cdr_fast, .xcdr2, .little, .fixed).initFixed(&buf, .xcdr2, .little);
+var w = zidl_cdr.RuntimeWriter.initFixed(&buf, .xcdr2, .little);
 try w.writeEncapHeader();
 try MyStruct.serialize(&w, my_value);
 // w.bytes() is the complete CDR stream; zidl_cdr.serializeAlloc counts, allocates
@@ -518,7 +516,7 @@ defer value.deinit(alloc);  // frees sequence buffers where _release == true
 To store a copy that outlives the caller's context (e.g. in a vtable `init`):
 
 ```zig
-const stored = try incoming_qos.clone(alloc);
+var stored = try incoming_qos.clone(alloc);
 defer stored.deinit(alloc);
 ```
 
@@ -543,8 +541,7 @@ const key_hash: [16]u8 = MyStruct.computeKeyHash(&key_only);
 ```
 
 `deserializeKeyInto` expects `key_only_cdr` to be a **genuine key-only wire
-payload** (nothing but the `@key` members, back to back — what `serializeKey`
-produces, and what an RTPS DISPOSE/UNREGISTER submessage carries). It does
+payload** produced by `serializeKey`, such as the key payload of a DISPOSE. It does
 *not* skip non-key members, so feeding it a full sample instead only works
 when every `@key` member happens to be leading; a non-leading `@key` member
 gets misread. For extracting a key hash straight from a **full** serialized
@@ -552,7 +549,8 @@ sample (an ALIVE write), use `computeKeyHashFromCdr`. It uses
 the mask-driven `deserializeSelected`, which skips non-key members correctly
 regardless of position. `computeKeyHash` itself serializes only key fields as
 canonical PLAIN_CDR2 big-endian and returns the RTPS key hash: zero-padded
-serialized key when the serialized key is at most 16 bytes, otherwise MD5.
+key bytes if the maximum encoded key size for the type fits in 16 bytes.
+Otherwise `KEY_HASH_FORCE_MD5` selects MD5 even for a short individual value.
 
 ### @appendable and DHEADER
 
