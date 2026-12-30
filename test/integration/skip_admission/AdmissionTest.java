@@ -31,12 +31,10 @@ public class AdmissionTest {
       throw new AssertionError();
     } catch (IllegalArgumentException expected) {
     }
-    // Java union traversal decodes a discarded value, so this path is stronger.
-    try {
-      Shapes.Traversal.UnionTopic.skip(input(missing), 4, 2);
-      throw new AssertionError();
-    } catch (IllegalArgumentException expected) {
-    }
+    // A union's skip is structural too: it crosses the frame decoding rejects.
+    ByteBuffer u = input(missing);
+    Shapes.Traversal.UnionTopic.skip(u, 4, 2);
+    check(u.position() == missing.length);
     try {
       Shapes.Traversal.UnionTopic.deserializeFrom(input(missing), 4, 2);
       throw new AssertionError();
@@ -45,6 +43,13 @@ public class AdmissionTest {
     for (int cut = 4; cut < mu.length; cut++) {
       try {
         Shapes.Traversal.StructTopic.skip(input(Arrays.copyOf(mu, cut)), 4, 2);
+        throw new AssertionError();
+      } catch (IllegalArgumentException | BufferUnderflowException expected) {
+      }
+    }
+    for (int cut = 4; cut < missing.length; cut++) {
+      try {
+        Shapes.Traversal.UnionTopic.skip(input(Arrays.copyOf(missing, cut)), 4, 2);
         throw new AssertionError();
       } catch (IllegalArgumentException | BufferUnderflowException expected) {
       }

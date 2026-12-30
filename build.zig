@@ -88,6 +88,7 @@ fn addJavaCdrRuntime(b: *std.Build) JavaCdrRuntime {
     const jar = builder.addOutputFileArg(name);
     builder.addFileInput(b.path("packages/zidl-cdr-java/src/main/java/io/zidl/cdr/Cdr.java"));
     builder.addFileInput(b.path("packages/zidl-cdr-java/src/main/java/io/zidl/cdr/Float128.java"));
+    builder.addFileInput(b.path("packages/zidl-cdr-java/src/main/java/io/zidl/cdr/CdrCannotConstructException.java"));
     builder.addFileInput(b.path("LICENSE"));
     const install = b.addInstallFile(jar, b.fmt("share/java/{s}", .{name}));
     b.step("java-runtime", "Build and install the standalone Java CDR JAR").dependOn(&install.step);

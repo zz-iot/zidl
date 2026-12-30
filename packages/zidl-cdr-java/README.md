@@ -60,6 +60,12 @@ surrogates. Lengths and NUL terminators are checked before body allocation; writ
 capacity failures preserve position and bytes. The cursor/error contract remains
 that documented in `docs/design/java-cdr-string-validation.md` in the zidl source.
 
+API 6 supplies `@try_construct` decoding (XTypes 1.3 Tables 11 and 18):
+`CdrCannotConstructException`, `readString` with a bound, `readStringTrimmed`,
+`trimUtf16`, `knownEnumerator` and `knownEnumeratorOr`. A count over its IDL
+bound throws `CdrCannotConstructException`; one past `int`'s range still throws
+`IllegalArgumentException`.
+
 API 2 also supplies `readCount`, `readFrameEnd`, `readMember`, wide-string
 read/write/skip helpers, optional read/write helpers and `OptionalScope`,
 `writeFixed`/`readFixed`, `computeKeyHash`, and `detectXcdr`. `readMember` packs the

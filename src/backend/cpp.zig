@@ -1790,6 +1790,12 @@ const CdrGenerator = struct {
     reader_window_id: usize = 0,
     /// Temporary error target for allocation-free sequence probes.
     goto_label: ?[]const u8 = null,
+    /// The next skip checks its sequence's or map's own bound
+    /// (`cdr_skip.preflightSequence`).
+    skip_checks_bound: bool = false,
+    /// The next string, sequence or map read is `@try_construct(TRIM)`.
+    tc_trim: bool = false,
+    tc_count: usize = 0,
     canonical_key: bool = false,
     wire_key: bool = false,
     /// Inherited fields are read through the base's view type.
@@ -2177,14 +2183,14 @@ const CdrGenerator = struct {
         }
     }
 
-    /// Reads member `m` into `lval` as its view type has it (`cdr_skip.viewKind`).
+    /// Reads member `m` into `lval` as its view type has it (`cdr_skip.viewKind`),
+    /// and as its `@try_construct` has it (`emitContainedRead`): a borrowed
+    /// string or primitive sequence is cut to its bound under TRIM, or set to
+    /// its default and skipped under USE_DEFAULT.
     fn emitViewMemberRead(self: *CdrGenerator, m: ir.StructMember, lval: []const u8) !void {
+        const kind = m.annotations.try_construct;
         switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
-            .owned => if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-            },
+            .owned => try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, kind, .{ .member = m }),
             .primitives => {
                 const width = cdr_skip.viewWidth(m.type_ref, m.dimensions);
                 if (m.dimensions.len > 0) {
@@ -2194,35 +2200,85 @@ const CdrGenerator = struct {
                     try cdr_skip.readRcCheck(self);
                 } else {
                     const bound = resolveTypeRef(m.type_ref).sequence.bound orelse 0;
+                    const contained = bound != 0 and kind != .discard;
                     try self.writeI("{ uint32_t _vn;\n");
                     self.indent_depth += 1;
-                    try self.printI("_rc = zidl_cdr_read_sequence_count(_r, {d}u, {d}u, &_vn);\n", .{ width, bound });
+                    try self.printI("_rc = zidl_cdr_read_sequence_count(_r, {d}u, {d}u, &_vn);\n", .{ width, if (contained) 0 else bound });
                     try cdr_skip.readRcCheck(self);
-                    try self.printI("_rc = zidl_cdr_read_primitives_view(_r, _vn, {d}u, {s}.c_view());\n", .{ width, lval });
+                    if (contained) {
+                        try self.printI("if (_vn > {d}u) {{\n", .{bound});
+                        self.indent_depth += 1;
+                        if (kind == .trim) {
+                            try self.printI("_rc = zidl_cdr_read_primitives_view(_r, {d}u, {d}u, {s}.c_view());\n", .{ bound, width, lval });
+                            try cdr_skip.readRcCheck(self);
+                            try self.printI("_rc = zidl_cdr_skip_primitives(_r, _vn - {d}u, {d}u);\n", .{ bound, width });
+                        } else {
+                            try self.printI("_rc = zidl_cdr_skip_primitives(_r, _vn, {d}u);\n", .{width});
+                            try cdr_skip.readRcCheck(self);
+                            try self.emitViewFallback(m, lval);
+                        }
+                        self.indent_depth -= 1;
+                        try self.printI("}} else _rc = zidl_cdr_read_primitives_view(_r, _vn, {d}u, {s}.c_view());\n", .{ width, lval });
+                    } else try self.printI("_rc = zidl_cdr_read_primitives_view(_r, _vn, {d}u, {s}.c_view());\n", .{ width, lval });
                     try cdr_skip.readRcCheck(self);
                     self.indent_depth -= 1;
                     try self.writeI("}\n");
                 }
             },
             .string => {
-                try self.writeI("{ const char *_vs; uint32_t _vl;\n");
+                // A loop of one, which a member that takes its default breaks.
+                try self.writeI("do { const char *_vs; uint32_t _vl;\n");
                 self.indent_depth += 1;
                 try self.writeI("_rc = zidl_cdr_read_string_zerocopy(_r, &_vs, &_vl);\n");
                 try cdr_skip.readRcCheck(self);
-                if (resolveTypeRef(m.type_ref).string) |n| {
-                    try self.printI("if (_vl > {d}u) return ZIDL_CDR_INVALID;\n", .{n});
-                }
+                if (resolveTypeRef(m.type_ref).string) |n| switch (kind) {
+                    .trim => try self.printI("_vl = zidl_cdr_trim_utf8(_vs, _vl, {d}u);\n", .{n}),
+                    .use_default => {
+                        try self.printI("if (_vl > {d}u) {{\n", .{n});
+                        self.indent_depth += 1;
+                        try self.emitViewFallback(m, lval);
+                        try self.writeI("break;\n");
+                        self.indent_depth -= 1;
+                        try self.writeI("}\n");
+                    },
+                    .discard => try self.printI("if (_vl > {d}u) return ZIDL_CDR_CANNOT_CONSTRUCT;\n", .{n}),
+                };
                 try self.printI("{s} = std::string_view(_vs, _vl);\n", .{lval});
                 self.indent_depth -= 1;
-                try self.writeI("}\n");
+                try self.writeI("} while (0);\n");
             },
             .struct_view => {
                 const nested = try self.prefixedCName(cdr_skip.viewStructQname(m.type_ref));
                 defer self.alloc.free(nested);
+                if (kind != .use_default) {
+                    try self.printI("_rc = {s}_deserialize_view(_r, &{s});\n", .{ nested, lval });
+                    try cdr_skip.readRcCheck(self);
+                    return;
+                }
+                try self.writeI("{ ZidlCdrReader _tc_view_saved = *_r;\n");
+                self.indent_depth += 1;
                 try self.printI("_rc = {s}_deserialize_view(_r, &{s});\n", .{ nested, lval });
+                try self.writeI("if (_rc == ZIDL_CDR_CANNOT_CONSTRUCT) {\n");
+                self.indent_depth += 1;
+                try self.writeI("*_r = _tc_view_saved;\n");
+                try self.emitViewFallback(m, lval);
+                try self.writeI("_rc = ZIDL_CDR_OK;\n");
+                try cdr_skip.emitSkipForTypeRef(self, m.type_ref);
+                self.indent_depth -= 1;
+                try self.writeI("}\n");
                 try cdr_skip.readRcCheck(self);
+                self.indent_depth -= 1;
+                try self.writeI("}\n");
             },
         }
+    }
+
+    /// A view member its reader can't construct under
+    /// `@try_construct(USE_DEFAULT)`: absent if optional, else what a fresh
+    /// view has.
+    fn emitViewFallback(self: *CdrGenerator, m: ir.StructMember, lval: []const u8) !void {
+        if (m.annotations.is_optional) return self.printI("_v->{s}.reset();\n", .{m.name});
+        try self.printI("{{ auto _tc_owner = std::remove_reference_t<decltype(*_v)>{{}}; using std::swap; swap({s}, _tc_owner.{s}); }}\n", .{ lval, m.name });
     }
 
     /// The view counterparts of `emitOptionalValueFns`' read helpers.
@@ -2477,19 +2533,11 @@ const CdrGenerator = struct {
                     try self.printI("_v->{s}.emplace();\n", .{m.name});
                     const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
                     defer self.alloc.free(deref);
-                    if (m.dimensions.len > 0) {
-                        try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
-                    } else {
-                        try self.emitReadForTypeRef(m.type_ref, m.name, deref);
-                    }
+                    try self.emitContainedRead(m.type_ref, m.dimensions, m.name, deref, m.annotations.try_construct, .{ .member = m });
                 } else {
                     const lval = try self.memberReadLval(m);
                     defer self.alloc.free(lval);
-                    if (m.dimensions.len > 0) {
-                        try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-                    } else {
-                        try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-                    }
+                    try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, m.annotations.try_construct, .{ .member = m });
                 }
                 try self.writeI("break;\n");
 
@@ -2542,11 +2590,7 @@ const CdrGenerator = struct {
                 }
                 const lval = try self.memberReadLval(m);
                 defer self.alloc.free(lval);
-                if (m.dimensions.len > 0) {
-                    try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-                } else {
-                    try self.emitReadForTypeRef(m.type_ref, m.name, lval);
-                }
+                try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, m.annotations.try_construct, .{ .member = m });
 
                 try self.closeWireField(field, true);
             }
@@ -2807,9 +2851,7 @@ const CdrGenerator = struct {
         try self.printI("{s} {s}; {s}.emplace();\n", .{ ext, tmp, tmp });
         const lval = try std.fmt.allocPrint(self.alloc, "(*{s})", .{tmp});
         defer self.alloc.free(lval);
-        if (cas.dimensions.len > 0) {
-            try self.emitReadArray(cas.type_ref, cas.name, lval, cas.dimensions, 0);
-        } else try self.emitReadForTypeRef(cas.type_ref, cas.name, lval);
+        try self.emitContainedRead(cas.type_ref, cas.dimensions, cas.name, lval, cas.annotations.try_construct, .value);
         try self.printI("_v->{s}(std::move({s}));\n", .{ cas.name, tmp });
     }
 
@@ -2964,7 +3006,7 @@ const CdrGenerator = struct {
             try cdr_skip.openMutableRead(self);
             try cdr_skip.openMemberLoop(self);
             try self.writeI("switch (_emh.member_id) {\ncase 0: {\nif (_seen_disc) return ZIDL_CDR_INVALID;\n");
-            try self.emitDiscReadLocalCpp(u.discriminant, "_incoming");
+            try self.emitDiscReadLocalCpp(u.discriminant, "_incoming", u.discriminant_try_construct);
             try self.writeI("_disc=_incoming; _seen_disc=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
             for (u.cases, 0..) |cas, idx| {
                 try self.printI("case {d}: {{\n", .{cas.annotations.memberId(@intCast(idx + 1))});
@@ -2992,10 +3034,10 @@ const CdrGenerator = struct {
                     const dims_str = try cArrayDimsStr(self.alloc, cas.dimensions);
                     defer self.alloc.free(dims_str);
                     try self.printI("{s} _tmp{s}{{}};\n", .{ cpp_type, dims_str });
-                    try self.emitReadArray(cas.type_ref, cas.name, "_tmp", cas.dimensions, 0);
+                    try self.emitContainedRead(cas.type_ref, cas.dimensions, cas.name, "_tmp", cas.annotations.try_construct, .value);
                 } else {
                     try self.printI("{s} _tmp{{}};\n", .{cpp_type});
-                    try self.emitReadForTypeRef(cas.type_ref, cas.name, "_tmp");
+                    try self.emitContainedRead(cas.type_ref, &.{}, cas.name, "_tmp", cas.annotations.try_construct, .value);
                 }
                 try self.printI("_v->{s}(_tmp);\n", .{cas.name});
                 try self.writeI("_seen_value=true;\nif (!zidl_cdr_member_read_complete(_r)) return ZIDL_CDR_INVALID;\nbreak; }\n");
@@ -3019,7 +3061,7 @@ const CdrGenerator = struct {
                 try self.writeI("}\n");
             }
             // Read discriminant into temp then set via setter
-            try self.emitDiscReadCpp(u.discriminant, "_v");
+            try self.emitDiscReadCpp(u.discriminant, "_v", u.discriminant_try_construct);
             try self.printI("switch ({s}_v->_d()) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
             self.indent_depth += 1;
             var has_default = false;
@@ -3042,7 +3084,7 @@ const CdrGenerator = struct {
                     const tmp_name = try std.fmt.allocPrint(self.alloc, "_tmp_{s}", .{cas.name});
                     defer self.alloc.free(tmp_name);
                     try self.printI("{s} {s}{s}{{}};\n", .{ cpp_type, tmp_name, dims_str });
-                    try self.emitReadArray(cas.type_ref, cas.name, tmp_name, cas.dimensions, 0);
+                    try self.emitContainedRead(cas.type_ref, cas.dimensions, cas.name, tmp_name, cas.annotations.try_construct, .value);
                     try self.printI("_v->{s}({s});\n", .{ cas.name, tmp_name });
                 } else {
                     const cpp_type = try cppTypeStr(self.alloc, self.opts, cas.type_ref);
@@ -3050,7 +3092,7 @@ const CdrGenerator = struct {
                     const tmp_name = try std.fmt.allocPrint(self.alloc, "_tmp_{s}", .{cas.name});
                     defer self.alloc.free(tmp_name);
                     try self.printI("{s} {s}{{}};\n", .{ cpp_type, tmp_name });
-                    try self.emitReadForTypeRef(cas.type_ref, cas.name, tmp_name);
+                    try self.emitContainedRead(cas.type_ref, &.{}, cas.name, tmp_name, cas.annotations.try_construct, .value);
                     try self.printI("_v->{s}({s});\n", .{ cas.name, tmp_name });
                 }
                 try self.writeI("break;\n");
@@ -3090,7 +3132,7 @@ const CdrGenerator = struct {
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             }
-            try self.emitDiscReadLocalCpp(u.discriminant, "_d");
+            try self.emitDiscReadLocalCpp(u.discriminant, "_d", u.discriminant_try_construct);
             try self.printI("switch ({s}_d) {{\n", .{cdr_skip.unionSwitchPromotion(u.discriminant)});
             self.indent_depth += 1;
             var has_default_s = false;
@@ -3149,7 +3191,7 @@ const CdrGenerator = struct {
     }
 
     /// Emit CDR read for union discriminant, then call `_v->_d(val)` setter.
-    fn emitDiscReadCpp(self: *CdrGenerator, disc: ir.TypeRef, v_expr: []const u8) anyerror!void {
+    fn emitDiscReadCpp(self: *CdrGenerator, disc: ir.TypeRef, v_expr: []const u8, kind: ir.TryConstruct) anyerror!void {
         switch (resolveTypeRef(disc)) {
             .base => |b| {
                 const fn_name = baseCReadFn(b);
@@ -3170,7 +3212,9 @@ const CdrGenerator = struct {
                     // (XTypes 1.3 Table 18).
                     const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_d_raw");
                     defer self.alloc.free(unknown);
-                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s}->_d(static_cast<{s}>(_d_raw)); }}\n", .{ ctype, suffix, unknown, v_expr, cpp_enum });
+                    const on_unknown = try discUnknownCpp(self.alloc, e, ctype, kind);
+                    defer self.alloc.free(on_unknown);
+                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) {s} {s}->_d(static_cast<{s}>(_d_raw)); }}\n", .{ ctype, suffix, unknown, on_unknown, v_expr, cpp_enum });
                 },
                 else => try self.printI("/* TODO: unsupported discriminant read */\n", .{}),
             },
@@ -3179,7 +3223,7 @@ const CdrGenerator = struct {
     }
 
     /// Emit local declaration/read for a union discriminant, used by generated skip code.
-    fn emitDiscReadLocalCpp(self: *CdrGenerator, disc: ir.TypeRef, lval: []const u8) anyerror!void {
+    fn emitDiscReadLocalCpp(self: *CdrGenerator, disc: ir.TypeRef, lval: []const u8, kind: ir.TryConstruct) anyerror!void {
         switch (resolveTypeRef(disc)) {
             .base => |b| {
                 const fn_name = baseCReadFn(b);
@@ -3203,7 +3247,9 @@ const CdrGenerator = struct {
                     // (XTypes 1.3 Table 18).
                     const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_d_raw");
                     defer self.alloc.free(unknown);
-                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s} = static_cast<{s}>(_d_raw); }}\n", .{ ctype, suffix, unknown, lval, cpp_enum });
+                    const on_unknown = try discUnknownCpp(self.alloc, e, ctype, kind);
+                    defer self.alloc.free(on_unknown);
+                    try self.printI("{{ {s} _d_raw; _rc = zidl_cdr_read_{s}(_r, &_d_raw); if (_rc) return _rc; if ({s}) {s} {s} = static_cast<{s}>(_d_raw); }}\n", .{ ctype, suffix, unknown, on_unknown, lval, cpp_enum });
                 },
                 else => try self.writeI("return ZIDL_CDR_INVALID;\n"),
             },
@@ -3899,11 +3945,7 @@ const CdrGenerator = struct {
             try self.printI("_v->{s}.emplace();\n", .{m.name});
             const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
             defer self.alloc.free(deref);
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, m.name, deref);
-            }
+            try self.emitContainedRead(m.type_ref, m.dimensions, m.name, deref, m.annotations.try_construct, .{ .member = m });
             self.indent_depth -= 1;
             try self.writeI("} else {\n");
             self.indent_depth += 1;
@@ -3917,11 +3959,83 @@ const CdrGenerator = struct {
 
         const lval = try self.memberReadLval(m);
         defer self.alloc.free(lval);
-        if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, m.name, lval, m.dimensions, 0);
-        } else {
-            try self.emitReadForTypeRef(m.type_ref, m.name, lval);
+        try self.emitContainedRead(m.type_ref, m.dimensions, m.name, lval, m.annotations.try_construct, .{ .member = m });
+    }
+
+    /// What a value its reader can't construct is set to under
+    /// `@try_construct(USE_DEFAULT)` (XTypes 1.3 Table 11): its type's
+    /// default, or member `m`'s own (`@default`, or absent if optional).
+    const Fallback = union(enum) {
+        value,
+        member: ir.StructMember,
+    };
+
+    /// Reads a value as its `@try_construct` `kind` has it: TRIM cuts a
+    /// string, sequence or map to its bound; USE_DEFAULT runs the read in a
+    /// lambda, and on the ZIDL_CDR_CANNOT_CONSTRUCT of the value or of what
+    /// it holds rewinds, sets `fallback` and skips the value's data. Other
+    /// failures, and DISCARD's, fail the read.
+    fn emitContainedRead(self: *CdrGenerator, tr: ir.TypeRef, dims: []const u64, field_name: []const u8, lval: []const u8, kind: ir.TryConstruct, fallback: Fallback) anyerror!void {
+        if (kind != .use_default) {
+            self.tc_trim = kind == .trim;
+            defer self.tc_trim = false;
+            if (dims.len > 0) return self.emitReadArray(tr, field_name, lval, dims, 0);
+            return self.emitReadForTypeRef(tr, field_name, lval);
         }
+        const id = self.tc_count;
+        self.tc_count += 1;
+        try self.printI("{{ ZidlCdrReader _tc_saved_{d} = *_r;\n", .{id});
+        self.indent_depth += 1;
+        try self.writeI("_rc = [&]() -> int {\n");
+        self.indent_depth += 1;
+        if (dims.len > 0) try self.emitReadArray(tr, field_name, lval, dims, 0) else try self.emitReadForTypeRef(tr, field_name, lval);
+        try self.writeI("return ZIDL_CDR_OK;\n");
+        self.indent_depth -= 1;
+        try self.writeI("}();\n");
+        try self.writeI("if (_rc == ZIDL_CDR_CANNOT_CONSTRUCT) {\n");
+        self.indent_depth += 1;
+        try self.printI("*_r = _tc_saved_{d};\n", .{id});
+        const member: ?ir.StructMember = switch (fallback) {
+            .member => |m| m,
+            .value => null,
+        };
+        if (member != null and member.?.annotations.is_optional) {
+            try self.printI("_v->{s}.reset();\n", .{member.?.name});
+        } else if (member != null and !member.?.annotations.is_external) {
+            // A fresh owner has the member's default: its @default, its
+            // enum's default literal, or its struct's defaults.
+            try self.printI("{{ auto _tc_owner = std::remove_reference_t<decltype(*_v)>{{}}; using std::swap; swap({s}, _tc_owner.{s}); }}\n", .{ lval, member.?.name });
+        } else {
+            try self.printI("{{ std::remove_reference_t<decltype({s})> _tc_default{{}}; using std::swap; swap({s}, _tc_default); }}\n", .{ lval, lval });
+            // Value-initialized enums are zero: give each one, through
+            // array dimensions and array typedefs, its default literal.
+            var levels: usize = dims.len;
+            var elem = tr;
+            while (cdr_skip.arrayTypedefOf(elem)) |t| {
+                levels += t.dimensions.len;
+                elem = t.type_ref;
+            }
+            if (nonZeroDefaultEnumeratorOf(elem)) |def| {
+                const enum_type = try cppTypeStr(self.alloc, self.opts, cdr_skip.resolveAlias(elem));
+                defer self.alloc.free(enum_type);
+                var target = try self.alloc.dupe(u8, lval);
+                defer self.alloc.free(target);
+                for (0..levels) |level| {
+                    const next = try std.fmt.allocPrint(self.alloc, "_tc_e{d}_{d}", .{ id, level });
+                    try self.printI("for (auto &{s} : {s})\n", .{ next, target });
+                    self.alloc.free(target);
+                    target = next;
+                }
+                try self.printI("{s} = {s}::{s};\n", .{ target, enum_type, def.name });
+            }
+        }
+        try self.writeI("_rc = ZIDL_CDR_OK;\n");
+        if (dims.len > 0) try cdr_skip.emitSkipArray(self, tr, dims, 0) else try cdr_skip.emitSkipForTypeRef(self, tr);
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
+        try self.writeI("if (_rc) return _rc;\n");
+        self.indent_depth -= 1;
+        try self.writeI("}\n");
     }
 
     /// Reads an optional member the data holds into a new value.
@@ -3930,11 +4044,7 @@ const CdrGenerator = struct {
         try self.printI("_v->{s}.emplace();\n", .{m.name});
         const deref = try std.fmt.allocPrint(self.alloc, "(*_v->{s})", .{m.name});
         defer self.alloc.free(deref);
-        if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, m.name, deref, m.dimensions, 0);
-        } else {
-            try self.emitReadForTypeRef(m.type_ref, m.name, deref);
-        }
+        try self.emitContainedRead(m.type_ref, m.dimensions, m.name, deref, m.annotations.try_construct, .{ .member = m });
     }
 
     // ── Read helpers ──────────────────────────────────────────────────────────
@@ -3945,6 +4055,9 @@ const CdrGenerator = struct {
         field_name: []const u8,
         lval: []const u8,
     ) anyerror!void {
+        // `@try_construct(TRIM)` applies to this value, not to its elements.
+        const trim = self.tc_trim;
+        self.tc_trim = false;
         switch (tr) {
             .base => |b| {
                 const fn_name = baseCReadFn(b);
@@ -3964,7 +4077,9 @@ const CdrGenerator = struct {
                 try self.writeI("_rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);\n");
                 try self.writeI("if (_rc) return _rc;\n");
                 if (bound) |n| {
-                    try self.printI("if (_sl > {d}u) return ZIDL_CDR_INVALID;\n", .{n});
+                    if (trim) {
+                        try self.printI("_sl = zidl_cdr_trim_utf8(_sp, _sl, {d}u);\n", .{n});
+                    } else try self.printI("if (_sl > {d}u) return ZIDL_CDR_CANNOT_CONSTRUCT;\n", .{n});
                 }
                 try self.printI("{s}.assign(_sp, _sl);\n", .{lval});
                 self.indent_depth -= 1;
@@ -3979,9 +4094,9 @@ const CdrGenerator = struct {
                 try self.writeI("uint32_t _wc;\n");
                 try self.writeI("_rc = zidl_cdr_read_u32(_r, &_wc); if (_rc) return _rc;\n");
                 try self.writeI("uint32_t _wl = _wc / 2u;\n");
-                if (bound) |n| {
-                    try self.printI("if (_wl > {d}u) return ZIDL_CDR_INVALID;\n", .{n});
-                }
+                if (bound) |n| if (!trim) {
+                    try self.printI("if (_wl > {d}u) return ZIDL_CDR_CANNOT_CONSTRUCT;\n", .{n});
+                };
                 try self.printI("{s}.resize(_wl);\n", .{lval});
                 try self.writeI("for (uint32_t _wi = 0; _wi < _wl; _wi++) {\n");
                 self.indent_depth += 1;
@@ -3990,21 +4105,28 @@ const CdrGenerator = struct {
                 try self.printI("{s}[_wi] = (wchar_t)_wv;\n", .{lval});
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
+                // TRIM keeps what fits, not splitting a surrogate pair.
+                if (bound) |n| if (trim) try self.printI("if (_wl > {d}u) {s}.resize(({s}[{d}] & 0xfc00) == 0xdc00 && ({s}[{d}] & 0xfc00) == 0xd800 ? {d}u : {d}u);\n", .{ n, lval, lval, n, lval, n -| 1, n -| 1, n });
 
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
             },
             .sequence => |seq| {
-                try cdr_skip.preflightSequence(self, tr);
+                const seq_trim = trim and seq.bound != null;
+                try cdr_skip.preflightSequence(self, tr, seq_trim);
                 const window = try cdr_skip.openReadWindow(self, !cdr_skip.isPrimitiveElement(seq.element.*));
-                const sl = try cdr_skip.collName(self.alloc, "_sl", self.coll_depth);
+                const wire_count = try cdr_skip.collName(self.alloc, "_sl", self.coll_depth);
+                defer self.alloc.free(wire_count);
+                // TRIM keeps the first `bound` elements, then skips the rest.
+                const sl = if (seq_trim) try cdr_skip.collName(self.alloc, "_sk", self.coll_depth) else try self.alloc.dupe(u8, wire_count);
                 defer self.alloc.free(sl);
                 const si = try cdr_skip.collName(self.alloc, "_si", self.coll_depth);
                 defer self.alloc.free(si);
-                try self.printI("{{ uint32_t {s};\n", .{sl});
+                try self.printI("{{ uint32_t {s};\n", .{wire_count});
                 self.indent_depth += 1;
-                try self.printI("_rc = zidl_cdr_read_u32(_r, &{s});\n", .{sl});
+                try self.printI("_rc = zidl_cdr_read_u32(_r, &{s});\n", .{wire_count});
                 try self.writeI("if (_rc) return _rc;\n");
+                if (seq_trim) try self.printI("uint32_t {s} = {s} > {d}u ? {d}u : {s};\n", .{ sl, wire_count, seq.bound.?, seq.bound.?, wire_count });
                 try self.printI("{s}.resize({s});\n", .{ lval, sl });
                 if (cppBulkSequenceBase(seq.element.*)) |base| {
                     if (base == .long_double) {
@@ -4012,6 +4134,7 @@ const CdrGenerator = struct {
                     } else {
                         try self.printI("_rc = zidl_cdr_read_primitives(_r, {s}.data(), {s}, {d}u); if (_rc) return _rc;\n", .{ lval, sl, cdr_skip.baseWireSize(base).? });
                     }
+                    if (seq_trim) try self.printI("_rc = zidl_cdr_skip_primitives(_r, {s} - {s}, {d}u); if (_rc) return _rc;\n", .{ wire_count, sl, cdr_skip.baseWireSize(base).? });
                 } else {
                     try self.printI("{{ uint32_t {s}; for ({s} = 0; {s} < {s}; {s}++) {{\n", .{ si, si, si, sl, si });
                     self.indent_depth += 1;
@@ -4027,24 +4150,34 @@ const CdrGenerator = struct {
                         try self.print("{s} = _bv; }}\n", .{elem_lval});
                     } else {
                         self.coll_depth += 1;
-                        try self.emitReadForTypeRef(seq.element.*, field_name, elem_lval);
+                        try self.emitContainedRead(seq.element.*, &.{}, field_name, elem_lval, seq.element_try_construct, .value);
                         self.coll_depth -= 1;
                     }
                     self.indent_depth -= 1;
                     try self.writeI("}\n");
+                    if (seq_trim) {
+                        try self.printI("for (; {s} < {s}; {s}++) {{\n", .{ si, wire_count, si });
+                        self.indent_depth += 1;
+                        self.coll_depth += 1;
+                        try cdr_skip.emitSkipForTypeRef(self, seq.element.*);
+                        self.coll_depth -= 1;
+                        self.indent_depth -= 1;
+                        try self.writeI("}\n");
+                    }
                     try self.writeI("}\n");
                 }
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
                 try cdr_skip.closeReadWindow(self, window);
             },
-            .named => |td| try self.emitReadNamed(td, field_name, lval),
+            .named => |td| try self.emitReadNamed(td, field_name, lval, trim),
             .fixed_pt => |fp| {
                 try self.printI("_rc = zidl_cdr_read_fixed(_r, {d}, {d}, &{s});\n", .{ fp.digits, fp.scale, lval });
                 try self.writeI("if (_rc) return _rc;\n");
             },
             .map => |m| {
-                try cdr_skip.preflightSequence(self, tr);
+                const map_trim = trim and m.bound != null;
+                try cdr_skip.preflightSequence(self, tr, map_trim);
                 const window = try cdr_skip.openReadWindow(self, !(cdr_skip.isPrimitiveElement(m.key.*) and cdr_skip.isPrimitiveElement(m.value.*)));
                 const k_type = try self.cppTypeForLocal(m.key.*);
                 defer self.alloc.free(k_type);
@@ -4053,19 +4186,36 @@ const CdrGenerator = struct {
                 try self.printI("{{ auto &_map_target = {s}; uint32_t _mc;\n", .{lval});
                 self.indent_depth += 1;
                 try self.writeI("_rc = zidl_cdr_read_u32(_r, &_mc); if (_rc) return _rc;\n");
-                if (m.bound) |n| try self.printI("if (_mc > {d}u) return ZIDL_CDR_INVALID;\n", .{n});
+                // TRIM keeps the first `bound` entries, then skips the rest.
+                if (m.bound) |n| if (map_trim) {
+                    try self.printI("uint32_t _mk_count = _mc > {d}u ? {d}u : _mc;\n", .{ n, n });
+                } else {
+                    try self.printI("if (_mc > {d}u) return ZIDL_CDR_CANNOT_CONSTRUCT;\n", .{n});
+                };
                 try self.writeI("_map_target.clear();\n");
-                try self.writeI("for (uint32_t _mi = 0; _mi < _mc; _mi++) {\n");
+                try self.printI("for (uint32_t _mi = 0; _mi < {s}; _mi++) {{\n", .{if (map_trim) "_mk_count" else "_mc"});
                 self.indent_depth += 1;
                 try self.printI("{s} _mk{{}};\n", .{k_type});
                 try self.printI("{s} _mv{{}};\n", .{v_type});
                 self.coll_depth += 1;
+                // A key it can't construct fails the map whatever its own
+                // @try_construct (XTypes 1.3 Table 18); a value's contains.
                 try self.emitReadForTypeRef(m.key.*, field_name, "_mk");
-                try self.emitReadForTypeRef(m.value.*, field_name, "_mv");
+                try self.emitContainedRead(m.value.*, &.{}, field_name, "_mv", m.value_try_construct, .value);
                 self.coll_depth -= 1;
                 try self.writeI("if (!_map_target.emplace(std::move(_mk), std::move(_mv)).second) return ZIDL_CDR_INVALID;\n");
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
+                if (map_trim) {
+                    try self.writeI("for (uint32_t _mi = _mk_count; _mi < _mc; _mi++) {\n");
+                    self.indent_depth += 1;
+                    self.coll_depth += 1;
+                    try cdr_skip.emitSkipForTypeRef(self, m.key.*);
+                    try cdr_skip.emitSkipForTypeRef(self, m.value.*);
+                    self.coll_depth -= 1;
+                    self.indent_depth -= 1;
+                    try self.writeI("}\n");
+                }
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
                 try cdr_skip.closeReadWindow(self, window);
@@ -4078,6 +4228,7 @@ const CdrGenerator = struct {
         td: ir.TypeDecl,
         field_name: []const u8,
         lval: []const u8,
+        trim: bool,
     ) anyerror!void {
         switch (td) {
             .struct_, .exception => {
@@ -4095,7 +4246,7 @@ const CdrGenerator = struct {
                 const unknown = try cdr_skip.enumUnknownCondition(self.alloc, e, "_ev");
                 defer self.alloc.free(unknown);
                 try self.printI(
-                    "{{ {s} _ev; _rc = zidl_cdr_read_{s}(_r, &_ev); if (_rc) return _rc; if ({s}) return ZIDL_CDR_INVALID; {s} = static_cast<{s}>(_ev); }}\n",
+                    "{{ {s} _ev; _rc = zidl_cdr_read_{s}(_r, &_ev); if (_rc) return _rc; if ({s}) return ZIDL_CDR_CANNOT_CONSTRUCT; {s} = static_cast<{s}>(_ev); }}\n",
                     .{ ctype, suffix, unknown, lval, cpp_enum },
                 );
             },
@@ -4111,6 +4262,7 @@ const CdrGenerator = struct {
                 if (t.dimensions.len > 0) {
                     try self.emitReadArray(t.type_ref, field_name, lval, t.dimensions, 0);
                 } else {
+                    self.tc_trim = trim;
                     try self.emitReadForTypeRef(t.type_ref, field_name, lval);
                 }
             },
@@ -6648,6 +6800,24 @@ fn unionHasDefaultCaseCpp(u: *const ir.Union) bool {
     return false;
 }
 
+/// What a discriminator read does with an enumerator its enum doesn't
+/// name: under `@try_construct(USE_DEFAULT)` it becomes the default one,
+/// whose arm then reads the writer's (XTypes 1.3 §7.3.1.2.1.12.5); else the
+/// reader can't construct the union (Table 18).
+fn discUnknownCpp(alloc: std.mem.Allocator, e: *const ir.Enum, ctype: []const u8, kind: ir.TryConstruct) ![]u8 {
+    if (kind != .use_default) return alloc.dupe(u8, "return ZIDL_CDR_CANNOT_CONSTRUCT;");
+    const def = e.defaultEnumerator() orelse &e.enumerators[0];
+    return std.fmt.allocPrint(alloc, "_d_raw = ({s}){d};", .{ ctype, def.value });
+}
+
+/// An enum's default enumerator, through typedefs, when it isn't zero.
+fn nonZeroDefaultEnumeratorOf(tr: ir.TypeRef) ?*const ir.Enumerator {
+    const resolved = cdr_skip.resolveAlias(tr);
+    if (resolved != .named or resolved.named != .enum_) return null;
+    const def = resolved.named.enum_.defaultEnumerator() orelse return null;
+    return if (def.value != 0) def else null;
+}
+
 fn isDefaultUnionCase(cas: ir.UnionCase) bool {
     if (cas.labels.len == 0) return true;
     for (cas.labels) |lbl| {
@@ -8312,7 +8482,7 @@ test "cpp_backend: cdr bounded string deserialize checks bound" {
     var out = try testGenCdr("struct Msg { string<64> name; };", "msg");
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "if (_sl > 64u) return ZIDL_CDR_INVALID"));
+    try testing.expect(has(s, "if (_sl > 64u) return ZIDL_CDR_CANNOT_CONSTRUCT"));
     try testing.expect(has(s, "_v->name.assign(_sp, _sl)"));
 }
 
@@ -8353,9 +8523,9 @@ test "cpp_backend: cdr decoding rejects unknown enumerators and keeps named bitm
     , "s");
     defer out.deinit(testing.allocator);
     const s = out.items;
-    try testing.expect(has(s, "if (_rc) return _rc; if (_ev > 1u) return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(s, "if (_rc) return _rc; if (_ev > 1u) return ZIDL_CDR_CANNOT_CONSTRUCT;"));
     try testing.expect(has(s, "&= 0x3ull;"));
-    try testing.expect(has(s, "if (_rc) return _rc; if (_d_raw > 1u) return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(s, "if (_rc) return _rc; if (_d_raw > 1u) return ZIDL_CDR_CANNOT_CONSTRUCT;"));
 }
 
 test "cpp_backend: cdr nested struct calls serialize/deserialize by name" {
@@ -10608,7 +10778,7 @@ test "cpp_backend: view decoding reads members in place" {
     try testing.expect(has(s, "_rc = zidl_cdr_read_sequence_count(_r, 8u, 4u, &_vn);"));
     try testing.expect(has(s, "_rc = zidl_cdr_read_primitives_view(_r, _vn, 8u, _v->v.c_view());"));
     try testing.expect(has(s, "_rc = zidl_cdr_read_primitives_view(_r, 6u, 2u, _v->grid.c_view());"));
-    try testing.expect(has(s, "if (_vl > 5u) return ZIDL_CDR_INVALID;"));
+    try testing.expect(has(s, "if (_vl > 5u) return ZIDL_CDR_CANNOT_CONSTRUCT;"));
     try testing.expect(has(s, "_v->name = std::string_view(_vs, _vl);"));
     try testing.expect(has(s, "_rc = Inner_deserialize_view(_r, &_v->nested);"));
     try testing.expect(has(s, "static int S_optional_read_view_value_5(ZidlCdrReader *_r, ::SView *_v) {"));
@@ -10849,4 +11019,16 @@ test "cpp_backend: a member named default_value keeps the name, and the struct g
     try testing.expect(has(out.items, "    int32_t default_value{};\n"));
     try testing.expect(!has(out.items, "static P default_value()"));
     try testing.expect(has(out.items, "static Q default_value() { return Q{}; }"));
+}
+
+test "cpp_backend: USE_DEFAULT gives each enum behind an array typedef its default literal" {
+    var out = try testGenCdr(
+        \\enum Kind { K0, @default_literal K1 };
+        \\typedef Kind Pair[2];
+        \\struct S { sequence<@try_construct(USE_DEFAULT) Pair> v; };
+    , "t");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    const loop = std.mem.indexOf(u8, s, "for (auto &_tc_e") orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOfPos(u8, s, loop, "= ::Kind::K1;") != null);
 }

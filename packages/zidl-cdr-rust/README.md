@@ -19,8 +19,12 @@ XCDR1/XCDR2 serialization runtime used by `zidl -b rust` generated code.
 - **Mutable types in either version (API 4):** `with_mutable`, `mutable_scope`
   and `skip_mutable`, with `with_emheader`, `read_member` and `member_scope`
   writing and reading parameter lists in XCDR1 (XTypes 1.3 §7.4.1.2).
+- **`@try_construct` (API 5):** `CdrError::UnknownEnumerator`,
+  `CdrError::cannot_construct()` and `trim_utf8`/`trim_utf16` (XTypes 1.3
+  Tables 11 and 18).
 - **Compile-time API compatibility:** generated code emits
-  `const _: () = zidl_cdr::require_api::<N>();`, 4 when it declares `@mutable` types.
+  `const _: () = zidl_cdr::require_api::<N>();`, 4 when it declares `@mutable` types,
+  5 when it decodes an enum or uses `@try_construct`.
 
 ## Testing
 

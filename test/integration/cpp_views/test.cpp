@@ -185,7 +185,7 @@ static void bounded() {
     views::WideTag wide{};
     views::NarrowTagView view;
     wide.tag = "too long";
-    CHECK(decode(encode(wide, views_WideTag_serialize), &view, views_NarrowTag_deserialize_view) == ZIDL_CDR_INVALID);
+    CHECK(decode(encode(wide, views_WideTag_serialize), &view, views_NarrowTag_deserialize_view) == ZIDL_CDR_CANNOT_CONSTRUCT);
     CHECK(view.tag.empty());
     wide.tag = "ok";
     CHECK(decode(encode(wide, views_WideTag_serialize), &view, views_NarrowTag_deserialize_view) == 0 && view.tag == "ok");

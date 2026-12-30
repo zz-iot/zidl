@@ -368,7 +368,12 @@ fn emitSkipArrayDims(self: anytype, elem_tr: ir.TypeRef, dims: []const u64, dim_
     try self.writeI("}\n");
 }
 
+/// Skipping is structural: it doesn't check bounds, which decoding does
+/// (and `@try_construct` contains), except a sequence's or map's own when
+/// `self.skip_checks_bound` asks (`preflightSequence`).
 pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
+    const check_bound = self.skip_checks_bound;
+    self.skip_checks_bound = false;
     switch (tr) {
         .base => |b| {
             const fn_name = baseCReadFn(b);
@@ -399,13 +404,13 @@ pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
             self.indent_depth += 1;
             try self.printI("_rc = zidl_cdr_read_u32(_r, &{s});\n", .{sl});
             try readRcCheck(self);
-            if (seq.bound) |bound| {
+            if (seq.bound) |bound| if (check_bound) {
                 try self.printI("if ({s} > {d}u) {{\n", .{ sl, bound });
                 self.indent_depth += 1;
-                try invalidRead(self);
+                try cannotConstructRead(self);
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
-            }
+            };
             if (typeRefPrimWireSize(resolveAlias(seq.element.*))) |sz| {
                 try self.printI("_rc = zidl_cdr_skip_primitives(_r, {s}, {d});\n", .{ sl, sz });
                 try readRcCheck(self);
@@ -433,13 +438,13 @@ pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
             self.indent_depth += 1;
             try self.printI("_rc = zidl_cdr_read_u32(_r, &{s});\n", .{ml});
             try readRcCheck(self);
-            if (m.bound) |bound| {
+            if (m.bound) |bound| if (check_bound) {
                 try self.printI("if ({s} > {d}u) {{\n", .{ ml, bound });
                 self.indent_depth += 1;
-                try invalidRead(self);
+                try cannotConstructRead(self);
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
-            }
+            };
             try self.printI("for (uint32_t {s} = 0; {s} < {s}; {s}++) {{\n", .{ mi, mi, ml, mi });
             self.indent_depth += 1;
             self.coll_depth += 1;
@@ -469,6 +474,7 @@ pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
                 if (t.dimensions.len > 0) {
                     try emitSkipArray(self, t.type_ref, t.dimensions, 0);
                 } else {
+                    self.skip_checks_bound = check_bound;
                     try emitSkipForTypeRef(self, t.type_ref);
                 }
             },
@@ -497,8 +503,9 @@ pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
 
 /// Validate a complete sequence on a stack reader before allocating its native
 /// container. Primitive elements use a bulk span check; variable-size elements
-/// use the same bounded skip traversal as the public skip API.
-pub fn preflightSequence(self: anytype, tr: ir.TypeRef) !void {
+/// use the same skip traversal as the public skip API. The sequence's own
+/// bound is checked unless `trim` (`@try_construct(TRIM)`) keeps what fits.
+pub fn preflightSequence(self: anytype, tr: ir.TypeRef, trim: bool) !void {
     const id = self.reader_window_id;
     self.reader_window_id += 1;
     const label = try std.fmt.allocPrint(self.alloc, "_sequence_probe_end_{d}", .{id});
@@ -513,6 +520,7 @@ pub fn preflightSequence(self: anytype, tr: ir.TypeRef) !void {
     const previous_label = self.goto_label;
     self.goto_label = label;
     defer self.goto_label = previous_label;
+    self.skip_checks_bound = !trim;
     try emitSkipForTypeRef(self, tr);
     self.goto_label = previous_label;
     self.indent_depth -= 1;
@@ -523,6 +531,11 @@ pub fn preflightSequence(self: anytype, tr: ir.TypeRef) !void {
     try readRcCheck(self);
     self.indent_depth -= 1;
     try self.writeI("}\n");
+}
+
+fn cannotConstructRead(self: anytype) !void {
+    try self.writeI("_rc = ZIDL_CDR_CANNOT_CONSTRUCT;\n");
+    try readRcCheck(self);
 }
 
 fn invalidRead(self: anytype) !void {

@@ -190,7 +190,7 @@ static int Sample_deserialize_bounded_impl(ZidlCdrReader *_r, Sample *_v) {
         _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
         if (_rc) return _rc;
         if (_sl > 32u) {
-            return ZIDL_CDR_INVALID;
+            return ZIDL_CDR_CANNOT_CONSTRUCT;
         }
         memcpy(_v->bstr, _sp, _sl);
         _v->bstr[_sl] = '\0';
@@ -234,7 +234,7 @@ static int Sample_deserialize_bounded_impl(ZidlCdrReader *_r, Sample *_v) {
     { uint32_t _ev;
         _rc = zidl_cdr_read_u32(_r, &_ev);
         if (_rc) return _rc;
-        if (_ev > 2u) _rc = ZIDL_CDR_INVALID;
+        if (_ev > 2u) _rc = ZIDL_CDR_CANNOT_CONSTRUCT;
         if (_rc) return _rc;
         _v->clr = _ev;
     }
@@ -519,7 +519,7 @@ static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
             _rc = zidl_cdr_read_string_zerocopy(_r, &_sp, &_sl);
             if (_rc) return _rc;
             if (_sl > 32u) {
-                return ZIDL_CDR_INVALID;
+                return ZIDL_CDR_CANNOT_CONSTRUCT;
             }
             memcpy(_v->bstr, _sp, _sl);
             _v->bstr[_sl] = '\0';
@@ -583,7 +583,7 @@ static int Sample_deserialize_selected_bounded_impl(ZidlCdrReader *_r, uint64_t 
         { uint32_t _ev;
             _rc = zidl_cdr_read_u32(_r, &_ev);
             if (_rc) return _rc;
-            if (_ev > 2u) _rc = ZIDL_CDR_INVALID;
+            if (_ev > 2u) _rc = ZIDL_CDR_CANNOT_CONSTRUCT;
             if (_rc) return _rc;
             _v->clr = _ev;
         }

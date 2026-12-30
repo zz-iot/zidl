@@ -302,8 +302,9 @@ int bulk_primitive_arrays(void) {
                 zidl_cdr_write_u32(&w, 3) || zidl_cdr_write_f64_array(&w, values, 3) ||
                 zidl_cdr_reader_init(&r, bytes, w.len) || zidl_cdr_skip(&r, 1)) return 38;
             const size_t at_length = r.pos;
-            /* Over the bound, another width or no count: INVALID, unchanged. */
-            if (zidl_cdr_read_sequence_count(&r, 8, 2, &count) != ZIDL_CDR_INVALID ||
+            /* Over the bound: CANNOT_CONSTRUCT (XTypes 1.3 Table 18); another
+             * width or no count: INVALID. Both leave the reader unchanged. */
+            if (zidl_cdr_read_sequence_count(&r, 8, 2, &count) != ZIDL_CDR_CANNOT_CONSTRUCT ||
                 zidl_cdr_read_sequence_count(&r, 3, 0, &count) != ZIDL_CDR_INVALID ||
                 zidl_cdr_read_sequence_count(&r, 8, 0, NULL) != ZIDL_CDR_INVALID ||
                 r.pos != at_length || count != 99) return 39;

@@ -336,6 +336,11 @@ pub fn generateFile(
         .out = out,
     };
     try gen.emitFile();
+    // API 5 has `CdrError::UnknownEnumerator`, `cannot_construct` and the
+    // trim helpers; the requirement is written before the code using them.
+    if (gen.needs_api5) if (gen.require_api_at) |at| {
+        out.items[at] = '5';
+    };
 }
 
 /// Whether a file declares a mutable struct or union, whose codecs need the
@@ -368,6 +373,15 @@ const Generator = struct {
     depth: usize = 0,
     mod_depth: usize = 0,
     coll_depth: usize = 0,
+    /// The next string, sequence or map read is `@try_construct(TRIM)`.
+    tc_trim: bool = false,
+    /// Generated code uses runtime API 5 (see `generateFile`).
+    needs_api5: bool = false,
+    /// Offset of the `require_api` level digit, patched when `needs_api5`.
+    require_api_at: ?usize = null,
+    /// The next enum read is a `@try_construct(USE_DEFAULT)` discriminator.
+    tc_enum_default: bool = false,
+    tc_count: usize = 0,
     canonical_key: bool = false,
     wire_key: bool = false,
 
@@ -406,7 +420,9 @@ const Generator = struct {
         if (!self.opts.no_typesupport or wide) {
             // API 4 frames mutable types in either version.
             const mutable = !self.opts.no_typesupport and itemsUseMutable(self.spec.items);
-            try self.print("\nconst _: () = ::zidl_cdr::require_api::<{d}>();\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
+            const prefix = "\nconst _: () = ::zidl_cdr::require_api::<";
+            self.require_api_at = self.out.items.len + prefix.len;
+            try self.print(prefix ++ "{d}>();\n", .{@as(u8, if (mutable) 4 else if (bulk) 3 else if (wide) 2 else 1)});
         }
 
         const wrap_mod = self.opts.rust_module.len > 0;
@@ -1292,7 +1308,17 @@ const Generator = struct {
                     self.depth += 1;
                     const fname = try escapeIdent(self.alloc, f.member.name);
                     defer self.alloc.free(fname);
-                    try self.emitReadMemberValue(f.member.type_ref, f.member.dimensions, "_v");
+                    if (try self.emitContainedValue(f.member.type_ref, f.member.dimensions, "_v", f.member.annotations.try_construct)) {
+                        // A member the reader can't construct keeps its default, or is absent.
+                        const stored = try self.storedValue(f.member.annotations.is_external, "_v");
+                        defer self.alloc.free(stored);
+                        if (f.member.annotations.is_optional) {
+                            try self.printI("_out.{s} = _v.map(|_v| {s});\n", .{ fname, stored });
+                        } else try self.printI("if let ::core::option::Option::Some(_v) = _v {{ _out.{s} = {s}; }}\n", .{ fname, stored });
+                        self.depth -= 1;
+                        try self.writeI("}\n");
+                        continue;
+                    }
                     const stored = try self.storedValue(f.member.annotations.is_external, "_v");
                     defer self.alloc.free(stored);
                     if (f.member.annotations.is_optional) {
@@ -1508,22 +1534,14 @@ const Generator = struct {
             return self.printI("_r.skip({d})?;\n", .{size});
         }
         switch (tr) {
-            .string, .wstring => |bound| {
-                // Measure the validated span without allocating a String or
-                // requiring a new runtime API for bounded string skips.
-                if (bound != null) {
-                    try self.writeI("_r.align(4)?;\n");
-                    try self.writeI("let _start = _r.pos();\n");
-                }
+            // Skipping is structural: it doesn't check bounds, which decoding
+            // does (and `@try_construct` contains).
+            .string, .wstring => {
                 try self.printI("_r.skip_{s}()?;\n", .{if (tr == .wstring) "wstring" else "string"});
-                if (bound) |n| {
-                    const limit = if (tr == .wstring) 4 + 2 * @as(u64, n) else 5 + @as(u64, n);
-                    try self.printI("if (_r.pos() - _start) as u64 > {d} {{ return Err(::zidl_cdr::CdrError::Bounds); }}\n", .{limit});
-                }
             },
             .fixed_pt => |fp| try self.printI("_r.skip({d})?;\n", .{fp.digits / 2 + 1}),
-            .sequence => |seq| try self.emitSkipCollection(seq.element.*, null, seq.bound),
-            .map => |mp| try self.emitSkipCollection(mp.key.*, mp.value.*, mp.bound),
+            .sequence => |seq| try self.emitSkipCollection(seq.element.*, null),
+            .map => |mp| try self.emitSkipCollection(mp.key.*, mp.value.*),
             .named => |td| switch (td) {
                 .struct_, .union_, .bitset => {
                     const qname = ir.typeDeclQualifiedName(td);
@@ -1547,13 +1565,11 @@ const Generator = struct {
         }
     }
 
-    fn emitSkipCollection(self: *Generator, elem: ir.TypeRef, value: ?ir.TypeRef, bound: ?u64) !void {
+    fn emitSkipCollection(self: *Generator, elem: ir.TypeRef, value: ?ir.TypeRef) !void {
         const framed = !cdr_skip.isPrimitiveElement(elem) or (value != null and !cdr_skip.isPrimitiveElement(value.?));
         if (framed) try self.beginSkipFrame();
         if (value == null) {
-            try self.emitSequenceCount(elem, bound, "_count");
-        } else if (bound) |n| {
-            try self.printI("let _count = _r.read_count(::core::option::Option::Some({d}), 1)?;\n", .{n});
+            try self.emitSequenceCount(elem, null, "_count");
         } else {
             try self.writeI("let _count = _r.read_count(::core::option::Option::None, 1)?;\n");
         }
@@ -1698,7 +1714,17 @@ const Generator = struct {
                         self.depth += 1;
                         const fname = try escapeIdent(self.alloc, f.member.name);
                         defer self.alloc.free(fname);
-                        try self.emitReadMemberValue(f.member.type_ref, f.member.dimensions, "_v");
+                        if (try self.emitContainedValue(f.member.type_ref, f.member.dimensions, "_v", f.member.annotations.try_construct)) {
+                            // A member the reader can't construct keeps its default, or is absent.
+                            const stored = try self.storedValue(f.member.annotations.is_external, "_v");
+                            defer self.alloc.free(stored);
+                            if (f.member.annotations.is_optional) {
+                                try self.printI("_out.{s} = _v.map(|_v| {s});\n", .{ fname, stored });
+                            } else try self.printI("if let ::core::option::Option::Some(_v) = _v {{ _out.{s} = {s}; }}\n", .{ fname, stored });
+                            self.depth -= 1;
+                            try self.writeI("}\n");
+                            continue;
+                        }
                         const stored = try self.storedValue(f.member.annotations.is_external, "_v");
                         defer self.alloc.free(stored);
                         if (f.member.annotations.is_optional) {
@@ -1948,17 +1974,76 @@ const Generator = struct {
         const fname = try escapeIdent(self.alloc, m.name);
         defer self.alloc.free(fname);
 
+        const boxed = if (m.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v";
         if (m.annotations.is_optional) {
             try self.printI("_out.{s} = _r.optional_scope({d}, |_r| {{\n", .{ fname, member_id });
             self.depth += 1;
-            try self.emitReadMemberValue(m.type_ref, m.dimensions, "_v");
-            try self.printI("Ok({s})\n", .{if (m.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v"});
+            // A value the reader can't construct makes the member absent.
+            const contained = try self.emitContainedValue(m.type_ref, m.dimensions, "_v", m.annotations.try_construct);
+            if (contained) {
+                try self.printI("Ok(_v.map(|_v| {s}))\n", .{boxed});
+            } else try self.printI("Ok({s})\n", .{boxed});
             self.depth -= 1;
-            try self.writeI("})?;\n");
+            try self.printI("}})?{s};\n", .{if (contained) ".flatten()" else ""});
             return;
         }
-        try self.emitReadMemberValue(m.type_ref, m.dimensions, "_v");
-        try self.printI("_out.{s} = {s};\n", .{ fname, if (m.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
+        if (try self.emitContainedValue(m.type_ref, m.dimensions, "_v", m.annotations.try_construct)) {
+            // A value the reader can't construct leaves the member's default.
+            try self.printI("if let ::core::option::Option::Some(_v) = _v {{ _out.{s} = {s}; }}\n", .{ fname, boxed });
+            return;
+        }
+        try self.printI("_out.{s} = {s};\n", .{ fname, boxed });
+    }
+
+    /// Reads a value into `var_name` as its `@try_construct` `kind` has it.
+    /// TRIM cuts a string, sequence or map to its bound. USE_DEFAULT reads
+    /// in a closure, and on an error the reader can't construct
+    /// (`CdrError::cannot_construct`) rewinds and skips the value's data:
+    /// `var_name` is then an `Option`, `None` for that value, and the result
+    /// is `true`. Other failures, and DISCARD's, fail the read.
+    fn emitContainedValue(self: *Generator, tr: ir.TypeRef, dims: []const u64, var_name: []const u8, kind: ir.TryConstruct) anyerror!bool {
+        if (kind != .use_default) {
+            self.tc_trim = kind == .trim;
+            defer self.tc_trim = false;
+            try self.emitReadMemberValue(tr, dims, var_name);
+            return false;
+        }
+        const id = self.tc_count;
+        self.tc_count += 1;
+        try self.printI("let {s} = {{\n", .{var_name});
+        self.depth += 1;
+        try self.printI("let _tc_saved_{d} = _r.clone();\n", .{id});
+        try self.printI("let _tc_res_{d} = (|| -> ::zidl_cdr::Result<_> {{\n", .{id});
+        self.depth += 1;
+        try self.emitReadMemberValue(tr, dims, "_tc_v");
+        try self.writeI("Ok(_tc_v)\n");
+        self.depth -= 1;
+        try self.writeI("})();\n");
+        try self.printI("match _tc_res_{d} {{\n", .{id});
+        self.depth += 1;
+        try self.writeI("Ok(_tc_v) => ::core::option::Option::Some(_tc_v),\n");
+        self.needs_api5 = true;
+        try self.writeI("Err(_tc_e) if _tc_e.cannot_construct() => {\n");
+        self.depth += 1;
+        try self.printI("*_r = _tc_saved_{d};\n", .{id});
+        try self.emitSkipValue(tr, dims);
+        try self.writeI("::core::option::Option::None\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        try self.writeI("Err(_tc_e) => return Err(_tc_e),\n");
+        self.depth -= 1;
+        try self.writeI("}\n");
+        self.depth -= 1;
+        try self.writeI("};\n");
+        return true;
+    }
+
+    /// `emitContainedValue` for an element, map value or union arm, which
+    /// takes its type's default when the reader can't construct it.
+    fn emitContainedElement(self: *Generator, tr: ir.TypeRef, dims: []const u64, var_name: []const u8, kind: ir.TryConstruct) anyerror!void {
+        if (try self.emitContainedValue(tr, dims, var_name, kind)) {
+            try self.printI("let {s} = {s}.unwrap_or_default();\n", .{ var_name, var_name });
+        }
     }
 
     // ── Union ─────────────────────────────────────────────────────────────────
@@ -2171,14 +2256,14 @@ const Generator = struct {
         self.depth += 1;
         switch (ext) {
             .final => {
-                try self.emitReadTypeRef(u.discriminant, "_d");
+                try self.emitDiscRead(u, "_d");
                 try self.emitUnionArmReadDispatch(u, val_enum);
                 try self.writeI("Ok(Self { d: _d, value: _val })\n");
             },
             .appendable => {
                 try self.writeI("_r.dheader_scope_if_xcdr2(|_r| {\n");
                 self.depth += 1;
-                try self.emitReadTypeRef(u.discriminant, "_d");
+                try self.emitDiscRead(u, "_d");
                 try self.emitUnionArmReadDispatch(u, val_enum);
                 try self.writeI("Ok(Self { d: _d, value: _val })\n");
                 self.depth -= 1;
@@ -2204,7 +2289,7 @@ const Generator = struct {
                 self.depth += 1;
                 try self.writeI("0 => {\n");
                 self.depth += 1;
-                try self.emitReadTypeRef(u.discriminant, "_d_val");
+                try self.emitDiscRead(u, "_d_val");
                 try self.writeI("_d_opt = ::core::option::Option::Some(_d_val);\n");
                 self.depth -= 1;
                 try self.writeI("}\n");
@@ -2215,7 +2300,7 @@ const Generator = struct {
                     try self.printI("{d} => {{\n", .{cid});
                     self.depth += 1;
                     try self.writeI("if _arm_id.is_some() { return Err(::zidl_cdr::CdrError::InvalidData); }\n");
-                    try self.emitReadMemberValue(cas.type_ref, cas.dimensions, "_v");
+                    try self.emitContainedElement(cas.type_ref, cas.dimensions, "_v", cas.annotations.try_construct);
                     try self.printI("_val_opt = ::core::option::Option::Some({s}::{s}({s}));\n", .{ val_enum, cname, if (cas.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
                     try self.printI("_arm_id = ::core::option::Option::Some({d});\n", .{cid});
                     self.depth -= 1;
@@ -2292,7 +2377,7 @@ const Generator = struct {
 
         try self.beginSkip(ext);
         if (ext != .mutable) {
-            try self.emitReadTypeRef(u.discriminant, "_d");
+            try self.emitDiscRead(u, "_d");
             for (u.cases, 0..) |cas, i| {
                 const cond = try self.unionCaseCondition(u, cas, "_d");
                 defer self.alloc.free(cond);
@@ -2352,6 +2437,15 @@ const Generator = struct {
         try self.writeI("}\n");
     }
 
+    /// Reads union `u`'s discriminator: under `@try_construct(USE_DEFAULT)`
+    /// an enumerator its enum doesn't name becomes the default one, whose
+    /// arm then reads the writer's (XTypes 1.3 §7.3.1.2.1.12.5).
+    fn emitDiscRead(self: *Generator, u: *const ir.Union, var_name: []const u8) !void {
+        self.tc_enum_default = u.discriminant_try_construct == .use_default;
+        defer self.tc_enum_default = false;
+        try self.emitReadTypeRef(u.discriminant, var_name);
+    }
+
     fn emitUnionArmReadDispatch(self: *Generator, u: *const ir.Union, val_enum: []const u8) !void {
         if (u.cases.len == 0) {
             try self.printI("let _val = {s}::None;\n", .{val_enum});
@@ -2370,7 +2464,7 @@ const Generator = struct {
                 try self.printI("}} else if {s} {{\n", .{cond});
             }
             self.depth += 1;
-            try self.emitReadMemberValue(cas.type_ref, cas.dimensions, "_v");
+            try self.emitContainedElement(cas.type_ref, cas.dimensions, "_v", cas.annotations.try_construct);
             try self.printI("{s}::{s}({s})\n", .{ val_enum, cname, if (cas.annotations.is_external) "::std::boxed::Box::new(_v)" else "_v" });
             self.depth -= 1;
         }
@@ -2913,6 +3007,11 @@ const Generator = struct {
 
     fn emitReadTypeRef(self: *Generator, tr: ir.TypeRef, var_name: []const u8) anyerror!void {
         const resolved = cdr_skip.resolveAlias(tr);
+        // `@try_construct(TRIM)` applies to this value, not to its elements.
+        const trim = self.tc_trim;
+        self.tc_trim = false;
+        const enum_default = self.tc_enum_default;
+        self.tc_enum_default = false;
         switch (resolved) {
             .base => |b| {
                 const rfn = baseReadFn(b) orelse return error.UnsupportedDynamicCdrValue;
@@ -2920,6 +3019,10 @@ const Generator = struct {
             },
             .string => |bound| {
                 if (bound) |n| {
+                    if (trim) {
+                        self.needs_api5 = true;
+                        return self.printI("let {s} = ::zidl_cdr::trim_utf8(_r.read_str(::core::option::Option::None)?, {d}).to_owned();\n", .{ var_name, n });
+                    }
                     try self.printI("let {s} = _r.read_string(::core::option::Option::Some({d}))?;\n", .{ var_name, n });
                 } else {
                     try self.printI("let {s} = _r.read_string(::core::option::Option::None)?;\n", .{var_name});
@@ -2927,6 +3030,12 @@ const Generator = struct {
             },
             .wstring => |bound| {
                 if (bound) |n| {
+                    // The whole text has to be valid, as untrimmed; then the
+                    // kept units, which end at a character, are too.
+                    if (trim) {
+                        self.needs_api5 = true;
+                        return self.printI("let {s} = {{ let _u = _r.read_wstring_units(::core::option::Option::None)?; ::std::string::String::from_utf16(&_u).map_err(|_| ::zidl_cdr::CdrError::InvalidData)?; ::std::string::String::from_utf16(::zidl_cdr::trim_utf16(&_u, {d})).map_err(|_| ::zidl_cdr::CdrError::InvalidData)? }};\n", .{ var_name, n });
+                    }
                     try self.printI("let {s} = _r.read_wstring(::core::option::Option::Some({d}))?;\n", .{ var_name, n });
                 } else {
                     try self.printI("let {s} = _r.read_wstring(::core::option::Option::None)?;\n", .{var_name});
@@ -2937,8 +3046,12 @@ const Generator = struct {
             },
             .sequence => |seq| {
                 const elem_r = cdr_skip.resolveAlias(seq.element.*);
+                // TRIM keeps the first `bound` elements, then skips the rest.
+                const keep_bound: ?u64 = if (trim) seq.bound else null;
                 if (isOctetBase(elem_r)) {
-                    if (seq.bound) |n| {
+                    if (keep_bound) |n| {
+                        try self.printI("let {s} = {{ let _s = _r.read_octet_slice(::core::option::Option::None)?; _s[.._s.len().min({d})].to_vec() }};\n", .{ var_name, n });
+                    } else if (seq.bound) |n| {
                         try self.printI("let {s} = _r.read_octet_sequence(::core::option::Option::Some({d}))?;\n", .{ var_name, n });
                     } else {
                         try self.printI("let {s} = _r.read_octet_sequence(::core::option::Option::None)?;\n", .{var_name});
@@ -2950,15 +3063,25 @@ const Generator = struct {
                     try self.printI("let {s} = _r.dheader_scope_if_xcdr2(|_r| {{\n", .{var_name});
                     self.depth += 1;
                 }
-                const cvar = try std.fmt.allocPrint(self.alloc, "_n_{d}", .{self.coll_depth});
+                const wire_count = try std.fmt.allocPrint(self.alloc, "_n_{d}", .{self.coll_depth});
+                defer self.alloc.free(wire_count);
+                try self.emitSequenceCount(elem_r, if (keep_bound != null) null else seq.bound, wire_count);
+                const cvar = if (keep_bound) |n| blk: {
+                    const keep = try std.fmt.allocPrint(self.alloc, "_keep_{d}", .{self.coll_depth});
+                    try self.printI("let {s} = {s}.min({d});\n", .{ keep, wire_count, n });
+                    break :blk keep;
+                } else try self.alloc.dupe(u8, wire_count);
                 defer self.alloc.free(cvar);
-                try self.emitSequenceCount(elem_r, seq.bound, cvar);
                 if (isBulkPrimitive(elem_r)) {
                     const ety = rustBaseType(elem_r.base);
                     if (needs_dh) {
                         try self.printI("_r.read_primitive_vec::<{s}>({s})\n", .{ ety, cvar });
                     } else {
                         try self.printI("let {s} = _r.read_primitive_vec::<{s}>({s})?;\n", .{ var_name, ety, cvar });
+                    }
+                    if (keep_bound != null) {
+                        const width = cdr_skip.typeRefPrimWireSize(elem_r).?;
+                        try self.printI("if {s} > {s} {{ _r.align({d})?; _r.skip(({s} - {s}).checked_mul({d}).ok_or(::zidl_cdr::CdrError::Overflow)?)?; }}\n", .{ wire_count, cvar, width, wire_count, cvar, width });
                     }
                 } else {
                     const acc = try std.fmt.allocPrint(self.alloc, "_seq_{d}", .{self.coll_depth});
@@ -2969,11 +3092,20 @@ const Generator = struct {
                     try self.printI("for _ in 0..{s} {{\n", .{cvar});
                     self.depth += 1;
                     self.coll_depth += 1;
-                    try self.emitReadMemberValue(seq.element.*, &.{}, ivar);
+                    try self.emitContainedElement(seq.element.*, &.{}, ivar, seq.element_try_construct);
                     self.coll_depth -= 1;
                     try self.printI("{s}.push({s});\n", .{ acc, ivar });
                     self.depth -= 1;
                     try self.writeI("}\n");
+                    if (keep_bound != null) {
+                        try self.printI("for _ in {s}..{s} {{\n", .{ cvar, wire_count });
+                        self.depth += 1;
+                        self.coll_depth += 1;
+                        try self.emitSkipValue(seq.element.*, &.{});
+                        self.coll_depth -= 1;
+                        self.depth -= 1;
+                        try self.writeI("}\n");
+                    }
                     if (needs_dh) {
                         try self.printI("Ok({s})\n", .{acc});
                     } else {
@@ -2999,17 +3131,24 @@ const Generator = struct {
                 defer self.alloc.free(kvar);
                 const vvar = try std.fmt.allocPrint(self.alloc, "_v_{d}", .{self.coll_depth});
                 defer self.alloc.free(vvar);
-                if (mp.bound) |n| {
-                    try self.printI("let {s} = _r.read_count(::core::option::Option::Some({d}), 1)?;\n", .{ cvar, n });
+                // TRIM keeps the first `bound` entries, then skips the rest.
+                const map_trim = trim and mp.bound != null;
+                if (mp.bound != null and !map_trim) {
+                    try self.printI("let {s} = _r.read_count(::core::option::Option::Some({d}), 1)?;\n", .{ cvar, mp.bound.? });
                 } else {
                     try self.printI("let {s} = _r.read_count(::core::option::Option::None, 1)?;\n", .{cvar});
                 }
+                if (map_trim) try self.printI("let _mkeep_{d} = {s}.min({d});\n", .{ self.coll_depth, cvar, mp.bound.? });
                 try self.printI("let mut {s} = ::std::collections::BTreeMap::new();\n", .{mvar});
-                try self.printI("for _ in 0..{s} {{\n", .{cvar});
+                if (map_trim) {
+                    try self.printI("for _ in 0.._mkeep_{d} {{\n", .{self.coll_depth});
+                } else try self.printI("for _ in 0..{s} {{\n", .{cvar});
                 self.depth += 1;
                 self.coll_depth += 1;
+                // A key it can't construct fails the map whatever its own
+                // @try_construct (XTypes 1.3 Table 18); a value's contains.
                 try self.emitReadMemberValue(mp.key.*, &.{}, kvar);
-                try self.emitReadMemberValue(mp.value.*, &.{}, vvar);
+                try self.emitContainedElement(mp.value.*, &.{}, vvar, mp.value_try_construct);
                 self.coll_depth -= 1;
                 try self.printI("if {s}.insert({s}, {s}).is_some() {{\n", .{ mvar, kvar, vvar });
                 self.depth += 1;
@@ -3018,6 +3157,16 @@ const Generator = struct {
                 try self.writeI("}\n");
                 self.depth -= 1;
                 try self.writeI("}\n");
+                if (map_trim) {
+                    try self.printI("for _ in _mkeep_{d}..{s} {{\n", .{ self.coll_depth, cvar });
+                    self.depth += 1;
+                    self.coll_depth += 1;
+                    try self.emitSkipValue(mp.key.*, &.{});
+                    try self.emitSkipValue(mp.value.*, &.{});
+                    self.coll_depth -= 1;
+                    self.depth -= 1;
+                    try self.writeI("}\n");
+                }
                 if (needs_dh) {
                     try self.printI("Ok({s})\n", .{mvar});
                     self.depth -= 1;
@@ -3048,7 +3197,13 @@ const Generator = struct {
                     try self.printI("let {s} = {{ let _raw = _r.{s}()?; match _raw {{ ", .{ var_name, unsignedReadFn(width) });
                     for (e.enumerators, 0..) |en, i| try self.print("{s}{d}", .{ if (i == 0) "" else " | ", en.value });
                     if (e.enumerators.len > 0) try self.print(" => {s}::from_raw(_raw as i32), ", .{q});
-                    try self.print("_ => ::core::result::Result::Err(::zidl_cdr::CdrError::InvalidData)?, }} }};\n", .{});
+                    if (enum_default) {
+                        const def = e.defaultEnumerator() orelse &e.enumerators[0];
+                        try self.print("_ => {s}::from_raw({d}), }} }};\n", .{ q, def.value });
+                    } else {
+                        self.needs_api5 = true;
+                        try self.print("_ => ::core::result::Result::Err(::zidl_cdr::CdrError::UnknownEnumerator)?, }} }};\n", .{});
+                    }
                 },
                 .bitmask => |bm| {
                     const q = try self.qualifiedToRust(bm.qualified_name);
@@ -3342,7 +3497,7 @@ test "rust backend: basic struct, enum, bitmask, and const codegen" {
     const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "demo" });
     defer testing.allocator.free(code);
 
-    try testing.expect(std.mem.indexOf(u8, code, "zidl_cdr::require_api::<1>()") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "zidl_cdr::require_api::<5>()") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub mod Demo") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Color(pub i32);") != null);
     try testing.expect(std.mem.indexOf(u8, code, "pub struct Perm(pub u16);") != null);
@@ -3360,7 +3515,7 @@ test "rust backend: decoding rejects unknown enumerators and keeps named bitmask
     ;
     const code = try parseAndGenerateRust(testing.allocator, src, .{ .input_stem = "s" });
     defer testing.allocator.free(code);
-    try testing.expect(std.mem.indexOf(u8, code, "let _raw = _r.read_u32()?; match _raw { 0 | 1 | 2 => Color::from_raw(_raw as i32), _ => ::core::result::Result::Err(::zidl_cdr::CdrError::InvalidData)?, } };") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "let _raw = _r.read_u32()?; match _raw { 0 | 1 | 2 => Color::from_raw(_raw as i32), _ => ::core::result::Result::Err(::zidl_cdr::CdrError::UnknownEnumerator)?, } };") != null);
     try testing.expect(std.mem.indexOf(u8, code, "Perm::from_bits(_r.read_u8()? & 0x3);") != null);
 }
 
@@ -4110,4 +4265,21 @@ test "rust backend: --generate-interfaces derived structs, attributes, all param
     try testing.expect(std.mem.indexOf(u8, code, "(*_buf0.add(_si0)) =") != null);
     // Scalar-only struct prep failure must not emit an empty `unsafe {}` block.
     try testing.expect(std.mem.indexOf(u8, code, "unsafe {\n                }\n                panic!") == null);
+}
+
+test "rust: code using runtime API 5 requires it" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "enum E { A, B }; struct S { E e; };",
+        "struct S { @try_construct(TRIM) string<4> s; };",
+        "struct S { @try_construct(USE_DEFAULT) sequence<long, 2> v; };",
+    }) |idl| {
+        const code = try parseAndGenerateRust(alloc, idl, .{ .input_stem = "t" });
+        defer alloc.free(code);
+        try testing.expect(std.mem.indexOf(u8, code, "::zidl_cdr::require_api::<5>()") != null);
+    }
+    const plain = try parseAndGenerateRust(alloc, "struct S { long x; };", .{ .input_stem = "t" });
+    defer alloc.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "::zidl_cdr::require_api::<1>()") != null);
 }

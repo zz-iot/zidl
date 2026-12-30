@@ -38,7 +38,7 @@ def main():
         with zipfile.ZipFile(jar) as archive:
             manifest = archive.read('META-INF/MANIFEST.MF')
             assert b'Implementation-Version: 1.2.3\r\n' in manifest
-            assert b'Zidl-Cdr-Api-Level: 5\r\n' in manifest
+            assert b'Zidl-Cdr-Api-Level: 6\r\n' in manifest
             assert archive.read('META-INF/LICENSE')
             for name in archive.namelist():
                 if name.endswith('.class'):
@@ -78,7 +78,7 @@ public class Consumer {
 }''', encoding='utf-8')
             older_source = directory / 'older/Cdr.java'
             older_source.parent.mkdir()
-            older_source.write_text('package io.zidl.cdr; public final class Cdr { public static void requireApi(int required) { if(required != 2) throw new AssertionError(); throw new LinkageError("runtime provides 1"); } }', encoding='utf-8')
+            older_source.write_text('package io.zidl.cdr; public final class Cdr { public static void requireApi(int required) { if(required != 6) throw new AssertionError(); throw new LinkageError("runtime provides 1"); } }', encoding='utf-8')
             older_classes = directory / 'older/classes'
             run([javac, '--release', '8', '-Xlint:-options', '-d', older_classes, older_source], env=env)
             for mode in range(3):

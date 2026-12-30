@@ -35,7 +35,7 @@ int main(void) {
         memset(&out,0,sizeof out); size_t before=calls;
         if(order==ZIDL_CDR_LE) { bytes[4]=4;bytes[5]=bytes[6]=bytes[7]=0; }
         else {bytes[4]=bytes[5]=bytes[6]=0;bytes[7]=4;}
-        assert(zidl_cdr_reader_init(&r,bytes,28)==0 && Maps_Sample_deserialize(&r,&out)==ZIDL_CDR_INVALID);
+        assert(zidl_cdr_reader_init(&r,bytes,28)==0 && Maps_Sample_deserialize(&r,&out)==ZIDL_CDR_CANNOT_CONSTRUCT);
         assert(calls==before);Maps_Sample_free(&out);
         value.values._maximum=4;
         value.values._length=4;zidl_cdr_writer_init_counting(&w,version);assert(Maps_Sample_serialize(&w,&value)==ZIDL_CDR_INVALID);value.values._length=2;value.values._maximum=2;

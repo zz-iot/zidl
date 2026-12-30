@@ -93,4 +93,62 @@ module TypeEvolution {
   @appendable union USR switch (long) { case 1: string<4> s; case 2: long x; };
   @appendable struct UnSW { USW u; long tail; };
   @appendable struct UnSR { USR u; long tail; };
+
+  // @try_construct contains a failure to construct (Table 11): TRIM keeps
+  // what fits a string's, sequence's or map's bound, USE_DEFAULT takes the
+  // member's or element's default. A map's key fails the map (Table 18).
+  @appendable struct InW { string a; long b; };
+  @appendable struct InR { string<2> a; @default(3) long b; };
+  @appendable struct TcW {
+    string t; string d; @optional string o; sequence<long> qt; sequence<long> qd;
+    sequence<string> qst; sequence<string> qs; sequence<Wide> qk; sequence<InW> qn;
+    map<long, long> mt; map<long, string> mv; Wide k; InW n; long tail;
+  };
+  @appendable struct TcR {
+    @try_construct(TRIM) string<4> t;
+    @try_construct(USE_DEFAULT) @default("hi") string<2> d;
+    @optional @try_construct(USE_DEFAULT) string<2> o;
+    @try_construct(TRIM) sequence<long, 2> qt;
+    @try_construct(USE_DEFAULT) sequence<long, 2> qd;
+    @try_construct(TRIM) sequence<string, 1> qst;
+    sequence<@try_construct(TRIM) string<2>> qs;
+    sequence<@try_construct(USE_DEFAULT) Kind> qk;
+    sequence<@try_construct InR> qn;
+    @try_construct(TRIM) map<long, long, 1> mt;
+    map<long, @try_construct(USE_DEFAULT) string<2>> mv;
+    @try_construct(USE_DEFAULT) Kind k;
+    @try_construct InR n;
+    long tail;
+  };
+  @appendable struct MapKeyW { map<Wide, long> m; long tail; };
+  @appendable struct MapKeyR { map<@try_construct Kind, long> m; long tail; };
+  @appendable union UTcR switch (@try_construct Kind) { case K0: long x; case K1: long y; };
+  @appendable struct UnTcR { UTcR u; long tail; };
+  @appendable union USTR switch (long) { case 1: @try_construct(TRIM) string<4> s; case 2: long x; };
+  @appendable struct UnSTR { USTR u; long tail; };
+  @appendable union UAW switch (long) { case 1: Wide a[2]; case 2: long x; };
+  @appendable union UAR switch (long) { case 1: @try_construct(USE_DEFAULT) Kind a[2]; case 2: long x; };
+  @appendable struct UnAW { UAW u; long tail; };
+  @appendable struct UnAR { UAR u; long tail; };
+  @mutable struct MutTcW { @id(1) string s; @id(2) @optional string o; @id(4) long tail; };
+  typedef string<4> Str4;
+  @mutable union MUKW switch (Wide) { case WIDE0: long x; case WIDE2: long z; };
+  @mutable union MUTcR switch (@try_construct Kind) { case K0: long x; case K1: long y; };
+  @final union FUKW switch (Wide) { case WIDE0: long x; case WIDE2: long z; };
+  @final union FUTcR switch (@try_construct Kind) { case K0: long x; case K1: long y; };
+  @appendable struct TcMoreW {
+    map<long, InW> mt; sequence<sequence<long> > qq; Wide ka[2]; string ts;
+    UKW u; MUKW mu; FUKW fu; long tail;
+  };
+  @appendable struct TcMoreR {
+    @try_construct(TRIM) map<long, InR, 1> mt;
+    sequence<@try_construct(USE_DEFAULT) sequence<long, 1> > qq;
+    @try_construct(USE_DEFAULT) Kind ka[2];
+    @try_construct(TRIM) Str4 ts;
+    UTcR u; MUTcR mu; FUTcR fu; long tail;
+  };
+  // Compiled in every language, without rows: wide strings and a key.
+  @appendable struct TcWide { @try_construct(TRIM) wstring<3> w; @try_construct(USE_DEFAULT) wstring<3> wd; long tail; };
+  @appendable struct TcKey { @key @try_construct(TRIM) string<4> id; @try_construct sequence<long, 2> v; @optional @try_construct Kind k; };
+  @mutable struct MutTcR { @id(1) @try_construct(USE_DEFAULT) string<2> s; @id(2) @optional @try_construct(USE_DEFAULT) string<2> o; @id(4) long tail; };
 };

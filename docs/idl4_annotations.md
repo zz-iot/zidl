@@ -349,8 +349,32 @@ elements, map keys and values, and union discriminators, and reflected in the
 TypeObject's member, element and discriminator flags. TRIM on any other type (an
 integer, a struct, an array) is an error, as the spec leaves it unspecified. An
 element or discriminator takes no other annotation; a key discriminator
-(`switch (@key long)`) isn't supported yet. Generated decoders still treat every
-kind as DISCARD.
+(`switch (@key long)`) isn't supported yet.
+
+Generated decoders, in every backend, apply it to a value they can't construct:
+one over its bound, or an enumerator the reader's enum doesn't name (Table 18).
+Malformed data still fails the read whatever the annotation.
+
+- **DISCARD** fails the read, which the caller sees as the sample's failure (and
+  the enclosing value's, when an element's or a member's).
+- **USE_DEFAULT** rewinds, gives the value its default (a member's `@default`,
+  an `@optional` member absent, an element the type's default) and skips the
+  writer's data. A discriminator takes the default enumerator, whose arm reads
+  the writer's (§7.3.1.2.1.12.5).
+- **TRIM** keeps a string's first N bytes (UTF-16 units for `wstring`), cut
+  before a character it would split, and a sequence's or map's first N entries.
+- A map key the reader can't construct fails the whole map, whatever its own
+  annotation (Table 18).
+
+What each runtime reports as "can't construct": Zig `zidl_cdr.cannotConstruct`
+(`StringTooLong`, `SequenceTooLong`, `MapTooLong`, `UnknownEnumerator`), C and
+C++ `ZIDL_CDR_CANNOT_CONSTRUCT`, Rust `CdrError::cannot_construct()` (`Bounds`,
+`UnknownEnumerator`), Python `zidl_cdr.CANNOT_CONSTRUCT_ERRORS` and Java
+`io.zidl.cdr.CdrCannotConstructException`.
+
+Skipping a value is structural in every backend: it checks the data's framing,
+not bounds or enumerators, so the skip after USE_DEFAULT crosses the value it
+couldn't construct. A selected decode skips its unselected members the same way.
 
 ### @nested
 Indicates that objects of this type are always nested inside another object and

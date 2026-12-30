@@ -125,10 +125,12 @@ fn test_selection() {
     );
 
     let mut wire = frame.to_cdr(XcdrVersion::Xcdr2, ByteOrder::Little).unwrap();
+    // A member the selection skips is skipped structurally: the count over
+    // its bound fails only on the bytes it names, which aren't there.
     wire[8..12].copy_from_slice(&49153u32.to_le_bytes());
     assert_eq!(
         Frame::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 1),
-        Err(CdrError::Bounds)
+        Err(CdrError::Truncated)
     );
 
     let mut wire = ShortKey {
@@ -141,9 +143,28 @@ fn test_selection() {
     // Replace the NUL with a fifth character and use the first padding byte as NUL.
     wire[16] = b'e';
     wire[8..12].copy_from_slice(&6u32.to_le_bytes());
+    // Selecting nothing skips the string, structurally; reading it checks
+    // its bound.
     assert_eq!(
         ShortKey::deserialize_selected(&mut CdrReader::from_bytes(&wire).unwrap(), 0),
+        Ok(ShortKey::default())
+    );
+    assert_eq!(
+        ShortKey::deserialize(&mut CdrReader::from_bytes(&wire).unwrap()),
         Err(CdrError::Bounds)
+    );
+
+    // TRIM keeps whole characters, and the dropped tail has to be valid
+    // UTF-16 too, as an untrimmed read.
+    let trimmed = [0, 7, 0, 0, 6, 0, 0, 0, b'a', 0, b'b', 0, b'c', 0];
+    assert_eq!(
+        TrimWide::deserialize(&mut CdrReader::from_bytes(&trimmed).unwrap()).map(|v| v.w),
+        Ok("ab".to_string())
+    );
+    let malformed = [0, 7, 0, 0, 6, 0, 0, 0, b'a', 0, b'b', 0, 0x00, 0xd8];
+    assert_eq!(
+        TrimWide::deserialize(&mut CdrReader::from_bytes(&malformed).unwrap()).map(|v| v.w),
+        Err(CdrError::InvalidData)
     );
 
     let mut wire = Projection::default()

@@ -148,7 +148,7 @@ int main() {
   uint8_t huge[sizeof bytes];
   std::memcpy(huge, bytes, sizeof bytes);
   std::memset(huge + 8, 0xff, 4);
-  assert(run(huge, sizeof huge) == ZIDL_CDR_INVALID);
+  assert(run(huge, sizeof huge) == ZIDL_CDR_CANNOT_CONSTRUCT);
   assert(!live);
   std::pmr::set_default_resource(old);
 }

@@ -114,6 +114,8 @@ module PyFeat {
         long tail;
     };
 
+    @final struct TrimWide { @try_construct(TRIM) wstring<2> w; };
+
     @final struct ShortKey {
         @key unsigned long id;
         @key string<4> tag;

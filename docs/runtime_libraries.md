@@ -236,6 +236,7 @@ ZIDL_CDR_OK        =  0   // success
 ZIDL_CDR_OVERFLOW  = -1   // buffer full or malloc failed
 ZIDL_CDR_TRUNCATED = -2   // read past end of data
 ZIDL_CDR_INVALID   = -3   // bad encap ID, invalid bool byte
+ZIDL_CDR_CANNOT_CONSTRUCT = -4  // over a bound or unknown enumerator (@try_construct contains it)
 ```
 
 ### Bulk primitive bodies

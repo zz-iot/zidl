@@ -330,8 +330,16 @@ const Generator = struct {
     cabi_helpers: std.ArrayListUnmanaged([]u8) = .empty,
     /// TypeObjects computed so far; created on first use.
     xtypes: ?xtypes_mod.Registry = null,
+    /// The next string, sequence or map read is `@try_construct(TRIM)`:
+    /// it keeps what fits its bound (`emitContainedRead`).
+    tc_trim: bool = false,
+    /// Functions reading `@try_construct(USE_DEFAULT)` values, for the type
+    /// being emitted to declare (`flushTryConstructReads`), and their count.
+    tc_reads: std.ArrayList(u8) = .empty,
+    tc_count: usize = 0,
 
     fn deinit(self: *Generator) void {
+        self.tc_reads.deinit(self.alloc);
         if (self.xtypes) |*reg| reg.deinit();
         self.callback_structs.deinit(self.alloc);
         self.callback_unions.deinit(self.alloc);
@@ -873,6 +881,7 @@ const Generator = struct {
         if (self.opts.zig_generate_authoring) {
             try self.emitStructStrictToml(s);
         }
+        try self.flushTryConstructReads();
         try self.ind();
         for (s.members) |m| if (m.annotations.is_external) break try self.explicitErrorSets(type_start);
         try self.print("}}; // {s}{s}\n\n", .{ pfx, s.name });
@@ -957,6 +966,7 @@ const Generator = struct {
             try self.emitUnionCloneFn(u);
         }
 
+        try self.flushTryConstructReads();
         try self.ind();
         for (u.cases) |cas| if (cas.annotations.is_external) break try self.explicitErrorSets(type_start);
         try self.print("}}; // {s}{s}\n\n", .{ pfx, u.name });
@@ -1007,11 +1017,7 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}errdefer zidl_bindings.deinitOwned(_tmp, allocator);\n", .{extra});
             }
-            if (cas.dimensions.len > 0) {
-                try self.emitReadArray(cas.type_ref, "_tmp.*", cas.dimensions, extra, 0);
-            } else {
-                try self.emitReadForTypeRef(cas.type_ref, "_tmp.*", extra);
-            }
+            try self.emitContainedRead(cas.type_ref, cas.dimensions, "_tmp.*", extra, cas.annotations.try_construct, .{ .default = initial });
             try self.ind();
             try self.print("{s}{s}._u = .{{ .{s} = _tmp }};\n", .{ extra, out_expr, cas.name });
             try self.ind();
@@ -1031,11 +1037,9 @@ const Generator = struct {
         defer self.alloc.free(initial);
         try self.ind();
         try self.print("{s}var _tmp: {s} = {s};\n", .{ extra, tmp_type, initial });
-        if (cas.dimensions.len > 0) {
-            try self.emitReadArray(cas.type_ref, "_tmp", cas.dimensions, extra, 0);
-        } else {
-            try self.emitReadForTypeRef(cas.type_ref, "_tmp", extra);
-        }
+        const case_default = try self.defaultForArrayRef(cas.type_ref, cas.dimensions);
+        defer self.alloc.free(case_default);
+        try self.emitContainedRead(cas.type_ref, cas.dimensions, "_tmp", extra, cas.annotations.try_construct, .{ .default = case_default });
         try self.ind();
         try self.print("{s}{s}._u = .{{ .{s} = _tmp }};\n", .{ extra, out_expr, cas.name });
     }
@@ -1263,7 +1267,7 @@ const Generator = struct {
             try self.emitMutableMemberLoop();
             try self.ind();
             try self.write("            switch (_emh.member_id) {\n                0 => {\n                    if (_saw_disc) return error.DuplicateMember;\n");
-            try self.emitDiscReadZig(u.discriminant, "_d", "                    ");
+            try self.emitDiscReadZig(u.discriminant, "_d", "                    ", u.discriminant_try_construct);
             try self.write("                    _saw_disc = true;\n                    if (!reader.memberFullyRead()) return error.InvalidMemberLength;\n                },\n");
             for (u.cases, 0..) |cas, cas_idx| {
                 try self.ind();
@@ -1319,7 +1323,7 @@ const Generator = struct {
             // `undefined` is fine here (unlike the @mutable loop above).
             try self.ind();
             try self.print("        var _d: {s} = undefined;\n", .{disc_zig});
-            try self.emitDiscReadZig(u.discriminant, "_d", "        ");
+            try self.emitDiscReadZig(u.discriminant, "_d", "        ", u.discriminant_try_construct);
             // Switch on discriminant
             try self.ind();
             try self.write("        switch (_d) {\n");
@@ -1379,7 +1383,7 @@ const Generator = struct {
             }
             try self.ind();
             try self.print("        var _d: {s} = undefined;\n", .{disc_zig});
-            try self.emitDiscReadZig(u.discriminant, "_d", "        ");
+            try self.emitDiscReadZig(u.discriminant, "_d", "        ", u.discriminant_try_construct);
             try self.ind();
             try self.write("        switch (_d) {\n");
             for (u.cases) |cas| {
@@ -1451,8 +1455,10 @@ const Generator = struct {
         }
     }
 
-    /// Emit the discriminant read statement for Zig.
-    fn emitDiscReadZig(self: *Generator, disc: ir.TypeRef, out_expr: []const u8, extra: []const u8) anyerror!void {
+    /// Emit the discriminant read statement for Zig. With USE_DEFAULT, an
+    /// enumerator the reader's enum doesn't name takes its default, whose arm
+    /// then reads the writer's (XTypes 1.3 §7.3.1.2.1.12.5, Table 19).
+    fn emitDiscReadZig(self: *Generator, disc: ir.TypeRef, out_expr: []const u8, extra: []const u8, kind: ir.TryConstruct) anyerror!void {
         switch (resolveAlias(disc)) {
             .base => |b| {
                 const method = baseReadMethod(b);
@@ -1475,7 +1481,13 @@ const Generator = struct {
                     const enum_type = try self.qualNameToZig(e.qualified_name);
                     defer self.alloc.free(enum_type);
                     try self.ind();
-                    try self.print("{s}{s} = try zidl_cdr.knownEnumerator({s}, try reader.{s}());\n", .{ extra, out_expr, enum_type, method });
+                    if (kind == .use_default) {
+                        const dflt = try self.defaultForTypeRef(resolveAlias(disc));
+                        defer self.alloc.free(dflt);
+                        try self.print("{s}{s} = zidl_cdr.knownEnumerator({s}, try reader.{s}()) catch {s};\n", .{ extra, out_expr, enum_type, method, dflt });
+                    } else {
+                        try self.print("{s}{s} = try zidl_cdr.knownEnumerator({s}, try reader.{s}());\n", .{ extra, out_expr, enum_type, method });
+                    }
                 },
                 else => {
                     try self.ind();
@@ -5470,7 +5482,7 @@ const Generator = struct {
                 } else {
                     const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                     defer self.alloc.free(out_expr);
-                    try self.emitViewMemberRead(m, out_expr, "                    ");
+                    try self.emitViewMemberRead(m, out_expr, "                    ", null);
                 }
                 try self.ind();
                 try self.write("                    if (reader.strict_validation and !reader.memberFullyRead()) return error.InvalidMemberLength;\n");
@@ -5524,7 +5536,7 @@ const Generator = struct {
                 }
                 const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
                 defer self.alloc.free(out_expr);
-                try self.emitViewMemberRead(m, out_expr, "        ");
+                try self.emitViewMemberRead(m, out_expr, "        ", null);
             }
             if (framed) try self.emitFrameEndClose();
         }
@@ -5758,14 +5770,27 @@ const Generator = struct {
     }
 
     /// Reads member `m` into `out_expr` as its view type has it
-    /// (`cdr_skip.viewKind`).
-    fn emitViewMemberRead(self: *Generator, m: ir.StructMember, out_expr: []const u8, indent: []const u8) !void {
-        switch (cdr_skip.viewKind(m.type_ref, m.dimensions)) {
-            .owned => if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, out_expr, m.dimensions, indent, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, out_expr, indent);
-            },
+    /// (`cdr_skip.viewKind`), as its `@try_construct` says. Under
+    /// USE_DEFAULT an optional one (`absent` given) is left out.
+    fn emitViewMemberRead(self: *Generator, m: ir.StructMember, out_expr: []const u8, indent: []const u8, absent: ?[]const u8) anyerror!void {
+        const tc = m.annotations.try_construct;
+        const kind = cdr_skip.viewKind(m.type_ref, m.dimensions);
+        if (kind == .owned) {
+            const dflt = try self.memberFallbackDefault(m);
+            defer self.alloc.free(dflt);
+            return self.emitContainedRead(m.type_ref, m.dimensions, out_expr, indent, tc, .{ .default = dflt, .absent = absent });
+        }
+        const t = try self.viewMemberType(m, kind);
+        defer self.alloc.free(t.ty);
+        defer self.alloc.free(t.init);
+        // The value a view member takes when its reader can't construct it.
+        const dflt = if (kind == .string and memberDefault(m) != null and memberDefault(m).? == .string)
+            try self.formatDefaultValueZig(memberDefault(m).?, m.type_ref)
+        else
+            try self.alloc.dupe(u8, t.init);
+        defer self.alloc.free(dflt);
+        switch (kind) {
+            .owned => unreachable,
             .primitives => {
                 const width = cdr_skip.viewWidth(m.type_ref, m.dimensions);
                 try self.ind();
@@ -5773,21 +5798,40 @@ const Generator = struct {
                     var total: u64 = 1;
                     for (m.dimensions) |d| total *= d;
                     try self.print("{s}{s} = try reader.viewPrimitives({d}, {d});\n", .{ indent, out_expr, width, total });
-                } else if (cdr_skip.resolveAlias(m.type_ref).sequence.bound) |n| {
-                    try self.print("{s}{s} = try reader.viewPrimitives({d}, try reader.readSequenceCount({d}, {d}));\n", .{ indent, out_expr, width, width, n });
+                } else if (cdr_skip.resolveAlias(m.type_ref).sequence.bound) |n| switch (tc) {
+                    .discard => try self.print("{s}{s} = try reader.viewPrimitives({d}, try reader.readSequenceCount({d}, {d}));\n", .{ indent, out_expr, width, width, n }),
+                    // TRIM views the first `n` elements and skips the rest.
+                    .trim => try self.print("{s}{{ const _vc = try reader.readSequenceCount({d}, null); {s} = try reader.viewPrimitives({d}, @min(_vc, {d})); if (_vc > {d}) try reader.skipPrimitives(_vc - {d}, {d}); }}\n", .{ indent, width, out_expr, width, n, n, n, width }),
+                    .use_default => {
+                        try self.print("{s}{{ const _vc = try reader.readSequenceCount({d}, null); if (_vc > {d}) {{ try reader.skipPrimitives(_vc, {d}); {s} = {s};", .{ indent, width, n, width, out_expr, dflt });
+                        if (absent) |flag| try self.print(" {s} = true;", .{flag});
+                        try self.print(" }} else {s} = try reader.viewPrimitives({d}, _vc); }}\n", .{ out_expr, width });
+                    },
                 } else {
                     try self.print("{s}{s} = try reader.viewPrimitives({d}, try reader.readSequenceCount({d}, null));\n", .{ indent, out_expr, width, width });
                 }
             },
             .string => {
+                const bound = cdr_skip.resolveAlias(m.type_ref).string;
                 try self.ind();
+                if (bound != null and tc == .trim) {
+                    try self.print("{s}{s} = zidl_cdr.trimUtf8(try reader.readStringZeroCopy(), {d});\n", .{ indent, out_expr, bound.? });
+                    return;
+                }
                 try self.print("{s}{s} = try reader.readStringZeroCopy();\n", .{ indent, out_expr });
-                if (cdr_skip.resolveAlias(m.type_ref).string) |n| {
+                if (bound) |n| {
                     try self.ind();
-                    try self.print("{s}if ({s}.len > {d}) return error.StringTooLong;\n", .{ indent, out_expr, n });
+                    if (tc == .use_default) {
+                        try self.print("{s}if ({s}.len > {d}) {{ {s} = {s};", .{ indent, out_expr, n, out_expr, dflt });
+                        if (absent) |flag| try self.print(" {s} = true;", .{flag});
+                        try self.write(" }\n");
+                    } else {
+                        try self.print("{s}if ({s}.len > {d}) return error.StringTooLong;\n", .{ indent, out_expr, n });
+                    }
                 }
             },
             .struct_view => {
+                if (tc == .use_default) return self.emitContainedReadOf(m.type_ref, m.dimensions, m, out_expr, indent, .use_default, .{ .default = dflt, .absent = absent });
                 const nested = try self.qualNameToZig(cdr_skip.viewStructQname(m.type_ref));
                 defer self.alloc.free(nested);
                 try self.ind();
@@ -5808,7 +5852,17 @@ const Generator = struct {
         defer self.alloc.free(t.init);
         try self.ind();
         try self.print("{s}var {s}: {s} = {s};\n", .{ indent, opt_var, t.ty, t.init });
-        try self.emitViewMemberRead(m, opt_var, indent);
+        if (m.annotations.try_construct == .use_default) {
+            const absent = try std.fmt.allocPrint(self.alloc, "{s}_absent", .{opt_var});
+            defer self.alloc.free(absent);
+            try self.ind();
+            try self.print("{s}var {s}: bool = false;\n", .{ indent, absent });
+            try self.emitViewMemberRead(m, opt_var, indent, absent);
+            try self.ind();
+            try self.print("{s}out.{s} = if ({s}) null else {s};\n", .{ indent, m.name, absent, opt_var });
+            return;
+        }
+        try self.emitViewMemberRead(m, opt_var, indent, null);
         try self.ind();
         try self.print("{s}out.{s} = {s};\n", .{ indent, m.name, opt_var });
     }
@@ -5836,13 +5890,9 @@ const Generator = struct {
             try self.ind();
             try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ indent, opt_var });
         }
-        if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, opt_var, m.dimensions, indent, 0);
-        } else {
-            try self.emitReadForTypeRef(m.type_ref, opt_var, indent);
-        }
-        try self.ind();
-        try self.print("{s}out.{s} = {s};\n", .{ indent, m.name, opt_var });
+        const out_expr = try std.fmt.allocPrint(self.alloc, "out.{s}", .{m.name});
+        defer self.alloc.free(out_expr);
+        try self.emitOptionalValueRead(m, opt_var, out_expr, indent);
     }
 
     /// A member's `@default` as its field's initial value. A bounded string
@@ -6291,10 +6341,8 @@ const Generator = struct {
                     defer self.alloc.free(out_expr);
                     if (m.annotations.is_external) {
                         try self.emitReadExternalMember(m, out_expr, "                    ", false);
-                    } else if (m.dimensions.len > 0) {
-                        try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "                    ", 0);
                     } else {
-                        try self.emitReadForTypeRef(m.type_ref, out_expr, "                    ");
+                        try self.emitMemberValueRead(m, out_expr, "                    ");
                     }
                 }
                 try self.ind();
@@ -6349,10 +6397,8 @@ const Generator = struct {
                 defer self.alloc.free(out_expr);
                 if (m.annotations.is_external) {
                     try self.emitReadExternalMember(m, out_expr, "        ", false);
-                } else if (m.dimensions.len > 0) {
-                    try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "        ", 0);
                 } else {
-                    try self.emitReadForTypeRef(m.type_ref, out_expr, "        ");
+                    try self.emitMemberValueRead(m, out_expr, "        ");
                 }
             }
             if (framed) try self.emitFrameEndClose();
@@ -6694,10 +6740,8 @@ const Generator = struct {
                     defer self.alloc.free(out_expr);
                     if (m.annotations.is_external) {
                         try self.emitReadExternalMember(m, out_expr, "                    ", false);
-                    } else if (m.dimensions.len > 0) {
-                        try self.emitReadArray(m.type_ref, out_expr, m.dimensions, "                    ", 0);
                     } else {
-                        try self.emitReadForTypeRef(m.type_ref, out_expr, "                    ");
+                        try self.emitMemberValueRead(m, out_expr, "                    ");
                     }
                 }
                 try self.ind();
@@ -8503,6 +8547,9 @@ const Generator = struct {
     /// Emit CDR read statement(s) for the given type.
     /// `out_expr` is the lvalue expression (e.g. "out.x").
     fn emitReadForTypeRef(self: *Generator, tr: ir.TypeRef, out_expr: []const u8, extra: []const u8) anyerror!void {
+        // `@try_construct(TRIM)` applies to this value, not to its elements.
+        const trim = self.tc_trim;
+        self.tc_trim = false;
         switch (tr) {
             .base => |b| {
                 const method = baseReadMethod(b);
@@ -8517,9 +8564,13 @@ const Generator = struct {
                     const ii = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
                     defer self.alloc.free(ii);
                     try self.ind();
-                    try self.print("{s}const _s = try reader.readStringZeroCopy();\n", .{ii});
-                    try self.ind();
-                    try self.print("{s}if (_s.len > {d}) return error.StringTooLong;\n", .{ ii, n });
+                    if (trim) {
+                        try self.print("{s}const _s = zidl_cdr.trimUtf8(try reader.readStringZeroCopy(), {d});\n", .{ ii, n });
+                    } else {
+                        try self.print("{s}const _s = try reader.readStringZeroCopy();\n", .{ii});
+                        try self.ind();
+                        try self.print("{s}if (_s.len > {d}) return error.StringTooLong;\n", .{ ii, n });
+                    }
                     try self.ind();
                     try self.print("{s}{s} = zidl_cdr.BoundedArray(u8, {d}).fromSlice(_s) catch unreachable;\n", .{ ii, out_expr, n });
                     try self.ind();
@@ -8540,10 +8591,15 @@ const Generator = struct {
                     try self.print("{s}const _ws = try reader.readWstring(allocator);\n", .{ii});
                     try self.ind();
                     try self.print("{s}defer allocator.free(_ws);\n", .{ii});
-                    try self.ind();
-                    try self.print("{s}if (_ws.len > {d}) return error.StringTooLong;\n", .{ ii, n });
-                    try self.ind();
-                    try self.print("{s}{s} = zidl_cdr.BoundedArray(u16, {d}).fromSlice(_ws) catch unreachable;\n", .{ ii, out_expr, n });
+                    if (trim) {
+                        try self.ind();
+                        try self.print("{s}{s} = zidl_cdr.BoundedArray(u16, {d}).fromSlice(zidl_cdr.trimUtf16(_ws, {d})) catch unreachable;\n", .{ ii, out_expr, n, n });
+                    } else {
+                        try self.ind();
+                        try self.print("{s}if (_ws.len > {d}) return error.StringTooLong;\n", .{ ii, n });
+                        try self.ind();
+                        try self.print("{s}{s} = zidl_cdr.BoundedArray(u16, {d}).fromSlice(_ws) catch unreachable;\n", .{ ii, out_expr, n });
+                    }
                     try self.ind();
                     try self.print("{s}}}\n", .{extra});
                 } else {
@@ -8571,13 +8627,24 @@ const Generator = struct {
                     const ty = try self.typeRefToZig(seq.element.*);
                     defer self.alloc.free(ty);
                     if (seq.bound) |bound| {
+                        // TRIM keeps the first `bound` elements and skips the rest.
+                        const keep = if (trim) try self.collName("_keep") else try self.alloc.dupe(u8, n);
+                        defer self.alloc.free(keep);
                         try self.ind();
-                        try self.print("{s}if ({s} > {d}) return error.SequenceTooLong;\n", .{ ii, n, bound });
-                        const slice = try std.fmt.allocPrint(self.alloc, "{s}.buf[0..{s}]", .{ out_expr, n });
+                        if (trim) {
+                            try self.print("{s}const {s} = @min({s}, {d});\n", .{ ii, keep, n, bound });
+                        } else {
+                            try self.print("{s}if ({s} > {d}) return error.SequenceTooLong;\n", .{ ii, n, bound });
+                        }
+                        const slice = try std.fmt.allocPrint(self.alloc, "{s}.buf[0..{s}]", .{ out_expr, keep });
                         defer self.alloc.free(slice);
                         try self.emitBulkRead(base, ty, slice, ii);
+                        if (trim) {
+                            try self.ind();
+                            try self.print("{s}try reader.skipPrimitives({s} - {s}, {d});\n", .{ ii, n, keep, cdr_skip.baseWireSize(base).? });
+                        }
                         try self.ind();
-                        try self.print("{s}{s}.len = {s};\n", .{ ii, out_expr, n });
+                        try self.print("{s}{s}.len = {s};\n", .{ ii, out_expr, keep });
                     } else {
                         if (base == .long_double) {
                             try self.ind();
@@ -8614,15 +8681,31 @@ const Generator = struct {
                 self.coll_depth += 1;
                 defer self.coll_depth -= 1;
                 if (seq.bound) |bound| {
-                    try self.ind();
-                    try self.print("{s}if ({s} > {d}) return error.SequenceTooLong;\n", .{ ii, n, bound });
+                    if (!trim) {
+                        try self.ind();
+                        try self.print("{s}if ({s} > {d}) return error.SequenceTooLong;\n", .{ ii, n, bound });
+                    }
                     try self.ind();
                     try self.print("{s}{s}.clearRetainingCapacity();\n", .{ ii, out_expr });
+                    const ti = try self.collName("_ti");
+                    defer self.alloc.free(ti);
                     try self.ind();
-                    try self.print("{s}for (0..{s}) |_| {{\n", .{ ii, n });
+                    try self.print("{s}for (0..{s}) |{s}| {{\n", .{ ii, n, if (trim) ti else "_" });
                     const iii = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ii});
                     defer self.alloc.free(iii);
-                    try self.emitSequenceElementRead(seq.element.*, out_expr, iii);
+                    if (trim) {
+                        // TRIM keeps the first `bound` elements and skips the rest.
+                        try self.ind();
+                        try self.print("{s}if ({s} >= {d}) {{\n", .{ iii, ti, bound });
+                        const iv = try std.fmt.allocPrint(self.alloc, "{s}    ", .{iii});
+                        defer self.alloc.free(iv);
+                        try self.emitSkipForTypeRef(seq.element.*, iv);
+                        try self.ind();
+                        try self.print("{s}continue;\n", .{iv});
+                        try self.ind();
+                        try self.print("{s}}}\n", .{iii});
+                    }
+                    try self.emitSequenceElementRead(seq.element.*, out_expr, iii, seq.element_try_construct);
                     try self.ind();
                     try self.print("{s}}}\n", .{ii});
                 } else {
@@ -8667,9 +8750,10 @@ const Generator = struct {
                     try self.print("{s}for ({s}) |*{s}| {{\n", .{ iii, buf, se });
                     const iv = try std.fmt.allocPrint(self.alloc, "{s}    ", .{iii});
                     defer self.alloc.free(iv);
-                    if (self.aggregateNeedsCleanup(seq.element.*) or generic) {
+                    if (self.aggregateNeedsCleanup(seq.element.*) or generic or seq.element_try_construct == .use_default) {
                         // The element's decoder may release its own partial
-                        // output on failure: start from a destructible value.
+                        // output on failure, and USE_DEFAULT frees it:
+                        // start from a destructible value.
                         const dflt = try self.defaultForTypeRef(seq.element.*);
                         defer self.alloc.free(dflt);
                         try self.ind();
@@ -8713,7 +8797,9 @@ const Generator = struct {
                         try self.ind();
                         try self.print("{s}{s} = (try allocator.dupeSentinel(u16, {s}, 0)).ptr;\n", .{ iv, elem_lval, rs });
                     } else {
-                        try self.emitReadForTypeRef(seq.element.*, elem_lval, iv);
+                        const elem_default = try self.defaultForTypeRef(seq.element.*);
+                        defer self.alloc.free(elem_default);
+                        try self.emitContainedRead(seq.element.*, &.{}, elem_lval, iv, seq.element_try_construct, .{ .default = elem_default });
                     }
                     try self.ind();
                     try self.print("{s}{s}._length += 1;\n", .{ iv, out_expr });
@@ -8741,10 +8827,12 @@ const Generator = struct {
                 }
                 try self.ind();
                 try self.print("{s}const {s} = try reader.readU32();\n", .{ ii, mn });
-                if (m.bound) |n| {
+                if (m.bound) |n| if (!trim) {
                     try self.ind();
                     try self.print("{s}if ({s} > {d}) return error.MapTooLong;\n", .{ ii, mn, n });
-                }
+                };
+                // TRIM keeps the first `bound` entries and skips the rest.
+                const map_trim: ?u64 = if (trim) m.bound else null;
                 // Probe extents with stack state before reserving an untrusted count.
                 try self.ind();
                 try self.print("{s}{{ const _saved_map_reader = reader.*; defer reader.* = _saved_map_reader;\n", .{ii});
@@ -8761,11 +8849,31 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ ii, out_expr });
                 try self.ind();
-                try self.print("{s}try {s}.ensureTotalCapacity(allocator, {s});\n", .{ ii, out_expr, mn });
+                if (map_trim) |n| {
+                    try self.print("{s}try {s}.ensureTotalCapacity(allocator, @min({s}, {d}));\n", .{ ii, out_expr, mn, n });
+                } else {
+                    try self.print("{s}try {s}.ensureTotalCapacity(allocator, {s});\n", .{ ii, out_expr, mn });
+                }
+                const mi = try self.collName("_mi");
+                defer self.alloc.free(mi);
                 try self.ind();
-                try self.print("{s}for (0..{s}) |_| {{\n", .{ ii, mn });
+                try self.print("{s}for (0..{s}) |{s}| {{\n", .{ ii, mn, if (map_trim != null) mi else "_" });
                 const iii = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ii});
                 defer self.alloc.free(iii);
+                if (map_trim) |n| {
+                    try self.ind();
+                    try self.print("{s}if ({s} >= {d}) {{\n", .{ iii, mi, n });
+                    const iv = try std.fmt.allocPrint(self.alloc, "{s}    ", .{iii});
+                    defer self.alloc.free(iv);
+                    self.coll_depth += 1;
+                    try self.emitSkipForTypeRef(m.key.*, iv);
+                    try self.emitSkipForTypeRef(m.value.*, iv);
+                    self.coll_depth -= 1;
+                    try self.ind();
+                    try self.print("{s}continue;\n", .{iv});
+                    try self.ind();
+                    try self.print("{s}}}\n", .{iii});
+                }
                 self.coll_depth += 1;
                 defer self.coll_depth -= 1;
                 const key_zig = try self.typeRefToZig(m.key.*);
@@ -8785,7 +8893,9 @@ const Generator = struct {
                 const val_default = try self.defaultForTypeRef(m.value.*);
                 defer self.alloc.free(val_default);
                 try self.print("{s}var {s}: {s} = {s};\n", .{ iii, mv, val_zig, val_default });
-                try self.emitReadForTypeRef(m.value.*, mv, iii);
+                // A key it can't construct fails the map whatever its own
+                // @try_construct (XTypes 1.3 Table 18); a value's contains.
+                try self.emitContainedRead(m.value.*, &.{}, mv, iii, m.value_try_construct, .{ .default = val_default });
                 try self.ind();
                 if (self.typeOwnsHeap(m.value.*)) {
                     try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ iii, mv });
@@ -8821,6 +8931,7 @@ const Generator = struct {
                     if (t.dimensions.len > 0) {
                         try self.emitReadArray(t.type_ref, out_expr, t.dimensions, extra, 0);
                     } else {
+                        self.tc_trim = trim;
                         try self.emitReadForTypeRef(t.type_ref, out_expr, extra);
                     }
                 },
@@ -8867,9 +8978,9 @@ const Generator = struct {
     }
 
     /// Emit read of one sequence element and append it.
-    fn emitSequenceElementRead(self: *Generator, elem_tr: ir.TypeRef, seq_expr: []const u8, extra: []const u8) anyerror!void {
-        if (self.wire_key and self.typeOwnsHeap(elem_tr)) {
-            try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra);
+    fn emitSequenceElementRead(self: *Generator, elem_tr: ir.TypeRef, seq_expr: []const u8, extra: []const u8, kind: ir.TryConstruct) anyerror!void {
+        if (kind != .discard or (self.wire_key and self.typeOwnsHeap(elem_tr))) {
+            try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra, kind);
             return;
         }
         switch (elem_tr) {
@@ -8901,10 +9012,10 @@ const Generator = struct {
                     // array typedefs (and aliases of strings / sequences) are
                     // read through a temporary.
                     if (t.dimensions.len > 0) {
-                        try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra);
+                        try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra, kind);
                     } else switch (t.type_ref) {
-                        .base, .named => try self.emitSequenceElementRead(t.type_ref, seq_expr, extra),
-                        else => try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra),
+                        .base, .named => try self.emitSequenceElementRead(t.type_ref, seq_expr, extra, kind),
+                        else => try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra, kind),
                     }
                 },
                 .bitmask => |bm| {
@@ -8959,14 +9070,14 @@ const Generator = struct {
                     try self.print("{s}{s}.appendAssumeCapacity({s});\n", .{ extra, seq_expr, elem });
                 },
             },
-            else => try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra),
+            else => try self.emitSequenceElementReadViaTemp(elem_tr, seq_expr, extra, kind),
         }
     }
 
     /// Read a bounded-sequence element of any kind (string, nested sequence,
     /// array typedef, ...) into a temporary, then append it. A failure part-way
     /// releases the temporary's partial contents.
-    fn emitSequenceElementReadViaTemp(self: *Generator, elem_tr: ir.TypeRef, seq_expr: []const u8, extra: []const u8) anyerror!void {
+    fn emitSequenceElementReadViaTemp(self: *Generator, elem_tr: ir.TypeRef, seq_expr: []const u8, extra: []const u8, kind: ir.TryConstruct) anyerror!void {
         const ev = try self.collName("_ev");
         defer self.alloc.free(ev);
         const dflt = try self.defaultForTypeRef(elem_tr);
@@ -8977,7 +9088,7 @@ const Generator = struct {
             try self.ind();
             try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ extra, ev });
         }
-        try self.emitReadForTypeRef(elem_tr, ev, extra);
+        try self.emitContainedRead(elem_tr, &.{}, ev, extra, kind, .{ .default = dflt });
         try self.ind();
         try self.print("{s}{s}.appendAssumeCapacity({s});\n", .{ extra, seq_expr, ev });
     }
@@ -9244,6 +9355,143 @@ const Generator = struct {
 
     /// Emit read of one struct member from final/appendable payload, including
     /// the XCDR2 optional presence flag when the member is @optional.
+    /// Reads `tr`, or an array of it with `dims`, into `place`.
+    fn emitValueRead(self: *Generator, tr: ir.TypeRef, dims: []const u64, place: []const u8, extra: []const u8) anyerror!void {
+        if (dims.len > 0) return self.emitReadArray(tr, place, dims, extra, 0);
+        return self.emitReadForTypeRef(tr, place, extra);
+    }
+
+    fn emitValueSkip(self: *Generator, tr: ir.TypeRef, dims: []const u64, extra: []const u8) anyerror!void {
+        if (dims.len > 0) return self.emitSkipArray(tr, dims, extra, 0);
+        return self.emitSkipForTypeRef(tr, extra);
+    }
+
+    /// What a value its reader can't construct takes under USE_DEFAULT
+    /// (XTypes 1.3 Table 11): `default`; an optional member instead sets
+    /// `absent`, which leaves it out.
+    const Fallback = struct {
+        default: []const u8,
+        absent: ?[]const u8 = null,
+    };
+
+    /// Reads `tr` (an array of it with `dims`) into `place`, containing a
+    /// failure to construct it as `kind` says (XTypes 1.3 Table 11). DISCARD
+    /// lets the failure fail the read. TRIM keeps what fits a string's,
+    /// sequence's or map's bound. USE_DEFAULT reads the value with a
+    /// function of the type's own (`flushTryConstructReads`), so the failure
+    /// can be caught; the value then takes its default and its bytes are
+    /// skipped from where it started.
+    fn emitContainedRead(self: *Generator, tr: ir.TypeRef, dims: []const u64, place: []const u8, extra: []const u8, kind: ir.TryConstruct, fallback: Fallback) anyerror!void {
+        return self.emitContainedReadOf(tr, dims, null, place, extra, kind, fallback);
+    }
+
+    /// `emitContainedRead`, reading member `view` as its view type has it
+    /// when given (`emitViewMemberRead`).
+    fn emitContainedReadOf(self: *Generator, tr: ir.TypeRef, dims: []const u64, view: ?ir.StructMember, place: []const u8, extra: []const u8, kind: ir.TryConstruct, fallback: Fallback) anyerror!void {
+        switch (kind) {
+            .discard => return self.emitValueRead(tr, dims, place, extra),
+            .trim => {
+                self.tc_trim = true;
+                defer self.tc_trim = false;
+                return self.emitValueRead(tr, dims, place, extra);
+            },
+            .use_default => {},
+        }
+        const id = self.tc_count;
+        self.tc_count += 1;
+        var read: std.ArrayList(u8) = .empty;
+        defer read.deinit(self.alloc);
+        {
+            const saved_out = self.out;
+            const saved_depth = self.depth;
+            self.out = &read;
+            self.depth = 0;
+            defer {
+                self.out = saved_out;
+                self.depth = saved_depth;
+            }
+            try self.print("    fn _zidlTryConstruct{d}(_tc_place: anytype, reader: anytype, allocator: std.mem.Allocator) anyerror!void {{\n", .{id});
+            const body = read.items.len;
+            if (view) |vm| {
+                var plain = vm;
+                plain.annotations.try_construct = .discard;
+                try self.emitViewMemberRead(plain, "_tc_place.*", "        ", null);
+            } else try self.emitValueRead(tr, dims, "_tc_place.*", "        ");
+            if (!usesIdentifier(read.items[body..], "allocator")) try self.write("        _ = allocator;\n");
+            try self.write("    }\n");
+        }
+        try self.tc_reads.appendSlice(self.alloc, read.items);
+        const ii = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+        defer self.alloc.free(ii);
+        try self.ind();
+        try self.print("{s}{{ const _tc_pos{d} = reader.pos;\n", .{ extra, id });
+        try self.ind();
+        try self.print("{s}_zidlTryConstruct{d}(&{s}, reader, allocator) catch |_tc_err| {{\n", .{ extra, id, place });
+        try self.ind();
+        try self.print("{s}if (!zidl_cdr.cannotConstruct(_tc_err)) return _tc_err;\n", .{ii});
+        if (self.typeOwnsHeap(tr)) {
+            try self.ind();
+            try self.print("{s}zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ ii, place });
+        }
+        try self.ind();
+        try self.print("{s}{s} = {s};\n", .{ ii, place, fallback.default });
+        if (fallback.absent) |flag| {
+            try self.ind();
+            try self.print("{s}{s} = true;\n", .{ ii, flag });
+        }
+        try self.ind();
+        try self.print("{s}reader.pos = _tc_pos{d};\n", .{ ii, id });
+        try self.emitValueSkip(tr, dims, ii);
+        try self.ind();
+        try self.print("{s}}}; }}\n", .{extra});
+    }
+
+    /// Declares the USE_DEFAULT reads (`emitContainedRead`) of the type
+    /// whose declaration is about to close.
+    fn flushTryConstructReads(self: *Generator) !void {
+        if (self.tc_reads.items.len == 0) return;
+        try self.write("\n");
+        try self.write(self.tc_reads.items);
+        self.tc_reads.clearRetainingCapacity();
+    }
+
+    /// The value member `m` takes when its reader can't construct it under
+    /// USE_DEFAULT: its `@default`, else its type's (Table 9).
+    fn memberFallbackDefault(self: *Generator, m: ir.StructMember) ![]u8 {
+        if (m.dimensions.len > 0) return self.defaultForArrayRef(m.type_ref, m.dimensions);
+        if (memberDefault(m)) |dv| return self.fieldDefaultZig(dv, m.type_ref);
+        return self.defaultForTypeRef(m.type_ref);
+    }
+
+    /// Reads non-optional member `m`'s value into `place`, as its
+    /// `@try_construct` says.
+    fn emitMemberValueRead(self: *Generator, m: ir.StructMember, place: []const u8, extra: []const u8) anyerror!void {
+        const dflt = try self.memberFallbackDefault(m);
+        defer self.alloc.free(dflt);
+        try self.emitContainedRead(m.type_ref, m.dimensions, place, extra, m.annotations.try_construct, .{ .default = dflt });
+    }
+
+    /// Reads optional member `m`'s present value into `opt_var`; one its
+    /// reader can't construct under USE_DEFAULT is left out, so `out_expr`
+    /// becomes null.
+    fn emitOptionalValueRead(self: *Generator, m: ir.StructMember, opt_var: []const u8, out_expr: []const u8, extra: []const u8) anyerror!void {
+        if (m.annotations.try_construct != .use_default) {
+            try self.emitContainedRead(m.type_ref, m.dimensions, opt_var, extra, m.annotations.try_construct, .{ .default = "" });
+            try self.ind();
+            try self.print("{s}{s} = {s};\n", .{ extra, out_expr, opt_var });
+            return;
+        }
+        const dflt = try self.defaultForArrayRef(m.type_ref, m.dimensions);
+        defer self.alloc.free(dflt);
+        const absent = try std.fmt.allocPrint(self.alloc, "{s}_absent", .{opt_var});
+        defer self.alloc.free(absent);
+        try self.ind();
+        try self.print("{s}var {s}: bool = false;\n", .{ extra, absent });
+        try self.emitContainedRead(m.type_ref, m.dimensions, opt_var, extra, .use_default, .{ .default = dflt, .absent = absent });
+        try self.ind();
+        try self.print("{s}{s} = if ({s}) null else {s};\n", .{ extra, out_expr, absent, opt_var });
+    }
+
     fn emitReadMember(self: *Generator, m: ir.StructMember, out_expr: []const u8, extra: []const u8) anyerror!void {
         try self.emitReadMemberInternal(m, out_expr, extra, true);
     }
@@ -9262,14 +9510,7 @@ const Generator = struct {
         optional_presence_flag: bool,
     ) anyerror!void {
         if (m.annotations.is_external) return self.emitReadExternalMember(m, out_expr, extra, optional_presence_flag);
-        if (!m.annotations.is_optional) {
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, out_expr, m.dimensions, extra, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, out_expr, extra);
-            }
-            return;
-        }
+        if (!m.annotations.is_optional) return self.emitMemberValueRead(m, out_expr, extra);
 
         const zig_type = try self.typeRefToZig(m.type_ref);
         defer self.alloc.free(zig_type);
@@ -9301,13 +9542,7 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ inner, opt_var });
             }
-            if (m.dimensions.len > 0) {
-                try self.emitReadArray(m.type_ref, opt_var, m.dimensions, inner, 0);
-            } else {
-                try self.emitReadForTypeRef(m.type_ref, opt_var, inner);
-            }
-            try self.ind();
-            try self.print("{s}{s} = {s};\n", .{ inner, out_expr, opt_var });
+            try self.emitOptionalValueRead(m, opt_var, out_expr, inner);
             try self.ind();
             try self.print("{s}}} else {{\n", .{extra});
             try self.ind();
@@ -9323,13 +9558,7 @@ const Generator = struct {
             try self.ind();
             try self.print("{s}errdefer zidl_bindings.deinitOwned(&{s}, allocator);\n", .{ extra, opt_var });
         }
-        if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, opt_var, m.dimensions, extra, 0);
-        } else {
-            try self.emitReadForTypeRef(m.type_ref, opt_var, extra);
-        }
-        try self.ind();
-        try self.print("{s}{s} = {s};\n", .{ extra, out_expr, opt_var });
+        try self.emitOptionalValueRead(m, opt_var, out_expr, extra);
     }
 
     /// Reads an `@external` member: its value goes into a new allocation,
@@ -9372,11 +9601,7 @@ const Generator = struct {
             try self.ind();
             try self.print("{s}errdefer zidl_bindings.deinitOwned({s}, allocator);\n", .{ indent, ext_var });
         }
-        if (m.dimensions.len > 0) {
-            try self.emitReadArray(m.type_ref, place, m.dimensions, indent, 0);
-        } else {
-            try self.emitReadForTypeRef(m.type_ref, place, indent);
-        }
+        try self.emitMemberValueRead(m, place, indent);
         try self.ind();
         try self.print("{s}{s} = {s}; }}\n", .{ indent, out_expr, ext_var });
         if (optional) {
@@ -10000,7 +10225,23 @@ fn memberIdAt(m: ir.StructMember, idx: usize) u32 {
 /// Whether decoding struct member or union case `m` takes the allocator: an
 /// external one always allocates its value.
 fn memberNeedsAllocator(m: anytype) bool {
-    return m.annotations.is_external or typeRefNeedsAllocator(m.type_ref);
+    return m.annotations.is_external or m.annotations.try_construct == .use_default or
+        typeRefNeedsAllocator(m.type_ref) or typeRefContainsUseDefault(m.type_ref);
+}
+
+/// Whether reading `tr` takes a USE_DEFAULT read (`emitContainedRead`),
+/// which passes the allocator: a sequence's element or a map's value with
+/// `@try_construct(USE_DEFAULT)`, at any depth.
+fn typeRefContainsUseDefault(tr: ir.TypeRef) bool {
+    return switch (tr) {
+        .sequence => |seq| seq.element_try_construct == .use_default or typeRefContainsUseDefault(seq.element.*),
+        .map => |m| m.value_try_construct == .use_default or typeRefContainsUseDefault(m.value.*),
+        .named => |td| switch (td) {
+            .typedef => |t| typeRefContainsUseDefault(t.type_ref),
+            else => false,
+        },
+        else => false,
+    };
 }
 
 fn typeRefNeedsAllocator(tr: ir.TypeRef) bool {
@@ -14249,6 +14490,21 @@ test "zig_backend: unsupported map keys fail before output even without codecs" 
 
 /// Resolve named wide defaults in IDL scope. This also lets fieldDefaultZig
 /// check bounded fields in UTF-16 units, just as it does for inline literals.
+/// Whether `code` uses identifier `name`.
+fn usesIdentifier(code: []const u8, name: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, code, from, name)) |i| : (from = i + 1) {
+        const before = i == 0 or !isIdentChar(code[i - 1]);
+        const after = i + name.len == code.len or !isIdentChar(code[i + name.len]);
+        if (before and after) return true;
+    }
+    return false;
+}
+
+fn isIdentChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
 fn memberDefault(m: ir.StructMember) ?ir.AnnotationParamValue {
     if (m.annotations.default_constant) |value| {
         if (value == .wide_string) return value;

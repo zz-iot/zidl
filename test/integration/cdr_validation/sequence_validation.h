@@ -10,7 +10,9 @@
 #define SEQ_TRACK(value) ((void)(value))
 #endif
 
-#define CHECK_SEQUENCE(name, expected) do { \
+/* Skipping is structural: it doesn't check bounds, which decoding does. */
+#define CHECK_SEQUENCE(name, expected) CHECK_SEQUENCE_SKIP(name, expected, expected)
+#define CHECK_SEQUENCE_SKIP(name, expected, skip_expected) do { \
     SEQ_TYPE(name) out = INIT; \
     ZidlCdrReader reader; \
     assert(zidl_cdr_reader_init(&reader, bytes, w.len) == 0); \
@@ -19,7 +21,9 @@
     int result = Validation_##name##_deserialize(&reader, &out); \
     SEQ_TRACK(false); \
     assert(result == (expected)); \
-    if (result) assert(SEQ_ALLOCATIONS == before); \
+    /* Malformed data fails before any allocation; data the type can't \
+     * hold (a nested bound) may be found after the outer allocation. */ \
+    if (result) assert(result == ZIDL_CDR_CANNOT_CONSTRUCT || SEQ_ALLOCATIONS == before); \
     else { \
         uint8_t encoded[256]; \
         ZidlCdrWriter roundtrip; \
@@ -32,7 +36,7 @@
     FREE(name, out); \
     assert(live_count == 0); \
     assert(zidl_cdr_reader_init(&reader, bytes, w.len) == 0); \
-    assert(Validation_##name##_skip(&reader) == (expected)); \
+    assert(Validation_##name##_skip(&reader) == (skip_expected)); \
 } while (0)
 
 static size_t sequence_start(ZidlCdrWriter *w, bool delimited, uint32_t count) {
@@ -65,7 +69,7 @@ static void sequence_validation(void) {
                 sequence_start(&w, false, counts[i]);
                 if (counts[i] < 4) for (uint32_t j = 0; j < counts[i]; j++)
                     assert(zidl_cdr_write_i32(&w, (int32_t)j) == 0);
-                CHECK_SEQUENCE(SeqBounded, i < 2 ? ZIDL_CDR_OK : ZIDL_CDR_INVALID);
+                CHECK_SEQUENCE_SKIP(SeqBounded, i < 2 ? ZIDL_CDR_OK : ZIDL_CDR_CANNOT_CONSTRUCT, i < 3 ? ZIDL_CDR_OK : ZIDL_CDR_TRUNCATED);
             }
             /* Unbounded fixed-width values: account for 8-byte XCDR1 alignment,
              * and reject impossible extents before resizing/allocating. */
@@ -102,7 +106,7 @@ static void sequence_validation(void) {
             START_WIRE();
             header = sequence_start(&w, true, 3);
             sequence_end(&w, header);
-            CHECK_SEQUENCE(SeqStrings, ZIDL_CDR_INVALID);
+            CHECK_SEQUENCE_SKIP(SeqStrings, ZIDL_CDR_CANNOT_CONSTRUCT, ZIDL_CDR_TRUNCATED);
 
             /* A nested sequence and a struct containing that same sequence have
              * identical wire bytes. Check both inline and named skip dispatch. */
@@ -113,8 +117,8 @@ static void sequence_validation(void) {
                 for (uint32_t j = 0; j < inner; j++)
                     assert(zidl_cdr_write_i32(&w, (int32_t)j) == 0);
                 sequence_end(&w, header);
-                CHECK_SEQUENCE(SeqNested, inner == 2 ? ZIDL_CDR_OK : ZIDL_CDR_INVALID);
-                CHECK_SEQUENCE(SeqStructs, inner == 2 ? ZIDL_CDR_OK : ZIDL_CDR_INVALID);
+                CHECK_SEQUENCE_SKIP(SeqNested, inner == 2 ? ZIDL_CDR_OK : ZIDL_CDR_CANNOT_CONSTRUCT, ZIDL_CDR_OK);
+                CHECK_SEQUENCE_SKIP(SeqStructs, inner == 2 ? ZIDL_CDR_OK : ZIDL_CDR_CANNOT_CONSTRUCT, ZIDL_CDR_OK);
             }
 
             /* Sequence preflight must follow nested key projection rather than
@@ -150,10 +154,10 @@ static void sequence_validation(void) {
             SEQ_TYPE(SeqCleanup) cleanup = INIT;
             ZidlCdrReader reader;
             assert(zidl_cdr_reader_init(&reader, bytes, w.len) == 0);
-            assert(Validation_SeqCleanup_deserialize(&reader, &cleanup) == ZIDL_CDR_INVALID);
+            assert(Validation_SeqCleanup_deserialize(&reader, &cleanup) == ZIDL_CDR_CANNOT_CONSTRUCT);
             FREE(SeqCleanup, cleanup);
             uint8_t hash[16];
-            assert(Validation_SeqCleanup_compute_key_hash_from_cdr_key_only(bytes, w.len, hash) == ZIDL_CDR_INVALID);
+            assert(Validation_SeqCleanup_compute_key_hash_from_cdr_key_only(bytes, w.len, hash) == ZIDL_CDR_CANNOT_CONSTRUCT);
             assert(live_count == 0);
         }
     }

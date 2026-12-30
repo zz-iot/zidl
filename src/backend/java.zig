@@ -365,6 +365,11 @@ const Generator = struct {
     /// Nesting depth of the collection whose element code is being emitted;
     /// suffixes loop locals, since Java rejects a local that shadows another.
     coll_depth: u32 = 0,
+    /// The next string, sequence or map read is `@try_construct(TRIM)`.
+    tc_trim: bool = false,
+    /// The next enum read is a `@try_construct(USE_DEFAULT)` discriminator.
+    tc_enum_default: bool = false,
+    tc_count: usize = 0,
     canonical_key: bool = false,
     wire_key: bool = false,
     reader_window_id: usize = 0,
@@ -505,7 +510,7 @@ const Generator = struct {
         // `string<N>`: a reader can't construct a longer value, nor a writer
         // send one; N counts bytes without the terminating NUL.
         try self.ind();
-        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }}\n", .{visibility});
+        try self.print("{s} static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {{ return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }}\n", .{visibility});
         try self.ind();
         try self.print("{s} static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) {{ if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException(\"string exceeds bound\"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }}\n", .{visibility});
         try self.ind();
@@ -579,7 +584,8 @@ const Generator = struct {
         try self.emitKeyAlignmentHelper("private");
         try self.emitWideStringHelpers("private");
         try self.ind();
-        try self.write("static { io.zidl.cdr.Cdr.requireApi(2); }\n");
+        // API 6: bounds and unknown enumerators throw CdrCannotConstructException.
+        try self.write("static { io.zidl.cdr.Cdr.requireApi(6); }\n");
         try self.ind();
         try self.write("private static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }\n");
         try self.emitStringHelpers("private");
@@ -959,7 +965,18 @@ const Generator = struct {
 
     /// Initialize only the selected payload, including reference array elements.
     fn emitUnionPayloadRead(self: *Generator, cas: ir.UnionCase, access: []const u8) !void {
-        if (cas.dimensions.len > 0) try self.emitDeserializeArray(cas.type_ref, access, cas.dimensions, "", 0) else try self.emitDeserializeForTypeRef(cas.type_ref, access, "");
+        const fallback = try self.defaultForMember(cas.type_ref, cas.dimensions);
+        defer self.alloc.free(fallback);
+        try self.emitContainedRead(cas.type_ref, cas.dimensions, "", access, "", cas.annotations.try_construct, fallback);
+    }
+
+    /// Reads union `u`'s discriminator: under `@try_construct(USE_DEFAULT)`
+    /// an enumerator its enum doesn't name becomes the default one, whose
+    /// arm then reads the writer's (XTypes 1.3 §7.3.1.2.1.12.5).
+    fn emitDiscRead(self: *Generator, u: *const ir.Union) !void {
+        self.tc_enum_default = u.discriminant_try_construct == .use_default;
+        defer self.tc_enum_default = false;
+        try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
     }
 
     fn emitUnionPayloadDefault(self: *Generator, cas: ir.UnionCase, prefix: []const u8) !void {
@@ -1189,7 +1206,7 @@ const Generator = struct {
             try self.write("if (_memberId == 0) {\nif (_seenDisc) throw new IllegalArgumentException(\"duplicate union discriminator\");\n");
             self.depth += 1;
             // Read discriminant
-            try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
+            try self.emitDiscRead(u);
             try self.ind();
             try self.write("_seenDisc=true; if (!io.zidl.cdr.Cdr.memberComplete(_buf, _xcdrVersion, _memberEnd)) throw new IllegalArgumentException(\"invalid discriminator length\");\n");
             self.depth -= 1;
@@ -1242,7 +1259,7 @@ const Generator = struct {
         } else {
             if (appendable) try self.emitAppendableReadBegin();
             // Read discriminant
-            try self.emitDeserializeForTypeRef(u.discriminant, "_out._discriminator", "");
+            try self.emitDiscRead(u);
             for (u.cases) |cas| {
                 const condition = try self.unionCaseCondition(u, cas, "_out._discriminator");
                 defer self.alloc.free(condition);
@@ -1260,6 +1277,51 @@ const Generator = struct {
         }
         try self.ind();
         try self.write("return _out;\n");
+        self.depth -= 1;
+        try self.ind();
+        try self.write("}\n");
+        try self.emitUnionSkip(u, mutable, appendable);
+    }
+
+    /// A union's structural skip: its frame when it has one, else the
+    /// discriminator and the arm it selects, without bound checks, which
+    /// decoding does (and `@try_construct` contains).
+    fn emitUnionSkip(self: *Generator, u: *const ir.Union, mutable: bool, appendable: bool) !void {
+        try self.write("\n");
+        try self.ind();
+        try self.write("/** Structural traversal only; success is not sample admission. */\n");
+        try self.ind();
+        try self.write("public static void skip(java.nio.ByteBuffer _buf, int _cdrBase, int _xcdrVersion) {\n");
+        self.depth += 1;
+        try self.ind();
+        try self.write("_buf.order(java.nio.ByteOrder.LITTLE_ENDIAN);\n");
+        if (mutable) {
+            try self.ind();
+            try self.write("io.zidl.cdr.Cdr.skipMutable(_buf, _cdrBase, _xcdrVersion);\n");
+        } else {
+            if (appendable) {
+                try self.ind();
+                try self.write("if (_xcdrVersion == 2) { _buf.position(_cdrReadFrameEnd(_buf, _cdrBase)); return; }\n");
+            }
+            const disc_java = try self.typeRefToJava(u.discriminant, &.{});
+            defer self.alloc.free(disc_java);
+            const disc_default = try self.defaultForTypeRef(u.discriminant);
+            defer self.alloc.free(disc_default);
+            try self.ind();
+            try self.print("{s} _d = {s};\n", .{ disc_java, disc_default });
+            self.tc_enum_default = u.discriminant_try_construct == .use_default;
+            try self.emitDeserializeForTypeRef(u.discriminant, "_d", "");
+            self.tc_enum_default = false;
+            for (u.cases) |cas| {
+                const condition = try self.unionCaseCondition(u, cas, "_d");
+                defer self.alloc.free(condition);
+                try self.ind();
+                try self.print("if ({s}) {{\n", .{condition});
+                if (cas.dimensions.len > 0) try self.emitSkipArray(cas.type_ref, cas.dimensions, "    ", 0) else try self.emitSkipForTypeRef(cas.type_ref, "    ");
+                try self.ind();
+                try self.write("}\n");
+            }
+        }
         self.depth -= 1;
         try self.ind();
         try self.write("}\n");
@@ -2010,7 +2072,7 @@ const Generator = struct {
         defer self.alloc.free(ty);
         try self.ind();
         try self.print("{s}{{ {s} _memberValue = {s}.get_{s}();\n", .{ extra, ty, out_var, m.name });
-        if (m.dimensions.len != 0) try self.emitDeserializeArray(m.type_ref, "_memberValue", m.dimensions, extra, 0) else try self.emitDeserializeForTypeRef(m.type_ref, "_memberValue", extra);
+        try self.emitMemberContainedRead(m, "", "_memberValue", extra);
         try self.ind();
         try self.print("{s}{s}.set_{s}(_memberValue); }}\n", .{ extra, out_var, m.name });
     }
@@ -2541,13 +2603,57 @@ const Generator = struct {
         out_var: []const u8,
         extra: []const u8,
     ) anyerror!void {
-        const out_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ out_var, m.name });
+        try self.emitMemberContainedRead(m, out_var, m.name, extra);
+    }
+
+    /// Reads member `m` into `{prefix}.{name}` (or `name` alone when
+    /// `prefix` is empty) as its `@try_construct` has it.
+    fn emitMemberContainedRead(self: *Generator, m: ir.StructMember, prefix: []const u8, name: []const u8, extra: []const u8) anyerror!void {
+        const dot_prefix = if (prefix.len == 0) try self.alloc.dupe(u8, "") else try std.fmt.allocPrint(self.alloc, "{s}.", .{prefix});
+        defer self.alloc.free(dot_prefix);
+        const fallback = try self.memberDefault(m);
+        defer self.alloc.free(fallback);
+        try self.emitContainedRead(m.type_ref, m.dimensions, dot_prefix, name, extra, m.annotations.try_construct, fallback);
+    }
+
+    /// Reads a value into `{prefix}{name}` as its `@try_construct` `kind` has
+    /// it. TRIM cuts a string, sequence or map to its bound. USE_DEFAULT
+    /// catches `io.zidl.cdr.CdrCannotConstructException`, rewinds, sets the
+    /// value to `fallback` and skips its data. Other failures, and
+    /// DISCARD's, fail the read.
+    fn emitContainedRead(self: *Generator, tr: ir.TypeRef, dims: []const u64, prefix: []const u8, name: []const u8, extra: []const u8, kind: ir.TryConstruct, fallback: []const u8) anyerror!void {
+        const out_expr = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ prefix, name });
         defer self.alloc.free(out_expr);
-        if (m.dimensions.len > 0) {
-            try self.emitDeserializeArray(m.type_ref, out_expr, m.dimensions, extra, 0);
-        } else {
-            try self.emitDeserializeForTypeRef(m.type_ref, out_expr, extra);
+        if (kind != .use_default) {
+            self.tc_trim = kind == .trim;
+            defer self.tc_trim = false;
+            if (dims.len > 0) return self.emitDeserializeArray(tr, out_expr, dims, extra, 0);
+            return self.emitDeserializeForTypeRef(tr, out_expr, extra);
         }
+        const id = self.tc_count;
+        self.tc_count += 1;
+        const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
+        defer self.alloc.free(inner);
+        try self.ind();
+        try self.print("{s}{{ int _tcPos{d} = _buf.position(), _tcLimit{d} = _buf.limit(), _tcBase{d} = _cdrBase;\n", .{ extra, id, id, id });
+        try self.ind();
+        try self.print("{s}try {{\n", .{extra});
+        if (dims.len > 0) try self.emitDeserializeArray(tr, out_expr, dims, inner, 0) else try self.emitDeserializeForTypeRef(tr, out_expr, inner);
+        try self.ind();
+        try self.print("{s}}} catch (io.zidl.cdr.CdrCannotConstructException _tcE{d}) {{\n", .{ extra, id });
+        try self.ind();
+        try self.print("{s}_buf.limit(_tcLimit{d}); _buf.position(_tcPos{d}); _cdrBase = _tcBase{d};\n", .{ inner, id, id, id });
+        try self.ind();
+        try self.print("{s}{s} = {s};\n", .{ inner, out_expr, fallback });
+        if (!std.mem.eql(u8, fallback, "null")) {
+            const saved = self.depth;
+            self.depth += 1;
+            try self.emitArrayElementDefaults(tr, dims, prefix, name);
+            self.depth = saved;
+        }
+        if (dims.len > 0) try self.emitSkipArray(tr, dims, inner, 0) else try self.emitSkipForTypeRef(tr, inner);
+        try self.ind();
+        try self.print("{s}}} }}\n", .{extra});
     }
 
     fn emitMemberDeserializeKey(
@@ -2556,29 +2662,19 @@ const Generator = struct {
         out_var: []const u8,
         extra: []const u8,
     ) anyerror!void {
-        const out_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ out_var, m.name });
-        defer self.alloc.free(out_expr);
         if (m.annotations.is_optional) {
             try self.openOptionalRead(m, extra);
             try self.ind();
             try self.print("{s}  if (_optScope.present) {{\n", .{extra});
             const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
             defer self.alloc.free(inner);
-            if (m.dimensions.len > 0) {
-                try self.emitDeserializeArray(m.type_ref, out_expr, m.dimensions, inner, 0);
-            } else {
-                try self.emitDeserializeForTypeRef(m.type_ref, out_expr, inner);
-            }
+            try self.emitMemberContainedRead(m, out_var, m.name, inner);
             try self.ind();
-            try self.print("{s}  }} else {{ {s} = null; }}\n", .{ extra, out_expr });
+            try self.print("{s}  }} else {{ {s}.{s} = null; }}\n", .{ extra, out_var, m.name });
             try self.closeOptionalRead(extra);
             return;
         }
-        if (m.dimensions.len > 0) {
-            try self.emitDeserializeArray(m.type_ref, out_expr, m.dimensions, extra, 0);
-        } else {
-            try self.emitDeserializeForTypeRef(m.type_ref, out_expr, extra);
-        }
+        try self.emitMemberContainedRead(m, out_var, m.name, extra);
     }
 
     fn emitMemberDeserializePresent(
@@ -2587,13 +2683,7 @@ const Generator = struct {
         out_var: []const u8,
         extra: []const u8,
     ) anyerror!void {
-        const out_expr = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ out_var, m.name });
-        defer self.alloc.free(out_expr);
-        if (m.dimensions.len > 0) {
-            try self.emitDeserializeArray(m.type_ref, out_expr, m.dimensions, extra, 0);
-        } else {
-            try self.emitDeserializeForTypeRef(m.type_ref, out_expr, extra);
-        }
+        try self.emitMemberContainedRead(m, out_var, m.name, extra);
     }
 
     fn emitMemberSkip(self: *Generator, m: ir.StructMember, extra: []const u8) anyerror!void {
@@ -2744,7 +2834,9 @@ const Generator = struct {
                 const window = try self.openCollectionReadWindow(!cdr_skip.isPrimitiveElement(seq.element.*), extra);
                 try self.ind();
                 try self.print("{s}{{\n", .{extra});
-                try self.emitCollectionCount(n, seq.bound, extra);
+                // Skipping is structural: it doesn't check bounds, which decoding
+                // does (and `@try_construct` contains).
+                try self.emitCollectionCount(n, null, extra);
                 if (cdr_skip.copyBulkBase(seq.element.*) == .long_double) {
                     try self.ind();
                     try self.print("{s}  if ({s} > 0) {{ ", .{ extra, n });
@@ -2773,7 +2865,7 @@ const Generator = struct {
                 const window = try self.openCollectionReadWindow(!(cdr_skip.isPrimitiveElement(m.key.*) and cdr_skip.isPrimitiveElement(m.value.*)), extra);
                 try self.ind();
                 try self.print("{s}{{\n", .{extra});
-                try self.emitCollectionCount(n, m.bound, extra);
+                try self.emitCollectionCount(n, null, extra);
                 try self.ind();
                 try self.print("{s}  for (int {s} = 0; {s} < {s}; {s}++) {{\n", .{ extra, i, i, n, i });
                 const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
@@ -2806,13 +2898,13 @@ const Generator = struct {
                         try self.emitSkipForTypeRef(t.type_ref, extra);
                     }
                 },
-                .struct_ => {
+                .struct_, .union_ => {
                     const qname = try self.qualNameToJava(ir.typeDeclQualifiedName(td));
                     defer self.alloc.free(qname);
                     try self.ind();
                     try self.print("{s}{s}.skip(_buf, _cdrBase, _xcdrVersion);\n", .{ extra, qname });
                 },
-                .union_, .bitset => {
+                .bitset => {
                     const qname = try self.qualNameToJava(ir.typeDeclQualifiedName(td));
                     defer self.alloc.free(qname);
                     try self.ind();
@@ -3032,6 +3124,11 @@ const Generator = struct {
         out_expr: []const u8,
         extra: []const u8,
     ) anyerror!void {
+        // `@try_construct(TRIM)` applies to this value, not to its elements.
+        const trim = self.tc_trim;
+        self.tc_trim = false;
+        const enum_default = self.tc_enum_default;
+        self.tc_enum_default = false;
         if (self.wire_key and tr == .named and tr.named == .struct_) {
             const qname = try self.qualNameToJava(ir.typeDeclQualifiedName(tr.named));
             defer self.alloc.free(qname);
@@ -3051,7 +3148,9 @@ const Generator = struct {
                 try self.print("{s}{{ String _wide = _cdrReadWstring(_buf, _cdrBase);\n", .{extra});
                 if (javaStringBound(bound)) |n| {
                     try self.ind();
-                    try self.print("{s}  if (_wide.length() > {d}) throw new IllegalArgumentException(\"wide string exceeds bound\");\n", .{ extra, n });
+                    if (trim) {
+                        try self.print("{s}  _wide = io.zidl.cdr.Cdr.trimUtf16(_wide, {d});\n", .{ extra, n });
+                    } else try self.print("{s}  if (_wide.length() > {d}) throw new io.zidl.cdr.CdrCannotConstructException(\"wide string exceeds bound\");\n", .{ extra, n });
                 }
                 try self.ind();
                 try self.print("{s}  {s} = _wide; }}\n", .{ extra, out_expr });
@@ -3059,7 +3158,9 @@ const Generator = struct {
             .string => |bound| {
                 try self.ind();
                 if (javaStringBound(bound)) |n| {
-                    try self.print("{s}{s} = _cdrReadString(_buf, _cdrBase, {d});\n", .{ extra, out_expr, n });
+                    if (trim) {
+                        try self.print("{s}{s} = io.zidl.cdr.Cdr.readStringTrimmed(_buf, _cdrBase, {d});\n", .{ extra, out_expr, n });
+                    } else try self.print("{s}{s} = _cdrReadString(_buf, _cdrBase, {d});\n", .{ extra, out_expr, n });
                 } else try self.print(
                     "{s}{s} = _cdrReadString(_buf, _cdrBase);\n",
                     .{ extra, out_expr },
@@ -3075,13 +3176,25 @@ const Generator = struct {
                 defer self.alloc.free(i_var);
 
                 const collection_window = try self.openCollectionReadWindow(!cdr_skip.isPrimitiveElement(seq.element.*), extra);
-                try self.emitCollectionCount(n_var, seq.bound, extra);
+                // TRIM keeps the first `bound` elements, then skips the rest.
+                const keep_bound: ?u64 = if (trim) seq.bound else null;
+                try self.emitCollectionCount(n_var, if (keep_bound != null) null else seq.bound, extra);
+                const wire_var = try std.fmt.allocPrint(self.alloc, "_w_{s}", .{safe_name});
+                defer self.alloc.free(wire_var);
+                if (keep_bound) |kb| {
+                    try self.ind();
+                    try self.print("{s}int {s} = {s}; {s} = Math.min({s}, {d});\n", .{ extra, wire_var, n_var, n_var, n_var, @min(kb, 0x7FFFFFFF) });
+                }
 
                 if (cdr_skip.copyBulkBase(seq.element.*) == .long_double) {
                     try self.ind();
                     try self.print("{s}if ({s} > 0) {{ ", .{ extra, n_var });
                     try self.writeAlignCall(.long_double, "");
                     try self.print("{s} = io.zidl.cdr.Cdr.readF128List(_buf, {s}); }} else {{ {s} = new java.util.ArrayList<>(); }}\n", .{ out_expr, n_var, out_expr });
+                    if (keep_bound != null) {
+                        try self.ind();
+                        try self.print("{s}if ({s} > {s}) io.zidl.cdr.Cdr.skipF128Array(_buf, {s} - {s});\n", .{ extra, wire_var, n_var, wire_var, n_var });
+                    }
                 } else {
                     // Determine the element type for the new ArrayList
                     const list_elem = try self.typeRefToJavaElem(seq.element.*);
@@ -3099,10 +3212,21 @@ const Generator = struct {
                     const inner = try std.fmt.allocPrint(self.alloc, "{s}    ", .{extra});
                     defer self.alloc.free(inner);
                     self.coll_depth += 1;
-                    try self.emitSequenceElemDeserialize(seq.element.*, out_expr, inner);
+                    if (seq.element_try_construct == .discard) {
+                        try self.emitSequenceElemDeserialize(seq.element.*, out_expr, inner);
+                    } else try self.emitContainedElement(seq.element.*, out_expr, inner, seq.element_try_construct);
                     self.coll_depth -= 1;
                     try self.ind();
                     try self.print("{s}}}\n", .{extra});
+                    if (keep_bound != null) {
+                        try self.ind();
+                        try self.print("{s}for (int {s} = {s}; {s} < {s}; {s}++) {{\n", .{ extra, i_var, n_var, i_var, wire_var, i_var });
+                        self.coll_depth += 1;
+                        try self.emitSkipForTypeRef(seq.element.*, inner);
+                        self.coll_depth -= 1;
+                        try self.ind();
+                        try self.print("{s}}}\n", .{extra});
+                    }
                 }
                 try self.closeCollectionReadWindow(collection_window, extra);
             },
@@ -3112,7 +3236,11 @@ const Generator = struct {
                     defer self.alloc.free(e_java);
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(e.annotations), extra);
-                    try self.print("{s} = {s}.valueOf({s});\n", .{ out_expr, e_java, enumIntExpr(e.annotations) });
+                    if (enum_default) {
+                        const dflt = try self.defaultForTypeRef(tr);
+                        defer self.alloc.free(dflt);
+                        try self.print("{s} = io.zidl.cdr.Cdr.knownEnumeratorOr({s}::valueOf, {s}, {s});\n", .{ out_expr, e_java, enumIntExpr(e.annotations), dflt });
+                    } else try self.print("{s} = io.zidl.cdr.Cdr.knownEnumerator({s}::valueOf, {s});\n", .{ out_expr, e_java, enumIntExpr(e.annotations) });
                 },
                 .bitmask => |bm| {
                     try self.ind();
@@ -3124,6 +3252,8 @@ const Generator = struct {
                     if (t.dimensions.len > 0) {
                         try self.emitDeserializeArray(t.type_ref, out_expr, t.dimensions, extra, 0);
                     } else {
+                        self.tc_trim = trim;
+                        self.tc_enum_default = enum_default;
                         try self.emitDeserializeForTypeRef(t.type_ref, out_expr, extra);
                     }
                 },
@@ -3173,7 +3303,15 @@ const Generator = struct {
                 const val_elem = try self.typeRefToJavaElem(m.value.*);
                 defer self.alloc.free(val_elem);
                 const window = try self.openCollectionReadWindow(!(cdr_skip.isPrimitiveElement(m.key.*) and cdr_skip.isPrimitiveElement(m.value.*)), extra);
-                try self.emitCollectionCount(n_var, m.bound, extra);
+                // TRIM keeps the first `bound` entries, then skips the rest.
+                const map_trim = trim and m.bound != null;
+                try self.emitCollectionCount(n_var, if (map_trim) null else m.bound, extra);
+                const wire_var = try std.fmt.allocPrint(self.alloc, "_mw_{s}", .{safe_name});
+                defer self.alloc.free(wire_var);
+                if (map_trim) {
+                    try self.ind();
+                    try self.print("{s}int {s} = {s}; {s} = Math.min({s}, {d});\n", .{ extra, wire_var, n_var, n_var, n_var, @min(m.bound.?, 0x7FFFFFFF) });
+                }
                 try self.ind();
                 try self.print("{s}{s} = new java.util.LinkedHashMap<>();\n", .{ extra, out_expr });
                 try self.ind();
@@ -3183,15 +3321,33 @@ const Generator = struct {
                 try self.ind();
                 try self.print("{s}{s} {s};\n", .{ inner, key_elem, k_var });
                 try self.emitDeserializeForTypeRef(m.key.*, k_var, inner);
+                // A key it can't construct fails the map whatever its own
+                // @try_construct (XTypes 1.3 Table 18); a value's contains.
                 try self.ind();
                 try self.print("{s}{s} {s};\n", .{ inner, val_elem, v_var });
-                try self.emitDeserializeForTypeRef(m.value.*, v_var, inner);
+                if (m.value_try_construct == .discard) {
+                    try self.emitDeserializeForTypeRef(m.value.*, v_var, inner);
+                } else {
+                    const fallback = try self.defaultForTypeRef(m.value.*);
+                    defer self.alloc.free(fallback);
+                    try self.emitContainedRead(m.value.*, &.{}, "", v_var, inner, m.value_try_construct, fallback);
+                }
                 try self.ind();
                 try self.print("{s}if ({s}.containsKey({s})) throw new IllegalArgumentException(\"duplicate map key\");\n", .{ inner, out_expr, k_var });
                 try self.ind();
                 try self.print("{s}{s}.put({s}, {s});\n", .{ inner, out_expr, k_var, v_var });
                 try self.ind();
                 try self.print("{s}}}\n", .{extra});
+                if (map_trim) {
+                    try self.ind();
+                    try self.print("{s}for (int {s} = {s}; {s} < {s}; {s}++) {{\n", .{ extra, i_var, n_var, i_var, wire_var, i_var });
+                    self.coll_depth += 1;
+                    try self.emitSkipForTypeRef(m.key.*, inner);
+                    try self.emitSkipForTypeRef(m.value.*, inner);
+                    self.coll_depth -= 1;
+                    try self.ind();
+                    try self.print("{s}}}\n", .{extra});
+                }
                 try self.closeCollectionReadWindow(window, extra);
             },
         }
@@ -3235,7 +3391,7 @@ const Generator = struct {
                     defer self.alloc.free(e_java);
                     try self.ind();
                     try self.writeAlignCall(enumWireBase(e.annotations), extra);
-                    try self.print("{s}.add({s}.valueOf({s}));\n", .{ seq_expr, e_java, enumIntExpr(e.annotations) });
+                    try self.print("{s}.add(io.zidl.cdr.Cdr.knownEnumerator({s}::valueOf, {s}));\n", .{ seq_expr, e_java, enumIntExpr(e.annotations) });
                 },
                 .bitmask => |bm| {
                     try self.ind();
@@ -3262,6 +3418,23 @@ const Generator = struct {
             },
             else => try self.emitSequenceElemDeserializeViaTemp(elem_tr, seq_expr, extra),
         }
+    }
+
+    /// A sequence element under its `@try_construct`: decoded into a
+    /// temporary (its type's default when USE_DEFAULT contains a failure),
+    /// then added.
+    fn emitContainedElement(self: *Generator, elem_tr: ir.TypeRef, seq_expr: []const u8, extra: []const u8, kind: ir.TryConstruct) anyerror!void {
+        const ev = try self.collName("_ev");
+        defer self.alloc.free(ev);
+        const elem_java = try self.typeRefToJavaElem(elem_tr);
+        defer self.alloc.free(elem_java);
+        const dflt = try self.defaultForTypeRef(elem_tr);
+        defer self.alloc.free(dflt);
+        try self.ind();
+        try self.print("{s}{s} {s} = {s};\n", .{ extra, elem_java, ev, dflt });
+        try self.emitContainedRead(elem_tr, &.{}, "", ev, extra, kind, dflt);
+        try self.ind();
+        try self.print("{s}{s}.add({s});\n", .{ extra, seq_expr, ev });
     }
 
     /// Decode a sequence element of any kind (nested sequence, array typedef,
@@ -9461,7 +9634,7 @@ fn generateCdrUtils(
     gen.depth = 1;
     try gen.emitKeyAlignmentHelper("public");
     try gen.emitWideStringHelpers("public");
-    try gen.write("    static { io.zidl.cdr.Cdr.requireApi(2); }\n");
+    try gen.write("    static { io.zidl.cdr.Cdr.requireApi(6); }\n");
     try gen.write("    public static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }\n");
     try gen.emitStringHelpers("public");
     try gen.emitFrameHelpers("public");
@@ -10402,7 +10575,7 @@ test "java: CDR enum field" {
     try testGen(alloc,
         \\enum Color { RED, GREEN, BLUE };
         \\struct S { Color c; };
-    , "test", "_out.c = Color.valueOf((int) _buf.getInt());");
+    , "test", "_out.c = io.zidl.cdr.Cdr.knownEnumerator(Color::valueOf, (int) _buf.getInt());");
 }
 
 test "java: decoding keeps named bitmask bits; string<N> is bounded both ways" {
@@ -10422,7 +10595,7 @@ test "java: an 8-byte enum value past int's range names no enumerator" {
     try testGen(testing.allocator,
         \\@bit_bound(64) enum Wide { A, B };
         \\struct S { Wide e; };
-    , "test", "_out.e = Wide.valueOf((int) Math.max(-1L, Math.min(_buf.getLong(), (long) Integer.MAX_VALUE)));");
+    , "test", "_out.e = io.zidl.cdr.Cdr.knownEnumerator(Wide::valueOf, (int) Math.max(-1L, Math.min(_buf.getLong(), (long) Integer.MAX_VALUE)));");
 }
 
 test "java: string bounds past int's range need no check" {
@@ -10449,7 +10622,7 @@ test "java: CDR enum and bitmask wire width follows @bit_bound" {
         \\struct S { Small e; Flags f; Wide w; sequence<Flags> fs; };
     ;
     try testGen(alloc, idl, "test", "_buf.put((byte)(int)(this.e.getValue()));");
-    try testGen(alloc, idl, "test", "_out.e = Small.valueOf((int) (_buf.get() & 0xFF));");
+    try testGen(alloc, idl, "test", "_out.e = io.zidl.cdr.Cdr.knownEnumerator(Small::valueOf, (int) (_buf.get() & 0xFF));");
     try testGen(alloc, idl, "test", "_buf.put((byte)(int)(this.f));");
     try testGen(alloc, idl, "test", "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this.w));");
     try testGen(alloc, idl, "test", "_out.fs.add((int) ((_buf.get() & 0xFF) & 0x3L));");
@@ -12062,7 +12235,7 @@ test "java: nested and array-typedef sequence elements, enum elements, array typ
     // Elements that are collections decode through a temporary.
     try testGen(alloc, idl, "test", "java.util.List<Integer> _ev1 = new java.util.ArrayList<>();");
     try testGen(alloc, idl, "test", "int[] _ev1 = new int[3];");
-    try testGen(alloc, idl, "test", "_out.c.add(Color.valueOf((int) _buf.getInt()));");
+    try testGen(alloc, idl, "test", "_out.c.add(io.zidl.cdr.Cdr.knownEnumerator(Color::valueOf, (int) _buf.getInt()));");
     // An array of an array typedef is one multi-dimensional array.
     try testGen(alloc, idl, "test", "new int[2][3]");
 }
@@ -12720,9 +12893,9 @@ test "java: union char, wchar, and bit-bound enum discriminators use exact wire 
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(char)this._discriminator);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(char)this._discriminator);") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_buf.put((byte)(int)(this._discriminator.getValue()));") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = DiscWidth.E8.valueOf((int) (_buf.get() & 0xFF));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_out._discriminator = io.zidl.cdr.Cdr.knownEnumerator(DiscWidth.E8::valueOf, (int) (_buf.get() & 0xFF));") != null);
     try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _buf.putShort((short)(int)(this._discriminator.getValue()));") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _out._discriminator = DiscWidth.E16.valueOf((int) (_buf.getShort() & 0xFFFF));") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "_cdrAlign(_buf, _cdrBase, 2); _out._discriminator = io.zidl.cdr.Cdr.knownEnumerator(DiscWidth.E16::valueOf, (int) (_buf.getShort() & 0xFFFF));") != null);
 }
 
 test "java: boxed char and wchar unbox before narrowing casts in serialization" {
