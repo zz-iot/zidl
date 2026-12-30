@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 
 /** Stateless Java CDR buffer operations. Byte order belongs to the caller. */
 public final class Cdr {
-    public static final int API_LEVEL = 5;
+    public static final int API_LEVEL = 6;
 
     /** Initialize an array of binary128 fields to positive zero. */
     public static <T> T[] zeroF128Array(T[] array) {
@@ -182,6 +182,58 @@ public final class Cdr {
         return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /** {@code string<N>}: a reader can't construct a longer value. */
+    public static String readString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {
+        int _end = stringEnd(_buf, _cdrBase);
+        if (_end - _buf.position() - 1 > _bound) throw new CdrCannotConstructException("string exceeds bound");
+        byte[] _bytes = new byte[_end - _buf.position() - 1];
+        _buf.get(_bytes); _buf.position(_end);
+        return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * {@code @try_construct(TRIM)} (XTypes 1.3 Table 11): the string cut to at
+     * most {@code _bound} UTF-8 bytes, before a character it would split.
+     */
+    public static String readStringTrimmed(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) {
+        int _end = stringEnd(_buf, _cdrBase);
+        int _start = _buf.position();
+        int _len = _end - _start - 1;
+        if (_len > _bound) {
+            _len = _bound;
+            while (_len > 0 && (_buf.get(_start + _len) & 0xC0) == 0x80) _len--;
+        }
+        byte[] _bytes = new byte[_len];
+        _buf.get(_bytes); _buf.position(_end);
+        return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** The enumerator {@code valueOf} gives for {@code v}; one it doesn't name can't be constructed. */
+    public static <E> E knownEnumerator(java.util.function.IntFunction<E> valueOf, int v) {
+        try {
+            return valueOf.apply(v);
+        } catch (RuntimeException unknown) {
+            throw new CdrCannotConstructException("no enumerator has value " + v);
+        }
+    }
+
+    /** {@code @try_construct(USE_DEFAULT)} discriminator: an unknown value becomes {@code fallback}. */
+    public static <E> E knownEnumeratorOr(java.util.function.IntFunction<E> valueOf, int v, E fallback) {
+        try {
+            return valueOf.apply(v);
+        } catch (RuntimeException unknown) {
+            return fallback;
+        }
+    }
+
+    /** A wide string cut to at most {@code bound} UTF-16 units, before a surrogate pair it would split. */
+    public static String trimUtf16(String s, int bound) {
+        if (s.length() <= bound) return s;
+        int keep = bound;
+        if (keep > 0 && Character.isLowSurrogate(s.charAt(keep)) && Character.isHighSurrogate(s.charAt(keep - 1))) keep--;
+        return s.substring(0, keep);
+    }
+
     public static void skipString(java.nio.ByteBuffer _buf, int _cdrBase) {
         _buf.position(stringEnd(_buf, _cdrBase));
     }
@@ -267,7 +319,8 @@ public final class Cdr {
         if (_buf.remaining() < _pad || _buf.remaining() - _pad < 4) throw new java.nio.BufferUnderflowException();
         _buf.position(_buf.position() + _pad);
         long _count = Integer.toUnsignedLong(_buf.getInt());
-        if (_count > _bound) throw new IllegalArgumentException("CDR collection count exceeds Java or IDL bound");
+        if (_count > Integer.MAX_VALUE) throw new IllegalArgumentException("CDR collection count exceeds Java's int range");
+        if (_count > _bound) throw new CdrCannotConstructException("CDR collection count exceeds IDL bound");
         return (int)_count;
     }
 

@@ -15,7 +15,13 @@ public class CollectionTest {
             reject("Numbers", method, FrameTest.wire(-1, 11), IllegalArgumentException.class, 4);
             reject("Numbers", method, ByteBuffer.allocate(3), BufferUnderflowException.class, 0);
             reject("Numbers", method, FrameTest.wire(Integer.MAX_VALUE), BufferUnderflowException.class, 4);
-            reject("Bounded", method, FrameTest.wire(3, 7, 8, 9), IllegalArgumentException.class, 4);
+            // Over the bound, a decoder can't construct the value (XTypes 1.3
+            // Table 18); a skip, and a selected decode that leaves the
+            // member out, are structural and cross it.
+            if (method.equals("skip") || method.equals("deserializeSelected")) {
+                ByteBuffer over = FrameTest.wire(3, 7, 8, 9);
+                FrameTest.call("Bounded", method, over, 0, 2); FrameTest.check(!over.hasRemaining());
+            } else reject("Bounded", method, FrameTest.wire(3, 7, 8, 9), io.zidl.cdr.CdrCannotConstructException.class, 4);
             reject("Words", method, FrameTest.wire(4, 1, 1, 0, 11), BufferUnderflowException.class, 8);
             reject("Words", method, FrameTest.wire(-1, 1), BufferUnderflowException.class, 4);
             reject("WordArray", method, FrameTest.wire(0, 1, 0, 11), BufferUnderflowException.class, 4);
@@ -23,7 +29,7 @@ public class CollectionTest {
         for (String method : new String[]{"deserializeFrom", "skip"}) {
             reject("Dict", method, FrameTest.wire(8, 1, 1, 0, 11), BufferUnderflowException.class, 12);
             reject("BoundedMap", method, FrameTest.wire(-1), IllegalArgumentException.class, 4);
-            reject("BoundedMap", method, FrameTest.wire(3), IllegalArgumentException.class, 4);
+            reject("BoundedMap", method, FrameTest.wire(3), method.equals("skip") ? BufferUnderflowException.class : io.zidl.cdr.CdrCannotConstructException.class, 4);
             reject("Dict", method, FrameTest.wire(4, Integer.MAX_VALUE), BufferUnderflowException.class, 8);
             reject("Dict", method, FrameTest.wire(16, Integer.MAX_VALUE, 1, 0, 7, 11), BufferUnderflowException.class, 20);
             reject("NestedValues", method, FrameTest.wire(8, 1, Integer.MAX_VALUE), BufferUnderflowException.class, 12);

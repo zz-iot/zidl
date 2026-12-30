@@ -63,14 +63,45 @@ public final class CdrTest {
         check(Cdr.detectXcdr(new byte[]{0, 3, 0, 0}) == 1);
     }
 
+    /** {@code @try_construct(TRIM)} keeps whole characters; bounds can't construct. */
+    private static void tryConstruct() {
+        ByteBuffer b = ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putInt(5).put(new byte[]{'a', 'b', (byte) 0xc3, (byte) 0xa9, 0});
+        b.flip();
+        check(Cdr.readStringTrimmed(b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN), 0, 3).equals("ab"));
+        check(Cdr.readStringTrimmed(b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN), 0, 8).equals("ab\u00e9"));
+        check(Cdr.readString(b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN), 0, 4).equals("ab\u00e9"));
+        try { Cdr.readString(b.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN), 0, 3); throw new AssertionError("over bound"); }
+        catch (CdrCannotConstructException expected) { }
+        check(Cdr.trimUtf16("a\ud83d\ude00", 2).equals("a"));
+        check(Cdr.trimUtf16("abc", 2).equals("ab"));
+        check(Cdr.trimUtf16("a", 2).equals("a"));
+        java.util.function.IntFunction<String> named = v -> { if (v != 1) throw new RuntimeException("unknown"); return "one"; };
+        check(Cdr.knownEnumerator(named, 1).equals("one"));
+        check(Cdr.knownEnumeratorOr(named, 2, "fallback").equals("fallback"));
+        try { Cdr.knownEnumerator(named, 2); throw new AssertionError("unknown enumerator"); }
+        catch (CdrCannotConstructException expected) { }
+        ByteBuffer c = ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        c.putInt(3).flip();
+        try { Cdr.readCount(c, 0, 2); throw new AssertionError("over bound"); }
+        catch (CdrCannotConstructException expected) { }
+        ByteBuffer huge = ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        huge.putInt(-1).flip();
+        try { Cdr.readCount(huge, 0, Integer.MAX_VALUE); throw new AssertionError("over int range"); }
+        catch (CdrCannotConstructException wrong) { throw new AssertionError("int range is not a type bound"); }
+        catch (IllegalArgumentException expected) { }
+    }
+
     public static void main(String[] args) {
         Cdr.requireApi(1);
         Cdr.requireApi(2);
         Cdr.requireApi(3);
         Cdr.requireApi(4);
         Cdr.requireApi(5);
-        try { Cdr.requireApi(6); throw new AssertionError("accepted newer API"); }
-        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 5")); }
+        Cdr.requireApi(6);
+        try { Cdr.requireApi(7); throw new AssertionError("accepted newer API"); }
+        catch (LinkageError error) { check(error.getMessage().contains("runtime provides 6")); }
+        tryConstruct();
         check(Cdr.payloadEnd(new byte[]{0, 1, 0, 3, 1, 0, 0, 0, 9, 0, 0, 0}) == 9);
         check(Cdr.payloadEnd(new byte[]{0, 1, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0}) == 12);
         check(Cdr.payloadEnd(new byte[]{0, 1, 0, 3, 1, 0, 0, 0, 9}) == 9);
