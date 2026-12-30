@@ -112,17 +112,19 @@ not the start of the buffer. This matches RTPS/Cyclone DDS behavior.
 
 `KeyHashWriter` implements the RTPS key-hash input encoding: key fields serialized
 as PLAIN_CDR2 big-endian. It exposes the same primitive writer API used by
-generated `serializeKey` methods, but it does not retain the whole byte stream.
+generated `serializeKeyHolder` methods, but it does not retain the whole byte stream.
 It keeps the first 16 bytes and streams the complete key into MD5.
 
 ```zig
 var w = zidl_cdr.KeyHashWriter.init();
-try MyStruct.serializeKey(&w, &value);
-const hash: [16]u8 = w.final();
+try MyStruct.serializeKeyHolder(&w, value);
+const hash: [16]u8 = w.finalForType(MyStruct.KEY_HASH_FORCE_MD5);
 ```
 
 `final()` returns the zero-padded serialized key when its length is at most 16
-bytes; otherwise it returns `MD5(serialized_key)`.
+bytes and MD5 otherwise. Generated code uses `finalForType` so a short
+value still uses MD5 when the type has an unbounded key or a maximum
+encoded key size above 16 bytes.
 
 ### Reader
 
@@ -427,16 +429,18 @@ to and from binary32 and binary64. In C++, `ZidlFloat128` also provides
 
 ### Key Hash Helpers
 
-Generated C and C++ `Foo_compute_key_hash` functions serialize keys using a
-`ZidlCdrWriter` configured for XCDR2 big-endian, then call:
+Generated C and C++ `Foo_compute_key_hash` functions stream the canonical
+key holder through `ZidlCdrKeyHash`. The generated code passes the type’s
+size policy to `zidl_cdr_key_hash_finish`. For an already encoded holder,
+the equivalent helper is
 
 ```c
-void zidl_md5(const uint8_t *data, size_t len, uint8_t out[16]);
-void zidl_cdr_compute_key_hash(const uint8_t *serialized_key, size_t len, uint8_t out[16]);
+void zidl_cdr_compute_key_hash_for_type(const uint8_t *data, size_t len,
+                                        bool force_md5, uint8_t out[16]);
 ```
 
-`zidl_cdr_compute_key_hash` applies the RTPS key-hash finalization rule: serialized
-keys at most 16 bytes are zero-padded; longer keys return MD5.
+The shorter `zidl_cdr_compute_key_hash` API only sees the actual byte
+length. It cannot infer that a type requires MD5 even for short values.
 
 ### PL_CDR support
 

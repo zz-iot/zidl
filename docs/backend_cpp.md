@@ -104,15 +104,16 @@ struct MyStruct {
     std::optional<double> opt_val{};
 };
 
-int MyStruct_serialize(ZidlCdrWriter *w, const MyStruct *v);
-int MyStruct_deserialize(ZidlCdrReader *r, MyStruct *v);
+} // namespace MyModule
+
+// The default codec functions use the flattened module and type name.
+int MyModule_MyStruct_serialize(ZidlCdrWriter *w, const ::MyModule::MyStruct *v);
+int MyModule_MyStruct_deserialize(ZidlCdrReader *r, ::MyModule::MyStruct *v);
 
 // For keyed types:
-int MyStruct_serialize_key(ZidlCdrWriter *w, const MyStruct *v);
-int MyStruct_deserialize_key(ZidlCdrReader *r, MyStruct *v);
-int MyStruct_compute_key_hash(const MyStruct *v, uint8_t hash[16]);
-
-} // namespace MyModule
+int MyModule_MyStruct_serialize_key(ZidlCdrWriter *w, const ::MyModule::MyStruct *v);
+int MyModule_MyStruct_deserialize_key(ZidlCdrReader *r, ::MyModule::MyStruct *v);
+int MyModule_MyStruct_compute_key_hash(const ::MyModule::MyStruct *v, uint8_t hash[16]);
 ```
 
 Use `--c-pragma-once` to emit `#pragma once` instead of the default `#ifndef` guards.
