@@ -23,6 +23,7 @@ pub const Extensibility = types.Extensibility;
 pub const TypeAnnotations = types.TypeAnnotations;
 pub const AutoId = types.AutoId;
 pub const MemberAnnotations = types.MemberAnnotations;
+pub const TryConstruct = types.TryConstruct;
 pub const EnumAnnotations = types.EnumAnnotations;
 pub const RawAnnotation = types.RawAnnotation;
 pub const AnnotationParam = types.AnnotationParam;

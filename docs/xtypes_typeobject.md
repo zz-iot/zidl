@@ -403,7 +403,7 @@ built-in annotations only (decision 5 in the TypeObject project; custom annotati
 | `@unit`, `@min`, `@max`, `@range` | `CompleteMemberDetail.ann_builtin` (constant expressions are evaluated; the value kind follows the value: integers → INT32/INT64/UINT64, floats → FLOAT64/FLOAT128, `char`/`wchar` → CHAR8/CHAR16, strings → STRING8/STRING16, an enumerator of the member's enum type → ENUM) |
 | `@hashid` | `ann_builtin.hash_id` (`""` when bare) |
 | `@external` | `IS_EXTERNAL` member flag (minimal too) |
-| `@try_construct` | `TRY_CONSTRUCT` member flag bits (DISCARD 1, USE_DEFAULT 2, TRIM 3) |
+| `@try_construct` | `TRY_CONSTRUCT` bits (DISCARD 1, USE_DEFAULT 2, TRIM 3) in member, collection element, map key and discriminator flags (minimal too); the bare form is USE_DEFAULT |
 
 ---
 

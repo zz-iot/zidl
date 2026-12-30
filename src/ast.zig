@@ -247,6 +247,9 @@ pub const BaseTypeSpec = enum {
 /// Bounded or unbounded sequence<T> (rule 39).
 pub const SequenceType = struct {
     element_type: *TypeSpec,
+    /// Annotations applied to the element (`sequence<@try_construct T>`,
+    /// XTypes 1.3 §7.3.1.2.1.12).
+    element_annotations: []AnnotationAppl = &.{},
     /// null = unbounded sequence<T>
     bound: ?*ConstExpr,
     span: Span,
@@ -275,6 +278,9 @@ pub const FixedPtType = struct {
 pub const MapType = struct {
     key_type: *TypeSpec,
     value_type: *TypeSpec,
+    /// Annotations applied to the key and to the value (XTypes 1.3 §7.3.1.2.1.12).
+    key_annotations: []AnnotationAppl = &.{},
+    value_annotations: []AnnotationAppl = &.{},
     /// null = unbounded map
     bound: ?*ConstExpr,
     span: Span,
@@ -395,6 +401,8 @@ pub const SwitchTypeSpec = union(enum) {
 pub const UnionDef = struct {
     name: []const u8,
     switch_type: SwitchTypeSpec,
+    /// Annotations applied to the discriminator (`switch (@try_construct E)`).
+    switch_annotations: []AnnotationAppl = &.{},
     cases: []UnionCase,
     span: Span,
 };

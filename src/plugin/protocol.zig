@@ -379,6 +379,7 @@ fn writeTypeDecl(dc: DeclContext, jw: *std.json.Stringify, td: ir.TypeDecl) anye
             try writeTypeRef(jw, u.discriminant);
             try jw.objectField("resolved_discriminant");
             try writeTypeRef(jw, ir.resolveAlias(u.discriminant));
+            try fieldStr(jw, "discriminant_try_construct", @tagName(u.discriminant_try_construct));
             try jw.objectField("annotations");
             try writeTypeAnnotations(jw, u.annotations);
             try jw.objectField("cases");
@@ -575,6 +576,7 @@ fn writeTypeRef(jw: *std.json.Stringify, tr: ir.TypeRef) anyerror!void {
             try fieldStr(jw, "kind", "sequence");
             try jw.objectField("element");
             try writeTypeRef(jw, seq.element.*);
+            try fieldStr(jw, "element_try_construct", @tagName(seq.element_try_construct));
             try jw.objectField("bound");
             if (seq.bound) |b| try jw.write(b) else try jw.write(null);
         },
@@ -601,6 +603,8 @@ fn writeTypeRef(jw: *std.json.Stringify, tr: ir.TypeRef) anyerror!void {
             try writeTypeRef(jw, mp.key.*);
             try jw.objectField("value");
             try writeTypeRef(jw, mp.value.*);
+            try fieldStr(jw, "key_try_construct", @tagName(mp.key_try_construct));
+            try fieldStr(jw, "value_try_construct", @tagName(mp.value_try_construct));
             try jw.objectField("bound");
             if (mp.bound) |b| try jw.write(b) else try jw.write(null);
         },
@@ -723,6 +727,7 @@ fn writeMemberAnnotations(jw: *std.json.Stringify, ann: ir.MemberAnnotations, fa
     try jw.objectField("member_id");
     try jw.write(ann.memberId(fallback_id));
     try fieldBool(jw, "must_understand", ann.must_understand);
+    try fieldStr(jw, "try_construct", @tagName(ann.try_construct));
     try jw.objectField("raw");
     try writeRawAnnotations(jw, ann.raw);
     try jw.endObject();
@@ -1044,6 +1049,44 @@ test "parseResponse parses valid response and rejects bad version or duplicates"
         ProtocolError.InvalidJson,
         parseResponse(std.testing.allocator, "{not json"),
     );
+}
+
+test "serializeRequest carries @try_construct on members, elements, keys, values and discriminators" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const parser_mod = @import("../parser.zig");
+    const semantic_mod = @import("../semantic/root.zig");
+    var p = parser_mod.Parser.init(
+        \\enum E { A, B };
+        \\struct S { @try_construct(TRIM) string<4> s; sequence<@try_construct string<4>> q; map<@try_construct(TRIM) string<2>, long> m; };
+        \\union U switch (@try_construct E) { case A: long x; };
+    , aa);
+    var ast_spec = try p.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(aa);
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+    const json_bytes = try serializeRequest(alloc, .{
+        .zidl_version = "0.0.0",
+        .language = "c",
+        .input_stem = "s",
+        .input_path = "s.idl",
+        .options = .{ .input_stem = "s" },
+        .plugin_options = &.{},
+        .core_files = &.{},
+        .spec = &ir_spec,
+    });
+    defer alloc.free(json_bytes);
+    inline for (.{
+        "\"try_construct\":\"trim\"",
+        "\"element_try_construct\":\"use_default\"",
+        "\"key_try_construct\":\"trim\"",
+        "\"value_try_construct\":\"discard\"",
+        "\"discriminant_try_construct\":\"use_default\"",
+        "\"name\":\"try_construct\"",
+    }) |needle| try std.testing.expect(std.mem.indexOf(u8, json_bytes, needle) != null);
 }
 
 test "serializeRequest encodes full IR constructs and inferCoreFiles covers all languages" {

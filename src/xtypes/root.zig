@@ -797,16 +797,13 @@ fn textOf(v: ir.AnnotationParamValue) ?[]const u8 {
     };
 }
 
-/// TRY_CONSTRUCT bits from `@try_construct`; DISCARD when absent.
-fn tryConstruct(raw: []const ir.RawAnnotation) u16 {
-    for (raw) |a| {
-        if (!std.ascii.eqlIgnoreCase(a.name, "try_construct")) continue;
-        const kind = if (param(a, "value", 0)) |p| textOf(p) orelse "DISCARD" else "DISCARD";
-        if (std.ascii.eqlIgnoreCase(kind, "USE_DEFAULT")) return x.TRY_CONSTRUCT2;
-        if (std.ascii.eqlIgnoreCase(kind, "TRIM")) return x.TRY_CONSTRUCT1 | x.TRY_CONSTRUCT2;
-        return x.TRY_CONSTRUCT1;
-    }
-    return x.TRY_CONSTRUCT1;
+/// The TRY_CONSTRUCT bits of a `@try_construct` kind.
+fn tryConstructFlags(kind: ir.TryConstruct) u16 {
+    return switch (kind) {
+        .discard => x.TRY_CONSTRUCT1,
+        .use_default => x.TRY_CONSTRUCT2,
+        .trim => x.TRY_CONSTRUCT1 | x.TRY_CONSTRUCT2,
+    };
 }
 
 // ── TypeIdentifiers ───────────────────────────────────────────────────────────
@@ -879,7 +876,7 @@ fn writeTypeId(reg: *Registry, enc: *Encoder, eq: Equivalence, tr: *const ir.Typ
             const n = s.bound orelse 0;
             try enc.writeU8(a, if (n < 256) x.TI_PLAIN_SEQUENCE_SMALL else x.TI_PLAIN_SEQUENCE_LARGE);
             try enc.writeU8(a, if (fullyDescriptive(s.element.*)) x.EK_BOTH else eq.kind());
-            try enc.writeU16(a, x.TRY_CONSTRUCT_DISCARD);
+            try enc.writeU16(a, tryConstructFlags(s.element_try_construct));
             if (n < 256) try enc.writeU8(a, @intCast(n)) else try enc.writeU32(a, @intCast(n));
             try writeTypeId(reg, enc, eq, s.element, &.{});
         },
@@ -887,10 +884,10 @@ fn writeTypeId(reg: *Registry, enc: *Encoder, eq: Equivalence, tr: *const ir.Typ
             const n = m.bound orelse 0;
             try enc.writeU8(a, if (n < 256) x.TI_PLAIN_MAP_SMALL else x.TI_PLAIN_MAP_LARGE);
             try enc.writeU8(a, if (fullyDescriptive(tr.*)) x.EK_BOTH else eq.kind());
-            try enc.writeU16(a, x.TRY_CONSTRUCT_DISCARD);
+            try enc.writeU16(a, tryConstructFlags(m.value_try_construct));
             if (n < 256) try enc.writeU8(a, @intCast(n)) else try enc.writeU32(a, @intCast(n));
             try writeTypeId(reg, enc, eq, m.value, &.{});
-            try enc.writeU16(a, x.TRY_CONSTRUCT_DISCARD);
+            try enc.writeU16(a, tryConstructFlags(m.key_try_construct));
             try writeTypeId(reg, enc, eq, m.key, &.{});
         },
         .named => |td| try enc.writeIdent(a, reg.entryOf(eq, td).ident),
@@ -941,7 +938,7 @@ fn encodeAnonymous(reg: *Registry, eq: Equivalence, an: Anon) Error![]u8 {
         for (an.dims) |d| try enc.writeU32(a, @intCast(d));
         if (eq == .complete) try writeTypeDetail(reg, &enc, "", &.{});
         enc.patchDheader(header);
-        try writeElement(reg, &enc, eq, an.tr);
+        try writeElement(reg, &enc, eq, an.tr, .discard);
         if (body) |dh| enc.patchDheader(dh);
     } else {
         try enc.writeU8(a, if (an.tr.* == .map) x.TK_MAP else x.TK_SEQUENCE);
@@ -955,10 +952,10 @@ fn encodeAnonymous(reg: *Registry, eq: Equivalence, an: Anon) Error![]u8 {
         if (eq == .complete) try enc.writeU8(a, 0); // detail: absent for anonymous types
         enc.patchDheader(header);
         switch (an.tr.*) {
-            .sequence => |sq| try writeElement(reg, &enc, eq, sq.element),
+            .sequence => |sq| try writeElement(reg, &enc, eq, sq.element, sq.element_try_construct),
             .map => |m| {
-                try writeElement(reg, &enc, eq, m.key);
-                try writeElement(reg, &enc, eq, m.value);
+                try writeElement(reg, &enc, eq, m.key, m.key_try_construct);
+                try writeElement(reg, &enc, eq, m.value, m.value_try_construct);
             },
             else => unreachable,
         }
@@ -968,10 +965,10 @@ fn encodeAnonymous(reg: *Registry, eq: Equivalence, an: Anon) Error![]u8 {
 }
 
 /// Minimal/CompleteCollectionElement (@appendable).
-fn writeElement(reg: *Registry, enc: *Encoder, eq: Equivalence, tr: *const ir.TypeRef) Allocator.Error!void {
+fn writeElement(reg: *Registry, enc: *Encoder, eq: Equivalence, tr: *const ir.TypeRef, try_construct: ir.TryConstruct) Allocator.Error!void {
     const a = reg.alloc;
     const dh = try enc.reserveDheader(a);
-    try enc.writeU16(a, x.TRY_CONSTRUCT_DISCARD); // CollectionElementFlag
+    try enc.writeU16(a, tryConstructFlags(try_construct)); // CollectionElementFlag
     try writeTypeId(reg, enc, eq, tr, &.{});
     if (eq == .complete) {
         try enc.writeU8(a, 0); // CompleteElementDetail.ann_builtin: absent
@@ -1099,7 +1096,7 @@ fn typeFlags(ext: ir.Extensibility) u16 {
 }
 
 fn memberFlags(ann: ir.MemberAnnotations) u16 {
-    var flags = tryConstruct(ann.raw);
+    var flags = tryConstructFlags(ann.try_construct);
     if (ann.is_external) flags |= x.IS_EXTERNAL;
     if (ann.is_optional) flags |= x.IS_OPTIONAL;
     // Explicit @must_understand only: 1.3 keeps IS_KEY separate (Annex B).
@@ -1179,7 +1176,7 @@ fn writeUnion(reg: *Registry, enc: *Encoder, eq: Equivalence, u: *const ir.Union
 
     const disc = try enc.reserveDheader(a); // Discriminator member is @appendable
     // The discriminator is always understood (7.2.2.4.4.4.6).
-    try enc.writeU16(a, x.TRY_CONSTRUCT_DISCARD | x.IS_MUST_UNDERSTAND);
+    try enc.writeU16(a, tryConstructFlags(u.discriminant_try_construct) | x.IS_MUST_UNDERSTAND);
     try writeTypeId(reg, enc, eq, &u.discriminant, &.{});
     if (eq == .complete) {
         try enc.writeU8(a, 0); // ann_builtin absent
@@ -1203,7 +1200,7 @@ fn writeUnion(reg: *Registry, enc: *Encoder, eq: Equivalence, u: *const ir.Union
         for (c.labels) |l| {
             if (l == .default) is_default = true else try labels.append(a, @intCast(labelValue(l, u.discriminant)));
         }
-        var case_flags = tryConstruct(c.annotations.raw);
+        var case_flags = tryConstructFlags(c.annotations.try_construct);
         if (c.annotations.is_external) case_flags |= x.IS_EXTERNAL;
         if (is_default) case_flags |= x.IS_DEFAULT;
         try enc.writeU16(a, case_flags);
@@ -1800,6 +1797,98 @@ test "xtypes: @try_construct sets the member flags" {
     try testing.expectEqual(x.TRY_CONSTRUCT2, memberFlags(members[0].annotations));
     try testing.expectEqual(x.TRY_CONSTRUCT1 | x.TRY_CONSTRUCT2, memberFlags(members[1].annotations));
     try testing.expectEqual(x.TRY_CONSTRUCT1, memberFlags(members[2].annotations));
+}
+
+test "xtypes: bare @try_construct is USE_DEFAULT" {
+    const alloc = testing.allocator;
+    var spec = try buildSpec(alloc, "struct T { @try_construct long a; @try_construct(DISCARD) long b; };");
+    defer spec.deinit();
+    const members = spec.items[0].type_decl.struct_.members;
+    try testing.expectEqual(x.TRY_CONSTRUCT2, memberFlags(members[0].annotations));
+    try testing.expectEqual(x.TRY_CONSTRUCT1, memberFlags(members[1].annotations));
+}
+
+/// The 16-bit flags field where objects `a` and `b` first differ, as (a, b);
+/// with `only`, the one place they differ.
+fn objectFlagsDifference(a: []const u8, b: []const u8, only: bool) ![2]u16 {
+    try testing.expectEqual(a.len, b.len);
+    // The flags tested differ in their low byte, which comes first.
+    var diff: ?usize = null;
+    for (a, b, 0..) |p, q, i| if (p != q) {
+        if (diff != null and only) return error.TestUnexpectedResult;
+        if (diff == null) diff = i;
+    };
+    const start = diff orelse return error.TestUnexpectedResult;
+    return .{ std.mem.readInt(u16, a[start..][0..2], .little), std.mem.readInt(u16, b[start..][0..2], .little) };
+}
+
+/// `objectFlagsDifference` of the minimal objects of the last declarations
+/// of `plain` and `annotated`.
+fn flagsDifference(alloc: Allocator, plain: []const u8, annotated: []const u8) ![2]u16 {
+    var spec_a = try buildSpec(alloc, plain);
+    defer spec_a.deinit();
+    var spec_b = try buildSpec(alloc, annotated);
+    defer spec_b.deinit();
+    var reg_a = Registry.init(alloc);
+    defer reg_a.deinit();
+    var reg_b = Registry.init(alloc);
+    defer reg_b.deinit();
+    return objectFlagsDifference(
+        (try reg_a.get(.minimal, spec_a.items[spec_a.items.len - 1].type_decl)).object,
+        (try reg_b.get(.minimal, spec_b.items[spec_b.items.len - 1].type_decl)).object,
+        true,
+    );
+}
+
+test "xtypes: an annotated sequence in a component carries its element flags" {
+    // The sequence is one of the component's objects (7.3.4.9), written by
+    // writeElement rather than as a plain TypeIdentifier. The component's
+    // hash, later in the object, differs too.
+    const alloc = testing.allocator;
+    var plain = try buildSpec(alloc, "struct Rev; struct Rev { sequence<Rev> kids; };");
+    defer plain.deinit();
+    var annotated = try buildSpec(alloc, "struct Rev; struct Rev { sequence<@try_construct Rev> kids; };");
+    defer annotated.deinit();
+    const rev_a = try declNamed(&plain, "Rev");
+    const rev_b = try declNamed(&annotated, "Rev");
+    var reg_a = Registry.init(alloc);
+    defer reg_a.deinit();
+    var reg_b = Registry.init(alloc);
+    defer reg_b.deinit();
+    inline for (.{ Equivalence.minimal, Equivalence.complete }) |eq| {
+        _ = try reg_a.get(eq, rev_a);
+        _ = try reg_b.get(eq, rev_b);
+        try testing.expectEqual([2]u16{ x.TRY_CONSTRUCT1, x.TRY_CONSTRUCT2 }, try objectFlagsDifference(
+            anonEntry(&reg_a, eq, &rev_a.struct_.members[0]).?.object,
+            anonEntry(&reg_b, eq, &rev_b.struct_.members[0]).?.object,
+            false,
+        ));
+    }
+}
+
+test "xtypes: @try_construct sets element, key, value and discriminator flags" {
+    const alloc = testing.allocator;
+    const D = x.TRY_CONSTRUCT1;
+    try testing.expectEqual([2]u16{ D, x.TRY_CONSTRUCT1 | x.TRY_CONSTRUCT2 }, try flagsDifference(
+        alloc,
+        "struct T { sequence<string<4>, 10> a; };",
+        "struct T { sequence<@try_construct(TRIM) string<4>, 10> a; };",
+    ));
+    try testing.expectEqual([2]u16{ D, x.TRY_CONSTRUCT2 }, try flagsDifference(
+        alloc,
+        "struct T { map<string, long, 5> m; };",
+        "struct T { map<string, @try_construct long, 5> m; };",
+    ));
+    try testing.expectEqual([2]u16{ D, x.TRY_CONSTRUCT2 }, try flagsDifference(
+        alloc,
+        "struct T { map<string, long, 5> m; };",
+        "struct T { map<@try_construct(USE_DEFAULT) string, long, 5> m; };",
+    ));
+    try testing.expectEqual([2]u16{ D | x.IS_MUST_UNDERSTAND, x.TRY_CONSTRUCT2 | x.IS_MUST_UNDERSTAND }, try flagsDifference(
+        alloc,
+        "enum E { A, B }; union U switch (E) { case A: long x; };",
+        "enum E { A, B }; union U switch (@try_construct E) { case A: long x; };",
+    ));
 }
 
 test "xtypes: @external sets IS_EXTERNAL, and @external(FALSE) does not" {

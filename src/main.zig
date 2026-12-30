@@ -607,11 +607,7 @@ const ImportLoader = struct {
         // Parse + analyze the imported file in the import arena.
         var sub_parser = zidl.parser.Parser.init(sub_pp_result.source, ialloc);
         const sub_ast = sub_parser.parseSpecification() catch |err| {
-            for (sub_parser.diags.items) |d| {
-                try stderr.print("{s}:{d}:{d}: error: {s}\n", .{
-                    resolved_path, d.span.start.line, d.span.start.column, d.message,
-                });
-            }
+            for (sub_parser.diags.items) |d| try printLocated(stderr, sub_pp_result, d.span.start.offset, "error", d.message);
             try stderr.flush();
             return err;
         };
@@ -620,9 +616,7 @@ const ImportLoader = struct {
         try self.preload(resolved_path, &sub_ast, sub_az);
         try sub_az.analyze(&sub_ast);
         if (sub_az.diagnostics.items.len > 0) {
-            for (sub_az.diagnostics.items) |diag| {
-                try stderr.print("{s}\n", .{diag.message});
-            }
+            for (sub_az.diagnostics.items) |diag| try printSemanticDiagnostic(stderr, sub_pp_result, diag);
             for (sub_az.diagnostics.items) |diag| {
                 if (diag.severity == .err) {
                     try stderr.flush();
@@ -706,11 +700,7 @@ fn processFile(
 
     var parser = zidl.parser.Parser.init(pp_result.source, ast_arena.allocator());
     const ast_spec = parser.parseSpecification() catch |err| {
-        for (parser.diags.items) |d| {
-            try stderr.print("{s}:{d}:{d}: error: {s}\n", .{
-                path, d.span.start.line, d.span.start.column, d.message,
-            });
-        }
+        for (parser.diags.items) |d| try printLocated(stderr, pp_result, d.span.start.offset, "error", d.message);
         try stderr.flush();
         return err;
     };
@@ -734,9 +724,7 @@ fn processFile(
     try analyzer.analyze(&ast_spec);
 
     if (analyzer.diagnostics.items.len > 0) {
-        for (analyzer.diagnostics.items) |diag| {
-            try stderr.print("{s}\n", .{diag.message});
-        }
+        for (analyzer.diagnostics.items) |diag| try printSemanticDiagnostic(stderr, pp_result, diag);
         // Check for errors (not just warnings).
         for (analyzer.diagnostics.items) |diag| {
             if (diag.severity == .err) {
@@ -1106,6 +1094,16 @@ fn fileExists(path_str: []const u8) bool {
     const io = std.Io.Threaded.global_single_threaded.io();
     std.Io.Dir.cwd().access(io, path_str, .{}) catch return false;
     return true;
+}
+
+/// `message` at the file, line and column that preprocessed `offset` came from.
+fn printLocated(stderr: *Io.Writer, result: zidl.preprocessor.Result, offset: u32, severity: []const u8, message: []const u8) !void {
+    try result.formatOrigin(offset, stderr);
+    try stderr.print(": {s}: {s}\n", .{ severity, message });
+}
+
+fn printSemanticDiagnostic(stderr: *Io.Writer, result: zidl.preprocessor.Result, diag: zidl.semantic.Diagnostic) !void {
+    try printLocated(stderr, result, diag.span.start.offset, if (diag.severity == .err) "error" else "note", diag.message);
 }
 
 fn printPreprocessorDiagnostic(

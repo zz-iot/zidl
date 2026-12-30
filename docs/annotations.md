@@ -19,6 +19,7 @@ zidl-specific extensions.
 | `@mutable` | struct / union | Shorthand for `@extensibility(.mutable)`. |
 | `@bit_bound(N)` | enum / bitmask | Sets the storage width in bits. |
 | `@must_understand` | struct member | Receiver must drop the sample if it does not know this member. |
+| `@try_construct(DISCARD \| USE_DEFAULT \| TRIM)` | struct member, union case, sequence element, map key / value, union discriminator | What a reader does with a value it can't construct (XTypes 1.3 §7.2.2.7). The bare form is USE_DEFAULT. |
 
 ## zidl-Specific Annotations
 

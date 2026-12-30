@@ -46,6 +46,8 @@ pub const DiagnosticKind = enum {
     incomplete_type_use,
     /// An exception is used as a type; it may appear only in a raises expression (IDL 4.2 §7.4.3.4.2).
     exception_as_type,
+    /// An annotation is misplaced or its value invalid: `@try_construct` (XTypes 1.3 §7.3.1.2.1.12).
+    invalid_annotation,
 };
 
 /// A single diagnostic message attached to a source location.
