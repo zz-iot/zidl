@@ -152,9 +152,10 @@ natural alignment.
 
 A reader can't construct an enum value its type doesn't name (XTypes 1.3 Table 18),
 so decoding one, whether a member, a collection element or a union discriminator,
-rejects the sample: `error.UnknownEnumerator` in Zig, `ZIDL_CDR_INVALID` in C and
-C++, `CdrInvalidDataError` in Python, `CdrError::InvalidData` in Rust and a
-`RuntimeException` in Java. A reader keeps the bitmask bits its type names
+rejects the sample unless `@try_construct` contains it: `error.UnknownEnumerator`
+in Zig, `ZIDL_CDR_CANNOT_CONSTRUCT` in C and C++, `CdrUnknownEnumeratorError` in
+Python, `CdrError::UnknownEnumerator` in Rust and `CdrCannotConstructException`
+in Java. A reader keeps the bitmask bits its type names
 and drops the others.
 
 ---
@@ -347,6 +348,7 @@ ZIDL_CDR_OK       = 0
 ZIDL_CDR_OVERFLOW = -1   // buffer full or malloc failed
 ZIDL_CDR_TRUNCATED = -2  // read past end of data
 ZIDL_CDR_INVALID  = -3   // bad encap ID, invalid bool byte
+ZIDL_CDR_CANNOT_CONSTRUCT = -4  // valid data the reader's type can't hold: over a bound, unknown enumerator
 
 // Version/byte-order constants
 ZIDL_XCDR1, ZIDL_XCDR2

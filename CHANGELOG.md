@@ -9,14 +9,35 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **All backends: decoders apply `@try_construct`** to a value the reader can't
+  construct (over its bound, or an unknown enumerator; XTypes 1.3 Tables 11 and
+  18). USE_DEFAULT gives the member, element, map value or union arm its default
+  and skips the writer's data; a USE_DEFAULT discriminator takes the default
+  enumerator. TRIM cuts a string at a character boundary and keeps a sequence's
+  or map's first N entries. A map key that can't be constructed fails the map.
+  Malformed data still fails the read. See
+  [`docs/idl4_annotations.md`](docs/idl4_annotations.md#try_construct).
+- **"Can't construct" has its own error in each runtime.** C and C++ return the
+  new `ZIDL_CDR_CANNOT_CONSTRUCT` (-4) for bounds and unknown enumerators, which
+  were `ZIDL_CDR_INVALID`; Rust adds `CdrError::UnknownEnumerator` (it was
+  `InvalidData`) and `CdrError::cannot_construct()`; Python adds
+  `CdrUnknownEnumeratorError` and `CANNOT_CONSTRUCT_ERRORS` (runtime API 5); Java
+  adds `io.zidl.cdr.CdrCannotConstructException`, a subclass of
+  `IllegalArgumentException` (runtime API 6). A Java collection count past
+  `int`'s range is still a plain `IllegalArgumentException`.
+- **All backends: skipping is structural.** A skip, and a selected decode's
+  unselected members, no longer check bounds; they used to reject a bounded
+  string or sequence over its bound. Java unions get a generated `skip` and no
+  longer decode to skip.
+- **C views: a `@try_construct(TRIM)` string member is owned** (`char[N+1]`), as a
+  borrowed view can't cut it.
 - **`@try_construct` on sequence elements, map keys and values, and union
   discriminators** parses (`sequence<@try_construct(TRIM) string<5>, 10>`,
   `switch (@try_construct E)`) and sets their TypeObject flags. **Bare
   `@try_construct` is USE_DEFAULT,** the annotation's default (XTypes 1.3
   §7.3.1.2.1.12), not DISCARD: types that use it get other type hashes. TRIM on a
   type other than a string, sequence or map is an error, and so is a key
-  discriminator (`switch (@key long)`), which isn't supported yet. Decoders still
-  treat every kind as DISCARD.
+  discriminator (`switch (@key long)`), which isn't supported yet.
 - **Semantic errors print their location** (`file.idl:3:12: error: …`), and
   parse and semantic errors name the file and line their text came from, an
   `#include`d file's included. Lines after a preprocessor directive were counted

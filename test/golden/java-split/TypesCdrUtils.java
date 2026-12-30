@@ -7,12 +7,12 @@ public class TypesCdrUtils {
     public static int _cdrWstringBytes(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.wstringBytes(b, base); }
     public static String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
     public static void _cdrSkipWstring(java.nio.ByteBuffer b, int base) { io.zidl.cdr.Cdr.skipWstring(b, base); }
-    static { io.zidl.cdr.Cdr.requireApi(2); }
+    static { io.zidl.cdr.Cdr.requireApi(6); }
     public static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }
     public static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }
     public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     public static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
-    public static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException("string exceeds bound"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }
+    public static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
     public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     public static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) { io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }
     public static int _cdrReadFrameEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readFrameEnd(_buf, _cdrBase); }

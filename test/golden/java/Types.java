@@ -21,12 +21,12 @@ public class Types {
     private static int _cdrWstringBytes(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.wstringBytes(b, base); }
     private static String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
     private static void _cdrSkipWstring(java.nio.ByteBuffer b, int base) { io.zidl.cdr.Cdr.skipWstring(b, base); }
-    static { io.zidl.cdr.Cdr.requireApi(2); }
+    static { io.zidl.cdr.Cdr.requireApi(6); }
     private static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }
     private static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }
     private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
-    private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { int _end = io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); if (_end - _buf.position() - 1 > _bound) throw new IllegalArgumentException("string exceeds bound"); byte[] _bytes = new byte[_end - _buf.position() - 1]; _buf.get(_bytes); _buf.position(_end); return new String(_bytes, java.nio.charset.StandardCharsets.UTF_8); }
+    private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
     private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     private static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) { io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }
     private static int _cdrReadFrameEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readFrameEnd(_buf, _cdrBase); }
@@ -378,7 +378,7 @@ public class Types {
             for (int _d0 = 0; _d0 < 3; _d0++) {
                 _cdrAlign(_buf, _cdrBase, 4); _out.arr[_d0] = _buf.getInt();
             }
-            _cdrAlign(_buf, _cdrBase, 4); _out.clr = Color.valueOf((int) _buf.getInt());
+            _cdrAlign(_buf, _cdrBase, 4); _out.clr = io.zidl.cdr.Cdr.knownEnumerator(Color::valueOf, (int) _buf.getInt());
             _out.nested = Point.deserializeFrom(_buf, _cdrBase, _xcdrVersion);
             return _out;
         }
@@ -612,7 +612,7 @@ public class Types {
                 }
             }
             if ((_want & (1L << 15)) != 0) {
-                _cdrAlign(_buf, _cdrBase, 4); _out.clr = Color.valueOf((int) _buf.getInt());
+                _cdrAlign(_buf, _cdrBase, 4); _out.clr = io.zidl.cdr.Cdr.knownEnumerator(Color::valueOf, (int) _buf.getInt());
             } else {
                 _cdrAlign(_buf, _cdrBase, 4); _buf.getInt();
             }
