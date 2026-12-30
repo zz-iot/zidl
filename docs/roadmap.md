@@ -42,6 +42,9 @@ These gaps affect existing backends. See *Planned Features* for proposed languag
   listener groups, resource scopes), not for its first shipped subset. Consumer semantics
   stay outside zidl via the subprocess plugin protocol.
 
+- **Keyed union discriminators** — the compiler diagnoses `switch (@key long)`.
+  Support for [construction policies](idl4_annotations.md#try_construct) on
+  discriminators does not yet include discriminator keys.
 - **Annotation semantics** — complete TypeObjects carry metadata such as
   `@verbatim`, `@range`, `@min`, `@max` and `@unit`. Source injection and
   generated range checks remain open. See [IDL4 annotations](idl4_annotations.md).

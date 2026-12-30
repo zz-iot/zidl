@@ -151,14 +151,21 @@ an `X_free`.
 For structs with `@key` members:
 
 ```c
-/* Serialize key fields only as canonical PLAIN_CDR2 big-endian */
+/* Canonical key holder for the hash input */
+int Foo_serialize_key_holder(ZidlCdrWriter *w, const Foo *v);
+
+/* Key-only wire payload using the writer's encoding */
 int Foo_serialize_key(ZidlCdrWriter *w, const Foo *v);
 
-/* Deserialize key fields from a full CDR stream; non-key fields skipped */
+/* Decode a key-only wire payload */
 int Foo_deserialize_key(ZidlCdrReader *r, Foo *v);
 
-/* Compute RTPS key hash: key ≤ 16 bytes → zero-pad; > 16 bytes → MD5 */
+/* Apply the type’s maximum-size policy to the canonical key holder */
 int Foo_compute_key_hash(const Foo *v, uint8_t hash[16]);
+
+/* Hash an encapsulated full sample or an encapsulated key-only payload */
+int Foo_compute_key_hash_from_cdr(const uint8_t *data, size_t len, uint8_t hash[16]);
+int Foo_compute_key_hash_from_cdr_key_only(const uint8_t *data, size_t len, uint8_t hash[16]);
 ```
 
 ---
@@ -243,8 +250,7 @@ The generated `.c` file includes `zidl_cdr.h` and uses the following from `zidl-
 | `ZidlAllocator` (`zidl_allocator.h`) | User-supplied allocator for unbounded strings/sequences. Register once at startup via `zidl_cdr_set_allocator`; all `zidl_cdr_read_string` / `zidl_cdr_read_seq_*` allocations then route through it (libc `malloc` is the fallback when none is registered). Free decoded values via `zidl_cdr_free_str` / `zidl_cdr_free_wstr` / `zidl_cdr_free`, not `free()`. **Process-wide only** — a single global, set once; no per-type / per-reader / per-call override (see `docs/roadmap.md` "Known Gaps"). |
 | `zidl_cdr_write_*` | Typed write helpers (alignment, byte-swap) |
 | `zidl_cdr_read_*` | Typed read helpers |
-| `zidl_cdr_compute_key_hash` | RTPS key-hash rule implementation |
-| `zidl_md5` | MD5 for keys > 16 bytes |
+| `zidl_cdr_key_hash_init`, `zidl_cdr_key_hash_finish` | [Streaming canonical key hash](runtime_libraries.md#key-hash-helpers) with the generated type’s size policy |
 
 Build the native archive once from the repository root. Building it from source
 requires Zig; your application can use its normal C compiler:

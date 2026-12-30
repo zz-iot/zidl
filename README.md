@@ -1,6 +1,6 @@
 # zidl — An OMG IDL Parser and Code Generator
 
-A spec-compliant OMG IDL 4.2 parser and code generator written in Zig.
+An OMG IDL 4.2 parser and code generator written in Zig.
 zidl generates language bindings and type support (CDR serialization, TypeObject/TypeIdentifier)
 for all supported targets.
 
@@ -30,7 +30,35 @@ zig build                         # build the zidl binary (output: zig-out/bin/z
 zig build -Doptimize=ReleaseFast  # optimised release build
 ```
 
-## CLI Reference
+## Generate a keyed type
+
+Save this as `sensor.idl` in the checkout.
+
+```idl
+module demo {
+    struct Reading {
+        @key long id;
+        double value;
+    };
+};
+```
+
+```sh
+mkdir -p generated
+zig-out/bin/zidl -b zig -o generated sensor.idl
+zig-out/bin/zidl -b java --split-files --type-prefix Demo -o generated sensor.idl
+```
+
+The first command generates `sensor.zig` with `demo.Reading`. The second
+generates `DemoReading.java` and `SensorCdrUtils.java`. Compile both Java
+files with the [Java runtime JAR](packages/zidl-cdr-java/README.md) on
+the classpath. See the [backend table](docs/overview.md#what-zidl-generates)
+for the other languages and their runtimes.
+
+## Common CLI options
+
+Run `zig-out/bin/zidl --help` for the full list, including language-specific
+options and plugin configuration.
 
 | Option | Purpose |
 |---|---|
@@ -44,10 +72,11 @@ zig build -Doptimize=ReleaseFast  # optimised release build
 | `--no-typesupport` | Suppress CDR serialization output |
 | `--experimental-typesupport-library` | Emit experimental Zig wire-library descriptors ([contract and build recipe](packages/zidl-typesupport/README.md)) |
 | `--no-typeobject-support` | Suppress TypeObject/TypeIdentifier output (all backends) |
+| `--generate-views` | Generate view and builder types for C, C++ or Zig |
 | `--generate-interfaces` | Emit binding layer for IDL `interface` declarations |
 | `--plugin <name>` | Run `zidl-gen-<name>` to generate companion files ([plugin options](docs/plugins.md)) |
-| `--split-files` | One file per type instead of single output file |
-| `--single-file` | Single monolithic output file (default) |
+| `--split-files` | Split output by backend conventions (for example, Java types or Zig modules) |
+| `--single-file` | Default layout per input (C and C++ still separate headers and codecs) |
 | `--type-prefix <pfx>` | Prefix prepended to all generated type names (all backends) |
 | `--profile <full\|xrce>` | `full` (default) or `xrce` (XCDR1+@final+bounded only) |
 | `--c-header-guard-prefix <pfx>` | Include guard prefix (C, C++ backends) |

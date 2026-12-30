@@ -30,12 +30,15 @@ src/semantic/          — scope resolution, const eval, error reporting
 src/ir/                — clean IR: resolved names, merged modules, typed annotations
   │
   ▼
-src/backend/<lang>.zig — code generation
+src/backend/<lang>.zig — language output (unless --plugin-only)
+  + optional subprocess plugins — companion files from the IR
 ```
 
 Multiple input files are each processed as an independent compilation unit:
 the full pipeline (preprocess → parse → semantic → IR → backend) runs once per
-file. Types defined in one input file are not visible to another.
+file. Listing two files on the command line does not import their declarations.
+Use a quoted IDL import to reference another file. See the [plugin protocol](plugins.md)
+for the JSON request and how to inspect it without invoking a plugin.
 
 ---
 
