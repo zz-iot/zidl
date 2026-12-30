@@ -3,17 +3,17 @@ package zidl.generated;
 
 public class TypesCdrUtils {
     public static void _cdrAlignKey(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.alignKey(_buf, _cdrBase, _align); }
-    public static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, String value) { io.zidl.cdr.Cdr.writeWstring(b, base, value); }
+    public static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, java.lang.String value) { io.zidl.cdr.Cdr.writeWstring(b, base, value); }
     public static int _cdrWstringBytes(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.wstringBytes(b, base); }
-    public static String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
+    public static java.lang.String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
     public static void _cdrSkipWstring(java.nio.ByteBuffer b, int base) { io.zidl.cdr.Cdr.skipWstring(b, base); }
     static { io.zidl.cdr.Cdr.requireApi(6); }
     public static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }
     public static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }
-    public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
-    public static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
-    public static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
-    public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
+    public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
+    public static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
+    public static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
+    public static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     public static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) { io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }
     public static int _cdrReadFrameEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readFrameEnd(_buf, _cdrBase); }
     public static int _cdrReadCount(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readCount(_buf, _cdrBase, _bound); }

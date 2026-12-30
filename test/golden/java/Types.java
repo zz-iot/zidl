@@ -17,17 +17,17 @@ public class Types {
         return new _CdrOptional(scope.buffer, scope.base, scope.limit, scope.end, scope.present);
     }
     private static void _cdrAlignKey(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.alignKey(_buf, _cdrBase, _align); }
-    private static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, String value) { io.zidl.cdr.Cdr.writeWstring(b, base, value); }
+    private static void _cdrWriteWstring(java.nio.ByteBuffer b, int base, java.lang.String value) { io.zidl.cdr.Cdr.writeWstring(b, base, value); }
     private static int _cdrWstringBytes(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.wstringBytes(b, base); }
-    private static String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
+    private static java.lang.String _cdrReadWstring(java.nio.ByteBuffer b, int base) { return io.zidl.cdr.Cdr.readWstring(b, base); }
     private static void _cdrSkipWstring(java.nio.ByteBuffer b, int base) { io.zidl.cdr.Cdr.skipWstring(b, base); }
     static { io.zidl.cdr.Cdr.requireApi(6); }
     private static void _cdrAlign(java.nio.ByteBuffer _buf, int _cdrBase, int _align) { io.zidl.cdr.Cdr.align(_buf, _cdrBase, _align); }
     private static int _cdrStringEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.stringEnd(_buf, _cdrBase); }
-    private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
-    private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
-    private static String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
-    private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
+    private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s) { io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
+    private static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase); }
+    private static java.lang.String _cdrReadString(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readString(_buf, _cdrBase, _bound); }
+    private static void _cdrWriteString(java.nio.ByteBuffer _buf, int _cdrBase, java.lang.String _s, int _bound) { if (_s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > _bound) throw new IllegalArgumentException("string exceeds bound"); io.zidl.cdr.Cdr.writeString(_buf, _cdrBase, _s); }
     private static void _cdrSkipString(java.nio.ByteBuffer _buf, int _cdrBase) { io.zidl.cdr.Cdr.skipString(_buf, _cdrBase); }
     private static int _cdrReadFrameEnd(java.nio.ByteBuffer _buf, int _cdrBase) { return io.zidl.cdr.Cdr.readFrameEnd(_buf, _cdrBase); }
     private static int _cdrReadCount(java.nio.ByteBuffer _buf, int _cdrBase, int _bound) { return io.zidl.cdr.Cdr.readCount(_buf, _cdrBase, _bound); }
@@ -94,14 +94,14 @@ public class Types {
 
         /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeInformation() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "YAAAAAEQAEAoAAAAJAAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAAAAAAEAAAAAAAAAAIQAEAo"
                 + "AAAAJAAAABQAAADyMMzZ1dysUslXNcsWwNMATAAAAAAAAAAEAAAAAAAAAA=="));
         }
 
         /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeObjects() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "qAAAAAIAAADxDDgL2ijasCUNskriPBYAMwAAAPFRAQABAAAAAAAAACMAAAACAAAACwAAAAAAAAAB"
                 + "AASd1ORhAAsAAAABAAAAAQAEQVKQdvIwzNnV3KxSyVc1yxbA0wAASAAAAPJRAQAOAAAAAAAAAAYA"
                 + "AABQb2ludAAAACwAAAACAAAAEAAAAAAAAAABAAQAAgAAAHgAAAAQAAAAAQAAAAEABAACAAAAeQAA"
@@ -144,7 +144,7 @@ public class Types {
         }
 
         public static final long KEY_FIELD_MASK = 0L;
-        public static int fieldIndex(String _name) {
+        public static int fieldIndex(java.lang.String _name) {
             switch (_name) {
                 case "x": return 0;
                 case "y": return 1;
@@ -186,8 +186,8 @@ public class Types {
         private long u64_val;
         private float f32_val;
         private double f64_val;
-        private String str;
-        private String bstr;
+        private java.lang.String str;
+        private java.lang.String bstr;
         private java.util.List<Integer> nums;
         private int[] arr;
         private Color clr;
@@ -217,7 +217,7 @@ public class Types {
             return new Sample();
         }
 
-        public Sample(int id, boolean b, byte u8_val, short s16_val, short u16_val, int s32_val, int u32_val, long s64_val, long u64_val, float f32_val, double f64_val, String str, String bstr, java.util.List<Integer> nums, int[] arr, Color clr, Point nested) {
+        public Sample(int id, boolean b, byte u8_val, short s16_val, short u16_val, int s32_val, int u32_val, long s64_val, long u64_val, float f32_val, double f64_val, java.lang.String str, java.lang.String bstr, java.util.List<Integer> nums, int[] arr, Color clr, Point nested) {
             this.id = id;
             this.b = b;
             this.u8_val = u8_val;
@@ -270,11 +270,11 @@ public class Types {
         public double get_f64_val() { return f64_val; }
         public void set_f64_val(double f64_val) { this.f64_val = f64_val; }
 
-        public String get_str() { return str; }
-        public void set_str(String str) { this.str = str; }
+        public java.lang.String get_str() { return str; }
+        public void set_str(java.lang.String str) { this.str = str; }
 
-        public String get_bstr() { return bstr; }
-        public void set_bstr(String bstr) { this.bstr = bstr; }
+        public java.lang.String get_bstr() { return bstr; }
+        public void set_bstr(java.lang.String bstr) { this.bstr = bstr; }
 
         public java.util.List<Integer> get_nums() { return nums; }
         public void set_nums(java.util.List<Integer> nums) { this.nums = nums; }
@@ -292,7 +292,7 @@ public class Types {
 
         /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeInformation() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "wAAAAAEQAEBYAAAAVAAAABQAAADxdEP4bec60mxtL5TsU1AAVQEAAAIAAAA0AAAAAgAAABQAAADx"
                 + "ee/NGz6f1w4B4XWLANAAUgAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAIQAEBYAAAAVAAAABQA"
                 + "AADypAndheIO62xGCO08cWwADQIAAAIAAAA0AAAAAgAAABQAAADyKbb/wYgLt2lYpQiJAFoAdwAA"
@@ -301,7 +301,7 @@ public class Types {
 
         /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeObjects() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "FAUAAAYAAADxdEP4bec60mxtL5TsU1AAUQEAAPFRAQABAAAAAAAAAEEBAAARAAAACwAAAAAAAAAh"
                 + "AAe4C7d0AAsAAAABAAAAAQABkutf/gALAAAAAgAAAAEAAs7Eq8sACwAAAAMAAAABAAN5enw0AAsA"
                 + "AAAEAAAAAQAGlAyWowALAAAABQAAAAEABIT/9iQACwAAAAYAAAABAAcNpRF0AAsAAAAHAAAAAQAF"
@@ -496,7 +496,7 @@ public class Types {
                 return null;
             }
         }
-        public static int fieldIndex(String _name) {
+        public static int fieldIndex(java.lang.String _name) {
             switch (_name) {
                 case "id": return 0;
                 case "b": return 1;
@@ -632,7 +632,7 @@ public class Types {
     public static class Frame implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
         private int seq_num;
-        private String topic;
+        private java.lang.String topic;
 
         public Frame() {
             this.seq_num = 0;
@@ -643,7 +643,7 @@ public class Types {
             return new Frame();
         }
 
-        public Frame(int seq_num, String topic) {
+        public Frame(int seq_num, java.lang.String topic) {
             this.seq_num = seq_num;
             this.topic = topic;
         }
@@ -651,21 +651,21 @@ public class Types {
         public int get_seq_num() { return seq_num; }
         public void set_seq_num(int seq_num) { this.seq_num = seq_num; }
 
-        public String get_topic() { return topic; }
-        public void set_topic(String topic) { this.topic = topic; }
+        public java.lang.String get_topic() { return topic; }
+        public void set_topic(java.lang.String topic) { this.topic = topic; }
 
         public static final boolean HAS_KEY = false;
 
         /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeInformation() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "YAAAAAEQAEAoAAAAJAAAABQAAADxrvYRBuNJJlNIy7ZBvN0AOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
                 + "AAAAJAAAABQAAADyU3Rd0P7B21b8gUqS4PEAWAAAAAAAAAAEAAAAAAAAAA=="));
         }
 
         /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeObjects() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "tAAAAAIAAADxrvYRBuNJJlNIy7ZBvN0ANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAB"
                 + "AAdlMzNvAAwAAAABAAAAAQBwAJ2baKzyU3Rd0P7B21b8gUqS4PEAVAAAAPJRAgAOAAAAAAAAAAYA"
                 + "AABGcmFtZQAAADgAAAACAAAAFgAAAAAAAAABAAcACAAAAHNlcV9udW0AAAAAABQAAAABAAAAAQBw"
@@ -733,7 +733,7 @@ public class Types {
         }
 
         public static final long KEY_FIELD_MASK = 0L;
-        public static int fieldIndex(String _name) {
+        public static int fieldIndex(java.lang.String _name) {
             switch (_name) {
                 case "seq_num": return 0;
                 case "topic": return 1;
@@ -765,7 +765,7 @@ public class Types {
         }
         public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
             _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_seq_num());
-            { String _keyString = this.get_topic();
+            { java.lang.String _keyString = this.get_topic();
               byte[] _keyBytes = _keyString.getBytes(java.nio.charset.StandardCharsets.UTF_8);
               if (_keyBytes.length == Integer.MAX_VALUE) throw new IllegalArgumentException("string key length overflow");
               _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(_keyBytes.length + 1); _buf.put(_keyBytes); _buf.put((byte)0);
@@ -776,7 +776,7 @@ public class Types {
     public static class Beacon implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
         private int id;
-        private String payload;
+        private java.lang.String payload;
 
         public Beacon() {
             this.id = 0;
@@ -787,7 +787,7 @@ public class Types {
             return new Beacon();
         }
 
-        public Beacon(int id, String payload) {
+        public Beacon(int id, java.lang.String payload) {
             this.id = id;
             this.payload = payload;
         }
@@ -795,21 +795,21 @@ public class Types {
         public int get_id() { return id; }
         public void set_id(int id) { this.id = id; }
 
-        public String get_payload() { return payload; }
-        public void set_payload(String payload) { this.payload = payload; }
+        public java.lang.String get_payload() { return payload; }
+        public void set_payload(java.lang.String payload) { this.payload = payload; }
 
         public static final boolean HAS_KEY = true;
 
         /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeInformation() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "YAAAAAEQAEAoAAAAJAAAABQAAADxfuZqK5Zu/phCwfwmitMAOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
                 + "AAAAJAAAABQAAADyG5q5QcE6uUJd57TkgoIAVgAAAAAAAAAEAAAAAAAAAA=="));
         }
 
         /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
         public static byte[] typeObjects() {
-            return java.util.Base64.getDecoder().decode(String.join("",
+            return java.util.Base64.getDecoder().decode(java.lang.String.join("",
                 "sgAAAAIAAADxfuZqK5Zu/phCwfwmitMANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAh"
                 + "AAe4C7d0AAwAAAABAAAAAQBwADIcPPTyG5q5QcE6uUJd57TkgoIAUgAAAPJRAgAPAAAAAAAAAAcA"
                 + "AABCZWFjb24AADYAAAACAAAAEQAAAAAAAAAhAAcAAwAAAGlkAAAAAAAAFgAAAAEAAAABAHAACAAA"
@@ -943,7 +943,7 @@ public class Types {
                 return null;
             }
         }
-        public static int fieldIndex(String _name) {
+        public static int fieldIndex(java.lang.String _name) {
             switch (_name) {
                 case "id": return 0;
                 case "payload": return 1;
@@ -979,13 +979,13 @@ public class Types {
     } // Beacon
 
     public interface Greeter {
-        String greet(String name);
+        java.lang.String greet(java.lang.String name);
         void reset();
         int get_count();
     } // interface Greeter
 
     public interface AdvancedGreeter extends Greeter {
-        void greetAdvanced(String name);
+        void greetAdvanced(java.lang.String name);
     } // interface AdvancedGreeter
 
 }

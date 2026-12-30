@@ -5,7 +5,7 @@ import static zidl.generated.TypesCdrUtils.*;
 public class Frame implements java.io.Serializable {
     private static final long serialVersionUID = 1L;
     private int seq_num;
-    private String topic;
+    private java.lang.String topic;
 
     public Frame() {
         this.seq_num = 0;
@@ -16,7 +16,7 @@ public class Frame implements java.io.Serializable {
         return new Frame();
     }
 
-    public Frame(int seq_num, String topic) {
+    public Frame(int seq_num, java.lang.String topic) {
         this.seq_num = seq_num;
         this.topic = topic;
     }
@@ -24,21 +24,21 @@ public class Frame implements java.io.Serializable {
     public int get_seq_num() { return seq_num; }
     public void set_seq_num(int seq_num) { this.seq_num = seq_num; }
 
-    public String get_topic() { return topic; }
-    public void set_topic(String topic) { this.topic = topic; }
+    public java.lang.String get_topic() { return topic; }
+    public void set_topic(java.lang.String topic) { this.topic = topic; }
 
     public static final boolean HAS_KEY = false;
 
     /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeInformation() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "YAAAAAEQAEAoAAAAJAAAABQAAADxrvYRBuNJJlNIy7ZBvN0AOAAAAAAAAAAEAAAAAAAAAAIQAEAo"
             + "AAAAJAAAABQAAADyU3Rd0P7B21b8gUqS4PEAWAAAAAAAAAAEAAAAAAAAAA=="));
     }
 
     /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeObjects() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "tAAAAAIAAADxrvYRBuNJJlNIy7ZBvN0ANAAAAPFRAgABAAAAAAAAACQAAAACAAAACwAAAAAAAAAB"
             + "AAdlMzNvAAwAAAABAAAAAQBwAJ2baKzyU3Rd0P7B21b8gUqS4PEAVAAAAPJRAgAOAAAAAAAAAAYA"
             + "AABGcmFtZQAAADgAAAACAAAAFgAAAAAAAAABAAcACAAAAHNlcV9udW0AAAAAABQAAAABAAAAAQBw"
@@ -106,7 +106,7 @@ public class Frame implements java.io.Serializable {
     }
 
     public static final long KEY_FIELD_MASK = 0L;
-    public static int fieldIndex(String _name) {
+    public static int fieldIndex(java.lang.String _name) {
         switch (_name) {
             case "seq_num": return 0;
             case "topic": return 1;
@@ -138,7 +138,7 @@ public class Frame implements java.io.Serializable {
     }
     public void serializeKeyHolder(java.nio.ByteBuffer _buf, int _cdrBase) {
         _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(this.get_seq_num());
-        { String _keyString = this.get_topic();
+        { java.lang.String _keyString = this.get_topic();
           byte[] _keyBytes = _keyString.getBytes(java.nio.charset.StandardCharsets.UTF_8);
           if (_keyBytes.length == Integer.MAX_VALUE) throw new IllegalArgumentException("string key length overflow");
           _cdrAlignKey(_buf, _cdrBase, 4); _buf.putInt(_keyBytes.length + 1); _buf.put(_keyBytes); _buf.put((byte)0);

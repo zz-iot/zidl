@@ -8,7 +8,7 @@ public class GreeterImpl implements Types.Greeter {
     public GreeterImpl(long ptr) { this.ptr_ = ptr; }
 
     @Override
-    public String greet(String name) {
+    public java.lang.String greet(java.lang.String name) {
         return n_greet(ptr_, name);
     }
     @Override
@@ -18,7 +18,7 @@ public class GreeterImpl implements Types.Greeter {
     @Override
     public int get_count() { return n_get_count(ptr_); }
 
-    private native String n_greet(long ptr, String name);
+    private native java.lang.String n_greet(long ptr, java.lang.String name);
     private native void n_reset(long ptr);
     private native int n_get_count(long ptr);
 }

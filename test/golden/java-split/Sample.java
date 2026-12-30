@@ -15,8 +15,8 @@ public class Sample implements java.io.Serializable {
     private long u64_val;
     private float f32_val;
     private double f64_val;
-    private String str;
-    private String bstr;
+    private java.lang.String str;
+    private java.lang.String bstr;
     private java.util.List<Integer> nums;
     private int[] arr;
     private Color clr;
@@ -46,7 +46,7 @@ public class Sample implements java.io.Serializable {
         return new Sample();
     }
 
-    public Sample(int id, boolean b, byte u8_val, short s16_val, short u16_val, int s32_val, int u32_val, long s64_val, long u64_val, float f32_val, double f64_val, String str, String bstr, java.util.List<Integer> nums, int[] arr, Color clr, Point nested) {
+    public Sample(int id, boolean b, byte u8_val, short s16_val, short u16_val, int s32_val, int u32_val, long s64_val, long u64_val, float f32_val, double f64_val, java.lang.String str, java.lang.String bstr, java.util.List<Integer> nums, int[] arr, Color clr, Point nested) {
         this.id = id;
         this.b = b;
         this.u8_val = u8_val;
@@ -99,11 +99,11 @@ public class Sample implements java.io.Serializable {
     public double get_f64_val() { return f64_val; }
     public void set_f64_val(double f64_val) { this.f64_val = f64_val; }
 
-    public String get_str() { return str; }
-    public void set_str(String str) { this.str = str; }
+    public java.lang.String get_str() { return str; }
+    public void set_str(java.lang.String str) { this.str = str; }
 
-    public String get_bstr() { return bstr; }
-    public void set_bstr(String bstr) { this.bstr = bstr; }
+    public java.lang.String get_bstr() { return bstr; }
+    public void set_bstr(java.lang.String bstr) { this.bstr = bstr; }
 
     public java.util.List<Integer> get_nums() { return nums; }
     public void set_nums(java.util.List<Integer> nums) { this.nums = nums; }
@@ -121,7 +121,7 @@ public class Sample implements java.io.Serializable {
 
     /** XTypes TypeInformation, the PID_TYPE_INFORMATION value (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeInformation() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "wAAAAAEQAEBYAAAAVAAAABQAAADxdEP4bec60mxtL5TsU1AAVQEAAAIAAAA0AAAAAgAAABQAAADx"
             + "ee/NGz6f1w4B4XWLANAAUgAAABQAAADxDDgL2ijasCUNskriPBYANwAAAAIQAEBYAAAAVAAAABQA"
             + "AADypAndheIO62xGCO08cWwADQIAAAIAAAA0AAAAAgAAABQAAADyKbb/wYgLt2lYpQiJAFoAdwAA"
@@ -130,7 +130,7 @@ public class Sample implements java.io.Serializable {
 
     /** TypeIdentifierTypeObjectPairSeq of the type and its dependencies (XCDR2 little-endian, no encapsulation); a new array each call. */
     public static byte[] typeObjects() {
-        return java.util.Base64.getDecoder().decode(String.join("",
+        return java.util.Base64.getDecoder().decode(java.lang.String.join("",
             "FAUAAAYAAADxdEP4bec60mxtL5TsU1AAUQEAAPFRAQABAAAAAAAAAEEBAAARAAAACwAAAAAAAAAh"
             + "AAe4C7d0AAsAAAABAAAAAQABkutf/gALAAAAAgAAAAEAAs7Eq8sACwAAAAMAAAABAAN5enw0AAsA"
             + "AAAEAAAAAQAGlAyWowALAAAABQAAAAEABIT/9iQACwAAAAYAAAABAAcNpRF0AAsAAAAHAAAAAQAF"
@@ -325,7 +325,7 @@ public class Sample implements java.io.Serializable {
             return null;
         }
     }
-    public static int fieldIndex(String _name) {
+    public static int fieldIndex(java.lang.String _name) {
         switch (_name) {
             case "id": return 0;
             case "b": return 1;

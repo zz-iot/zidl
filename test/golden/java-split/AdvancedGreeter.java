@@ -2,6 +2,6 @@
 
 
 public interface AdvancedGreeter extends Greeter {
-    void greetAdvanced(String name);
+    void greetAdvanced(java.lang.String name);
 } // interface AdvancedGreeter
 
