@@ -4020,6 +4020,11 @@ const Generator = struct {
                 defer self.alloc.free(zt);
                 // A mirrored struct the handler fills in: a pointer to
                 // the converted local, copied back after (see the thunk).
+                if (p.mode != .in_) if (slotStringUnit(p.type_ref)) |unit| {
+                    // The slot the export's callee gets (see `cApiTypeRef`).
+                    try self.print(", *[:0]const {s}", .{unit});
+                    continue;
+                };
                 const by_ptr = p.mode != .in_ and try self.cApiMirrorWanted(p.type_ref);
                 try self.print(", {s}{s}", .{ if (by_ptr) "*" else "", zt });
             }
@@ -4053,10 +4058,10 @@ const Generator = struct {
             );
             // Capture the comptime callback as a const so the nested fn can use it.
             try self.ind();
-            try self.write("            const _h = _cb;\n");
+            try self.write("            const __h = _cb;\n");
             // Emit the callconv(.c) wrapper function.
             try self.ind();
-            try self.write("            fn _w(");
+            try self.write("            fn __thunk(");
             for (op.params, 0..) |p, i| {
                 if (i > 0) try self.write(", ");
                 const ct = try self.cApiExportTypeRef(p.type_ref, p.mode);
@@ -4064,7 +4069,7 @@ const Generator = struct {
                 try self.print("_{s}: {s}", .{ p.name, ct });
             }
             if (op.params.len > 0) try self.write(", ");
-            try self.write("_ld: ?*anyopaque) callconv(.c) void {\n");
+            try self.write("__ld: ?*anyopaque) callconv(.c) void {\n");
             // A struct param in its C-ABI mirror (see that section's doc
             // comment): the handler takes the internal type, so convert it
             // into a local for the call, freed after. One the handler fills
@@ -4093,13 +4098,24 @@ const Generator = struct {
                     try self.print("                defer _mir_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
                 }
             }
-            // Body: call _h with context + params, converting C-ABI types to Zig types.
+            for (op.params) |p| {
+                if (p.mode == .in_) continue;
+                const unit = slotStringUnit(p.type_ref) orelse continue;
+                const c = try std.fmt.allocPrint(self.alloc, "_{s}", .{p.name});
+                defer self.alloc.free(c);
+                try self.emitStringSlotOpen(p, unit, c, "                ");
+            }
+            // Body: call __h with context + params, converting C-ABI types to Zig types.
             try self.ind();
-            try self.write("                _h(@ptrCast(@alignCast(_ld))");
+            try self.write("                __h(@ptrCast(@alignCast(__ld))");
             for (op.params) |p| {
                 if (try self.cApiMirrorTypeName(p.type_ref)) |mirror_name| {
                     self.alloc.free(mirror_name);
                     try self.print(", {s}_mir_{s}", .{ if (p.mode == .in_) "" else "&", p.name });
+                    continue;
+                }
+                if (p.mode != .in_ and slotStringUnit(p.type_ref) != null) {
+                    try self.print(", &_str_{s}", .{p.name});
                     continue;
                 }
                 const ct = try self.cApiExportTypeRef(p.type_ref, p.mode);
@@ -4134,6 +4150,12 @@ const Generator = struct {
             // Back into the caller's mirror, before the locals are freed.
             for (op.params) |p| {
                 if (p.mode == .in_) continue;
+                if (slotStringUnit(p.type_ref)) |unit| {
+                    const c = try std.fmt.allocPrint(self.alloc, "_{s}", .{p.name});
+                    defer self.alloc.free(c);
+                    try self.emitStringSlotClose(p, unit, c, "                ");
+                    continue;
+                }
                 const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
                 defer self.alloc.free(mirror_name);
                 try self.ind();
@@ -4142,7 +4164,7 @@ const Generator = struct {
             try self.ind();
             try self.write("            }\n");
             try self.ind();
-            try self.write("        }._w else null,\n");
+            try self.write("        }.__thunk else null,\n");
         }
 
         try self.ind();
@@ -4310,6 +4332,19 @@ const Generator = struct {
             try self.print("    var _native_{s}: {s} = .{{}};\n", .{ p.name, native_ty });
         }
 
+        // An `out` or `inout` string crosses as the C caller's `char **`:
+        // the callee gets a slot holding the caller's string (inout) or an
+        // empty one (out), and whatever it leaves there goes back to C.
+        var has_string_copy_back = false;
+        for (op.params) |p| {
+            if (p.mode == .in_) continue;
+            const unit = slotStringUnit(p.type_ref) orelse continue;
+            has_string_copy_back = true;
+            const c = try std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)});
+            defer self.alloc.free(c);
+            try self.emitStringSlotOpen(p, unit, c, "    ");
+        }
+
         // Copy in only for inout. The out pointer can refer to uninitialized C storage.
         var has_binary128_copy_back = false;
         for (op.params) |p| {
@@ -4450,7 +4485,7 @@ const Generator = struct {
         // here: the boxing loop below still needs to run afterward, and a
         // `return` already exits the function. Capture it instead and
         // return it for real once boxing is done.
-        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param or has_binary128_copy_back) and !ret_is_entity and !ret_is_binary128 and ret_binary128_seq == null and ret_mirror_name == null and !is_void_ret;
+        const defer_plain_return = (has_entity_seq_param or has_mirror_out_param or has_binary128_copy_back or has_string_copy_back) and !ret_is_entity and !ret_is_binary128 and ret_binary128_seq == null and ret_mirror_name == null and !is_void_ret;
 
         try self.ind();
         const ret_needs_deinit = if (ret_binary128_seq) |seq| seq.bound == null else ret_mirror_name != null and try self.cApiMirrorInternalNeedsDeinit(op.return_type.?);
@@ -4474,6 +4509,8 @@ const Generator = struct {
             if (mode != .static or pi > 0) try self.write(", ");
             if (typeRefIsEntitySequence(p.type_ref)) {
                 try self.print("&_native_{s}", .{p.name});
+            } else if (p.mode != .in_ and slotStringUnit(p.type_ref) != null) {
+                try self.print("&_str_{s}", .{p.name});
             } else if (namedBinary128Sequence(p.type_ref) != null) {
                 try self.print("&_wide_seq_{s}", .{p.name});
             } else if (isBinary128Scalar(p.type_ref)) {
@@ -4517,6 +4554,12 @@ const Generator = struct {
         // excludes them from needing `defer_plain_return` for this reason).
         for (op.params) |p| {
             if (p.mode == .in_) continue;
+            if (slotStringUnit(p.type_ref)) |unit| {
+                const c = try std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)});
+                defer self.alloc.free(c);
+                try self.emitStringSlotClose(p, unit, c, "    ");
+                continue;
+            }
             if (isBinary128Scalar(p.type_ref)) {
                 try self.ind();
                 try self.print("    {f}.* = .fromFloat(_wide_{s});\n", .{ zigId(p.name), p.name });
@@ -4818,6 +4861,7 @@ const Generator = struct {
         }
         if (typeRefIsEntityInterface(tr)) return self.alloc.dupe(u8, "*anyopaque");
         if (typeRefIsEntitySequence(tr)) return self.alloc.dupe(u8, "*anyopaque");
+        if (mode != .in_) if (slotStringUnit(tr)) |unit| return std.fmt.allocPrint(self.alloc, "*?[*:0]{s}", .{unit});
         try self.rejectUnlaidParam(tr);
         // A plain struct needing a C-ABI mirror (see that section's doc
         // comment) must use the mirror's own type here, not the internal
@@ -4840,8 +4884,9 @@ const Generator = struct {
 
     /// Refuses a parameter or result type Zig would pass in a layout other
     /// than C's, having no mirror of its own yet: a sequence or array typedef
-    /// of elements that cross as mirrors, and a bounded sequence or string
-    /// typedef (a `BoundedArray` in Zig).
+    /// of elements that cross as mirrors, and a bounded sequence (a
+    /// `BoundedArray` in Zig). A bounded string typedef passes as a string
+    /// (`ir` gives the operation the string itself).
     fn rejectUnlaidParam(self: *Generator, tr: ir.TypeRef) !void {
         // An array typedef of elements C lays out differently: C passes an
         // array of their C values.
@@ -4853,13 +4898,6 @@ const Generator = struct {
             if (self.opts.diagnostic) |w| try w.print(
                 "Zig: the C ABI does not pass an array of {s} as a parameter or result yet: its elements' layout differs from C's.",
                 .{elem},
-            );
-            return error.UnsupportedCAbiMirror;
-        }
-        if (tr == .named and resolveAlias(tr) == .string and resolveAlias(tr).string != null) {
-            if (self.opts.diagnostic) |w| try w.print(
-                "Zig: the C ABI does not pass a bounded string typedef ('{s}') as a parameter or result yet: C holds it as a char array.",
-                .{tr.named.typedef.qualified_name},
             );
             return error.UnsupportedCAbiMirror;
         }
@@ -4881,6 +4919,54 @@ const Generator = struct {
             .{elem},
         );
         return error.UnsupportedCAbiMirror;
+    }
+
+    /// Declares `_str_{name}`, the slot an `out` or `inout` string
+    /// parameter's callee fills, from C's `char **` `c`: the caller's string
+    /// for `inout` (NULL reads as empty), an empty one for `out`, whose C
+    /// storage is never read. `_empty_{name}` records whether the caller's
+    /// string was empty: the callee may free it, so it is not read after.
+    fn emitStringSlotOpen(self: *Generator, p: ir.Parameter, unit: []const u8, c: []const u8, indent: []const u8) !void {
+        try self.ind();
+        if (p.mode == .inout) {
+            try self.print("{s}const _in_{s} = {s}.*;\n", .{ indent, p.name, c });
+            try self.ind();
+            try self.print("{s}var _str_{s}: [:0]const {s} = if (_in_{s}) |_p| std.mem.span(_p) else &[_:0]{s}{{}};\n", .{ indent, p.name, unit, p.name, unit });
+            try self.ind();
+            try self.print("{s}const _empty_{s} = _str_{s}.len == 0;\n", .{ indent, p.name, p.name });
+        } else {
+            try self.print("{s}var _str_{s}: [:0]const {s} = &[_:0]{s}{{}};\n", .{ indent, p.name, unit, unit });
+        }
+    }
+
+    /// Hands `_str_{name}` back to C's `char **` `c`. An empty string is
+    /// never the callee's to free, so an allocated empty one the caller
+    /// passed is freed here when replaced; C gets an allocated string back,
+    /// never a literal.
+    fn emitStringSlotClose(self: *Generator, p: ir.Parameter, unit: []const u8, c: []const u8, indent: []const u8) !void {
+        const narrow = std.mem.eql(u8, unit, "u8");
+        const dupe = if (narrow) "zidlCAbiDupeCStr" else "zidlCAbiDupeWStr";
+        const free = if (narrow) "zidlCAbiFreeCStr" else "zidlCAbiFreeWStr";
+        const value = try std.fmt.allocPrint(self.alloc, "if (_str_{s}.len != 0) @constCast(_str_{s}.ptr) else @constCast({s}(&[_]{s}{{}}))", .{ p.name, p.name, dupe, unit });
+        defer self.alloc.free(value);
+        try self.ind();
+        if (p.mode == .inout) {
+            try self.print("{s}if (_in_{s}) |_p| if (_empty_{s} and _str_{s}.ptr != _p) {s}(_p);\n", .{ indent, p.name, p.name, p.name, free });
+            try self.ind();
+            try self.print("{s}if (_in_{s} == null or _str_{s}.ptr != _in_{s}.?) {s}.* = {s};\n", .{ indent, p.name, p.name, p.name, c, value });
+        } else {
+            try self.print("{s}{s}.* = {s};\n", .{ indent, c, value });
+        }
+    }
+
+    /// The code unit of a string or wide string, `out` or `inout`
+    /// parameters of which cross the C ABI as a slot (`char **`).
+    fn slotStringUnit(tr: ir.TypeRef) ?[]const u8 {
+        return switch (resolveAlias(tr)) {
+            .string => "u8",
+            .wstring => "u16",
+            else => null,
+        };
     }
 
     fn cApiExportParamType(self: *Generator, p: ir.Parameter) ![]u8 {
@@ -5012,13 +5098,17 @@ const Generator = struct {
 
     fn cApiTypeRef(self: *Generator, tr: ir.TypeRef, mode: ir.ParamMode) ![]u8 {
         return switch (tr) {
+            // An `out` or `inout` string is a slot the callee fills: an
+            // empty one is not owned, any other was allocated through the C
+            // ABI allocator (`zidlCAbiAllocator()`), and the callee frees an
+            // `inout` string it replaces.
             .string => self.alloc.dupe(u8, switch (mode) {
                 .in_ => "[*:0]const u8",
-                .out, .inout => "[*:0]u8",
+                .out, .inout => "*[:0]const u8",
             }),
             .wstring => self.alloc.dupe(u8, switch (mode) {
                 .in_ => "[*:0]const u16",
-                .out, .inout => "[*:0]u16",
+                .out, .inout => "*[:0]const u16",
             }),
             .named => |td| switch (td) {
                 // Callback interfaces: optional pointer to C callback struct.
@@ -12372,11 +12462,11 @@ test "zig_backend: @callback interface emits Zig listener helpers" {
     // single-pointer DataWriter handle in the callback struct field — and the
     // body reconstructs the fat-pointer handle before calling the idiomatic
     // Zig handler.
-    try testing.expect(has(s, "fn _w(_dw: *anyopaque, _status: *const OfferedStatus, _ld: ?*anyopaque) callconv(.c) void {"));
-    try testing.expect(has(s, "_h(@ptrCast(@alignCast(_ld)), zidl_bindings.unboxAs(DataWriter, _dw), _status.*);"));
+    try testing.expect(has(s, "fn __thunk(_dw: *anyopaque, _status: *const OfferedStatus, __ld: ?*anyopaque) callconv(.c) void {"));
+    try testing.expect(has(s, "__h(@ptrCast(@alignCast(__ld)), zidl_bindings.unboxAs(DataWriter, _dw), _status.*);"));
     // on_alive has no status — no dereference
-    try testing.expect(has(s, "fn _w(_dw: *anyopaque, _ld: ?*anyopaque) callconv(.c) void {"));
-    try testing.expect(has(s, "_h(@ptrCast(@alignCast(_ld)), zidl_bindings.unboxAs(DataWriter, _dw));"));
+    try testing.expect(has(s, "fn __thunk(_dw: *anyopaque, __ld: ?*anyopaque) callconv(.c) void {"));
+    try testing.expect(has(s, "__h(@ptrCast(@alignCast(__ld)), zidl_bindings.unboxAs(DataWriter, _dw));"));
 }
 
 test "zig_backend: @callback thunk wraps string params with std.mem.span" {
@@ -12390,9 +12480,9 @@ test "zig_backend: @callback thunk wraps string params with std.mem.span" {
     // Handlers type uses idiomatic []const u8, not the C-ABI [*:0]const u8
     try testing.expect(has(s, "on_message: ?*const fn (*Ctx, []const u8, i32) void = null,"));
     // Thunk receives the C-ABI sentinel pointer
-    try testing.expect(has(s, "fn _w(_msg: [*:0]const u8, _level: i32, _ld: ?*anyopaque) callconv(.c) void {"));
+    try testing.expect(has(s, "fn __thunk(_msg: [*:0]const u8, _level: i32, __ld: ?*anyopaque) callconv(.c) void {"));
     // Thunk converts [*:0]const u8 → []const u8 via std.mem.span before calling _h
-    try testing.expect(has(s, "_h(@ptrCast(@alignCast(_ld)), std.mem.span(_msg), _level);"));
+    try testing.expect(has(s, "__h(@ptrCast(@alignCast(__ld)), std.mem.span(_msg), _level);"));
 }
 
 test "zig_backend: --zig-generate-c-api entity wrappers use C_XxxListener and adapter" {
@@ -14512,10 +14602,9 @@ test "zig_backend: C-ABI sequences of mirrors the C ABI can't hold name what fai
         .{ .source = "struct I { string s; }; typedef sequence<I> ISeq; interface E { void f(in ISeq x); };", .message = "does not pass a sequence of I as a parameter or result yet" },
         .{ .source = "struct I { string s; }; interface E { sequence<I> f(); };", .message = "does not pass a sequence of I as a parameter or result yet" },
         .{ .source = "struct I { string s; }; struct S { sequence<sequence<I>> nested; }; interface E { void f(in S s); };", .message = "does not hold a sequence of" },
-        // Zig holds these as a `BoundedArray`, C as an unbounded sequence,
-        // a char array, or an array of C values.
+        // Zig holds these as a `BoundedArray`, C as an unbounded sequence
+        // or an array of C values.
         .{ .source = "typedef sequence<long, 4> S4; interface E { void f(in S4 x); };", .message = "does not pass a bounded sequence as a parameter or result yet" },
-        .{ .source = "typedef string<4> B4; interface E { B4 f(); };", .message = "does not pass a bounded string typedef ('B4') as a parameter or result yet" },
         .{ .source = "struct I { string s; }; typedef I Pair[2]; interface E { void f(inout Pair x); };", .message = "does not pass an array of I as a parameter or result yet" },
         .{ .source = "struct S { sequence<string, 2> names; }; interface E { void f(in S s); };", .message = "does not hold a bounded sequence of []const u8 yet" },
     };

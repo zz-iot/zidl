@@ -3024,6 +3024,82 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)
+    // A Zig provider's exported C API, called from C and from C++'s
+    // --cpp-generate-impl classes.
+    {
+        const strings_step = b.step("test-c-abi-strings", "Pass bounded string typedefs and out and inout strings through a Zig provider's C API, from C and C++");
+        test_step.dependOn(strings_step);
+        const dir = "test/integration/c_abi_strings/";
+        const source = b.path(dir ++ "strings.idl");
+        const zig_gen = gens.run();
+        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const zig_dir = zig_gen.addOutputDirectoryArg("c-abi-strings-zig");
+        zig_gen.addFileArg(source);
+        const zig_module = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "strings.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const notes_source = b.path(dir ++ "notes.idl");
+        const notes_gen = gens.run();
+        notes_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const notes_dir = notes_gen.addOutputDirectoryArg("c-abi-strings-notes-zig");
+        notes_gen.addFileArg(notes_source);
+        const notes_module = b.createModule(.{
+            .root_source_file = notes_dir.path(b, "notes.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const provider = b.addLibrary(.{
+            .name = "zidl-c-abi-strings-provider",
+            .linkage = .static,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(dir ++ "provider.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+                .imports = &.{ .{ .name = "strings", .module = zig_module }, .{ .name = "notes", .module = notes_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+            }),
+        });
+        const c_gen = gens.run();
+        c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const c_dir = c_gen.addOutputDirectoryArg("c-abi-strings-c");
+        c_gen.addFileArg(source);
+        const c_notes_gen = gens.run();
+        c_notes_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const c_notes_dir = c_notes_gen.addOutputDirectoryArg("c-abi-strings-notes-c");
+        c_notes_gen.addFileArg(notes_source);
+        const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        consumer.addIncludePath(c_dir);
+        consumer.addIncludePath(c_notes_dir);
+        consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        consumer.linkLibrary(provider);
+        linkCdr(consumer, cdr_library);
+        strings_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-strings-c", .root_module = consumer })).step);
+
+        const cpp_gen = gens.run();
+        cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "-o" });
+        const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-strings-cpp");
+        cpp_gen.addFileArg(source);
+        const flags: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Werror" };
+        const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });
+        cpp_mod.addCSourceFile(.{ .file = b.path(dir ++ "test.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "strings_impl.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "strings_cdr.cpp"), .flags = flags });
+        cpp_mod.addIncludePath(cpp_dir);
+        cpp_mod.addIncludePath(c_dir);
+        cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+        cpp_mod.linkLibrary(provider);
+        linkCdr(cpp_mod, cdr_library);
+        const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-strings-cpp", .root_module = cpp_mod }));
+        cpp_run.expectExitCode(0);
+        strings_step.dependOn(&cpp_run.step);
+    }
+
     // ── Zig C-ABI mirrors (test/integration/c_abi_mirrors/README.md) ─────────
     // The generated C header's types, translated, against the Zig types that
     // cross for them; then a C program round-trips each through a Zig

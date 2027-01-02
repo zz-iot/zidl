@@ -951,6 +951,18 @@ const Builder = struct {
         return ir.isDestructorOp(op) or ir.isFinalizerOp(op);
     }
 
+    /// An operation's parameter, result or attribute type: a typedef of a
+    /// bounded string or wide string passes as that string, as the anonymous
+    /// `string<N>` does. Only a member holds one inline.
+    fn interfaceValueType(tr: ir.TypeRef) ir.TypeRef {
+        var t = tr;
+        while (t == .named and t.named == .typedef and t.named.typedef.dimensions.len == 0) t = t.named.typedef.type_ref;
+        return switch (t) {
+            .string, .wstring => |bound| if (bound != null) t else tr,
+            else => tr,
+        };
+    }
+
     fn buildOperation(
         self: *Builder,
         op: *const ast.OpDcl,
@@ -960,7 +972,7 @@ const Builder = struct {
         const return_type: ?ir.TypeRef = if (op.is_void)
             null
         else
-            try self.resolveTypeRef(&op.return_type, iface_qpath, scope);
+            interfaceValueType(try self.resolveTypeRef(&op.return_type, iface_qpath, scope));
 
         var params: std.ArrayListUnmanaged(ir.Parameter) = .empty;
         for (op.params, 0..) |*p, idx| {
@@ -976,7 +988,7 @@ const Builder = struct {
                     .out => .out,
                     .inout => .inout,
                 },
-                .type_ref = try self.resolveTypeRef(&p.type_spec, iface_qpath, scope),
+                .type_ref = interfaceValueType(try self.resolveTypeRef(&p.type_spec, iface_qpath, scope)),
                 .raw = try self.extractRaw(p.annotations),
             });
         }
@@ -1008,7 +1020,7 @@ const Builder = struct {
                 .name = pname,
                 .span = p.span,
                 .mode = .in_,
-                .type_ref = try self.resolveTypeRef(&p.type_spec, iface_qpath, scope),
+                .type_ref = interfaceValueType(try self.resolveTypeRef(&p.type_spec, iface_qpath, scope)),
                 .raw = try self.extractRaw(p.annotations),
             });
         }
@@ -1031,7 +1043,7 @@ const Builder = struct {
         scope: *const Scope,
         out: *std.ArrayListUnmanaged(ir.Attribute),
     ) anyerror!void {
-        const type_ref = try self.resolveTypeRef(&a.type_spec, iface_qpath, scope);
+        const type_ref = interfaceValueType(try self.resolveTypeRef(&a.type_spec, iface_qpath, scope));
         const raw = try self.extractRaw(a.annotations);
         switch (a.declarator) {
             .with_raises => |*wr| try out.append(self.alloc, .{

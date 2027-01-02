@@ -1,0 +1,8 @@
+// A Zig handler behind C's callback struct (`Note.notes`) fills out and
+// inout strings the way strings.idl's provider does (README.md). C++ has no
+// listener trampolines for out and inout parameters yet, so this is C's only.
+module Note {
+    @callback interface Notes {
+        void on_fill(out string t, inout wstring w, in string h);
+    };
+};
