@@ -3028,7 +3028,7 @@ pub fn build(b: *std.Build) void {
     // The Zig mirrors against the translated C header, then a C program
     // round-trips each map through a Zig provider's exported C API.
     {
-        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C");
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C and C++");
         test_step.dependOn(maps_step);
         const dir = "test/integration/c_abi_maps/";
         const source = b.path(dir ++ "maps.idl");
@@ -3084,6 +3084,25 @@ pub fn build(b: *std.Build) void {
         consumer.linkLibrary(provider);
         linkCdr(consumer, cdr_library);
         maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-c", .root_module = consumer })).step);
+
+        // C++'s --cpp-generate-impl classes over the same provider.
+        const cpp_gen = gens.run();
+        cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "-o" });
+        const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-maps-cpp");
+        cpp_gen.addFileArg(source);
+        const flags: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Werror" };
+        const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });
+        cpp_mod.addCSourceFile(.{ .file = b.path(dir ++ "test.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "maps_impl.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "maps_cdr.cpp"), .flags = flags });
+        cpp_mod.addIncludePath(cpp_dir);
+        cpp_mod.addIncludePath(c_dir);
+        cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+        cpp_mod.linkLibrary(provider);
+        linkCdr(cpp_mod, cdr_library);
+        const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-cpp", .root_module = cpp_mod }));
+        cpp_run.expectExitCode(0);
+        maps_step.dependOn(&cpp_run.step);
     }
 
     // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)

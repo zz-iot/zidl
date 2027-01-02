@@ -10050,7 +10050,7 @@ test "cpp_backend: a listener's value argument is converted from its C mirror, n
     // A value C++ cannot convert is refused by name.
     try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
         \\module M {
-        \\    struct Ev { map<long, long> m; };
+        \\    struct Ev { any a; };
         \\    @callback interface Lsn { void on_ev(in Ev e); };
         \\    interface Src { void set_listener(in Lsn l); };
         \\};
