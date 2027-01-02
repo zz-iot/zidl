@@ -11,6 +11,7 @@ const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
 const interface = @import("interface.zig");
 const cdr_skip = @import("cdr_skip.zig");
+const c_backend = @import("c.zig");
 const canonical = @import("canonical_key.zig");
 
 pub fn defaultCModuleName(alloc: std.mem.Allocator, opts: interface.Options) ![]u8 {
@@ -181,7 +182,7 @@ const CGen = struct {
             .type_decl => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
                 .typedef => |t| {
-                    if (t.type_ref == .sequence and t.dimensions.len == 0) {
+                    if (isCollectionTypedefDecl(t)) {
                         try self.addSeqTypedef(t);
                     }
                 },
@@ -210,7 +211,7 @@ const CGen = struct {
             .type_decl => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
                 .typedef => |t| {
-                    if (t.type_ref == .sequence and t.dimensions.len == 0) {
+                    if (isCollectionTypedefDecl(t)) {
                         try self.addSeqTypedef(t);
                     }
                 },
@@ -279,7 +280,7 @@ const CGen = struct {
     fn addSeqTypedef(self: *CGen, t: *const ir.Typedef) anyerror!void {
         const gop = try self.seen_seqs.getOrPut(self.alloc, t.qualified_name);
         if (gop.found_existing) return;
-        try self.collectTypeRefDeps(t.type_ref.sequence.element.*);
+        try self.collectTypeRefDeps(t.type_ref);
         try self.seq_typedefs.append(self.alloc, t);
     }
 
@@ -289,7 +290,7 @@ const CGen = struct {
                 .struct_ => |s| try self.addStruct(s),
                 .union_ => |u| try self.addUnion(u),
                 .typedef => |t| {
-                    if (t.type_ref == .sequence and t.dimensions.len == 0) {
+                    if (isCollectionTypedefDecl(t)) {
                         try self.addSeqTypedef(t);
                     } else {
                         try self.collectTypeRefDeps(t.type_ref);
@@ -371,7 +372,9 @@ const CGen = struct {
             }
         }
         if (self.opts.python_c_api_cdr_allocator) {
-            try self.write("#include \"zidl_allocator.h\"\n");
+            // zidl_cdr_alloc and zidl_cdr_free: the IDL's own header includes
+            // zidl_cdr.h only for some types.
+            try self.write("#include \"zidl_allocator.h\"\n#include \"zidl_cdr.h\"\n");
         }
         try self.write("\n");
         if (self.opts.handle_retire_hook.len > 0) {
@@ -1328,10 +1331,38 @@ const CGen = struct {
         }
     }
 
+    /// A map typedef's marshalers: `dict` to C's entries and back. Like a
+    /// list for a sequence, the `dict` an `out` or `inout` parameter passes
+    /// is updated in place.
+    fn emitMapTypedefMarshalers(self: *CGen, t: *const ir.Typedef, cn: []const u8) !void {
+        try self.print("static int _zidl_py_to_{s}(PyObject *py, {s} *out) {{\n", .{ cn, cn });
+        try self.print("    memset(out, 0, sizeof({s}));\n", .{cn});
+        try self.write("    if (!py || py == Py_None) return 0;\n");
+        try self.emitPyToValue(t.type_ref, "py", "(*out)", "    ");
+        try self.write("    return 0;\n}\n\n");
+
+        try self.print("static int _zidl_py_from_{s}(const {s} *in, PyObject *py) {{\n", .{ cn, cn });
+        try self.write("    if (!py || py == Py_None || !PyDict_Check(py)) return 0;\n");
+        try self.write("    PyObject *_tmp = NULL;\n");
+        try self.emitValueToPy(t.type_ref, "(*in)", "_tmp", "    ");
+        try self.write("    if (!_tmp) return -1;\n");
+        try self.write("    PyDict_Clear(py);\n");
+        try self.write("    int _rc = PyDict_Update(py, _tmp);\n");
+        try self.write("    Py_DECREF(_tmp);\n    return _rc;\n}\n\n");
+
+        try self.print("static void _zidl_py_cleanup_{s}({s} *v) {{\n", .{ cn, cn });
+        try self.emitCleanupField(t.type_ref, &.{}, "(*v)", "    ");
+        try self.write("}\n\n");
+    }
+
     fn emitSeqMarshalers(self: *CGen) !void {
         for (self.seq_typedefs.items) |t| {
             const cn = try self.cName(t.qualified_name);
             defer self.alloc.free(cn);
+            if (t.type_ref == .map) {
+                try self.emitMapTypedefMarshalers(t, cn);
+                continue;
+            }
             const elem = t.type_ref.sequence.element.*;
             const elem_r = cdr_skip.resolveAlias(elem);
             const c_elem = try self.cTypeName(elem);
@@ -1521,8 +1552,8 @@ const CGen = struct {
     }
 
     fn emitPyToValue(self: *CGen, tr: ir.TypeRef, py_expr: []const u8, c_target: []const u8, pad: []const u8) anyerror!void {
-        // Check named sequence typedef before resolving alias away.
-        if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0) {
+        // Check named sequence or map typedef before resolving alias away.
+        if (isSeqTypedef(tr)) {
             const cn = try self.cName(tr.named.typedef.qualified_name);
             defer self.alloc.free(cn);
             try self.print("{s}if (_zidl_py_to_{s}({s}, &({s})) < 0) return -1;\n", .{ pad, cn, py_expr, c_target });
@@ -1632,6 +1663,37 @@ const CGen = struct {
                     try self.print("{s}            Py_DECREF(_iel{d});\n{s}        }}\n{s}    }}\n{s}    Py_DECREF(_iseq{d});\n{s}}}\n", .{ pad, lid, pad, pad, pad, lid, pad });
                 }
             },
+            .map => |m| {
+                // The dict's items are borrowed: nothing to release on failure.
+                const lid = self.nextLoopId();
+                try self.print("{s}{{\n", .{pad});
+                try self.print("{s}    PyObject *_md{d} = {s};\n", .{ pad, lid, py_expr });
+                try self.print("{s}    if (!PyDict_Check(_md{d})) {{ PyErr_SetString(PyExc_TypeError, \"expected dict\"); return -1; }}\n", .{ pad, lid });
+                try self.print("{s}    Py_ssize_t _mn{d} = PyDict_Size(_md{d});\n", .{ pad, lid, lid });
+                try self.print("{s}    if (_mn{d} > (Py_ssize_t)UINT32_MAX) {{ PyErr_SetString(PyExc_OverflowError, \"map too large\"); return -1; }}\n", .{ pad, lid });
+                try self.print("{s}    if (_mn{d} > 0) {{\n", .{ pad, lid });
+                try self.print("{s}        ({s})._buffer = _zidl_py_alloc((size_t)_mn{d} * sizeof(*({s})._buffer));\n", .{ pad, c_target, lid, c_target });
+                try self.print("{s}        if (!({s})._buffer) {{ PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
+                try self.print("{s}        memset(({s})._buffer, 0, (size_t)_mn{d} * sizeof(*({s})._buffer));\n", .{ pad, c_target, lid, c_target });
+                try self.print("{s}        ({s})._maximum = (uint32_t)_mn{d}; ({s})._release = true;\n", .{ pad, c_target, lid, c_target });
+                try self.print("{s}        Py_ssize_t _mpos{d} = 0; PyObject *_mk{d} = NULL, *_mv{d} = NULL;\n", .{ pad, lid, lid, lid });
+                try self.print("{s}        for (uint32_t _mi{d} = 0; _mi{d} < (uint32_t)_mn{d} && PyDict_Next(_md{d}, &_mpos{d}, &_mk{d}, &_mv{d}); _mi{d}++) {{\n", .{ pad, lid, lid, lid, lid, lid, lid, lid, lid });
+                // Counted first: cleanup frees what a failed entry holds.
+                try self.print("{s}            ({s})._length = _mi{d} + 1;\n", .{ pad, c_target, lid });
+                const key_tgt = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_mi{d}].key", .{ c_target, lid });
+                defer self.alloc.free(key_tgt);
+                const value_tgt = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_mi{d}].value", .{ c_target, lid });
+                defer self.alloc.free(value_tgt);
+                const key_py = try std.fmt.allocPrint(self.alloc, "_mk{d}", .{lid});
+                defer self.alloc.free(key_py);
+                const value_py = try std.fmt.allocPrint(self.alloc, "_mv{d}", .{lid});
+                defer self.alloc.free(value_py);
+                const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}            ", .{pad});
+                defer self.alloc.free(sub_pad);
+                try self.emitPyToValue(m.key.*, key_py, key_tgt, sub_pad);
+                try self.emitPyToValue(m.value.*, value_py, value_tgt, sub_pad);
+                try self.print("{s}        }}\n{s}    }}\n{s}}}\n", .{ pad, pad, pad });
+            },
             else => return error.UnsupportedInterfaceType,
         }
     }
@@ -1669,6 +1731,12 @@ const CGen = struct {
     }
 
     fn emitValueToPy(self: *CGen, tr: ir.TypeRef, c_expr: []const u8, py_out: []const u8, pad: []const u8) anyerror!void {
+        if (isSeqTypedef(tr) and tr.named.typedef.type_ref == .map) {
+            const cn = try self.cName(tr.named.typedef.qualified_name);
+            defer self.alloc.free(cn);
+            try self.print("{s}{s} = PyDict_New();\n{s}if ({s} && _zidl_py_from_{s}(&({s}), {s}) < 0) {{ Py_DECREF({s}); {s} = NULL; }}\n", .{ pad, py_out, pad, py_out, cn, c_expr, py_out, py_out, py_out });
+            return;
+        }
         if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0) {
             const elem_r = cdr_skip.resolveAlias(tr.named.typedef.type_ref.sequence.element.*);
             if (elem_r == .base and elem_r.base == .octet) {
@@ -1739,6 +1807,32 @@ const CGen = struct {
                     try self.print("{s}        if (!_sel{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n{s}        PyList_SetItem({s}, (Py_ssize_t)_si{d}, _sel{d});\n{s}    }}\n{s}}}\n", .{ pad, lid, py_out, py_out, pad, py_out, lid, lid, pad, pad });
                 }
             },
+            .map => |m| {
+                // A key C repeats keeps its first value.
+                const lid = self.nextLoopId();
+                try self.print("{s}{s} = PyDict_New();\n", .{ pad, py_out });
+                try self.print("{s}if ({s}) {{\n", .{ pad, py_out });
+                try self.print("{s}    for (uint32_t _mi{d} = 0; _mi{d} < ({s})._length; _mi{d}++) {{\n", .{ pad, lid, lid, c_expr, lid });
+                try self.print("{s}        PyObject *_mk{d} = NULL, *_mv{d} = NULL;\n", .{ pad, lid, lid });
+                const key_expr = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_mi{d}].key", .{ c_expr, lid });
+                defer self.alloc.free(key_expr);
+                const value_expr = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_mi{d}].value", .{ c_expr, lid });
+                defer self.alloc.free(value_expr);
+                const key_py = try std.fmt.allocPrint(self.alloc, "_mk{d}", .{lid});
+                defer self.alloc.free(key_py);
+                const value_py = try std.fmt.allocPrint(self.alloc, "_mv{d}", .{lid});
+                defer self.alloc.free(value_py);
+                const sub_pad = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
+                defer self.alloc.free(sub_pad);
+                try self.emitValueToPy(m.key.*, key_expr, key_py, sub_pad);
+                try self.print("{s}        if (!_mk{d}) {{ Py_DECREF({s}); {s} = NULL; break; }}\n", .{ pad, lid, py_out, py_out });
+                try self.emitValueToPy(m.value.*, value_expr, value_py, sub_pad);
+                try self.print("{s}        int _mc{d} = _mv{d} ? PyDict_Contains({s}, _mk{d}) : -1;\n", .{ pad, lid, lid, py_out, lid });
+                try self.print("{s}        if (_mc{d} == 0) _mc{d} = PyDict_SetItem({s}, _mk{d}, _mv{d});\n", .{ pad, lid, lid, py_out, lid, lid });
+                try self.print("{s}        Py_DECREF(_mk{d}); Py_XDECREF(_mv{d});\n", .{ pad, lid, lid });
+                try self.print("{s}        if (_mc{d} < 0) {{ Py_DECREF({s}); {s} = NULL; break; }}\n", .{ pad, lid, py_out, py_out });
+                try self.print("{s}    }}\n{s}}}\n", .{ pad, pad });
+            },
             else => return error.UnsupportedInterfaceType,
         }
     }
@@ -1764,7 +1858,7 @@ const CGen = struct {
             try self.emitCleanupArray(tr, dims, c_expr, pad);
             return;
         }
-        if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0) {
+        if (isSeqTypedef(tr)) {
             const cn = try self.cName(tr.named.typedef.qualified_name);
             defer self.alloc.free(cn);
             try self.print("{s}_zidl_py_cleanup_{s}(&({s}));\n", .{ pad, cn, c_expr });
@@ -1812,17 +1906,35 @@ const CGen = struct {
                 try self.print("{s}    _zidl_py_free(({s})._buffer, (size_t)({s})._maximum * sizeof({s}));\n", .{ pad, c_expr, c_expr, c_elem });
                 try self.print("{s}}}\n{s}({s})._buffer = NULL; ({s})._length = 0; ({s})._maximum = 0; ({s})._release = false;\n", .{ pad, pad, c_expr, c_expr, c_expr, c_expr });
             },
+            .map => |m| {
+                const lid = self.nextLoopId();
+                try self.print("{s}if (({s})._buffer && ({s})._release) {{\n", .{ pad, c_expr, c_expr });
+                if (elemNeedsCleanup(m.key.*) or elemNeedsCleanup(m.value.*)) {
+                    try self.print("{s}    for (uint32_t _ci{d} = 0; _ci{d} < ({s})._length; _ci{d}++) {{\n", .{ pad, lid, lid, c_expr, lid });
+                    const key = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ci{d}].key", .{ c_expr, lid });
+                    defer self.alloc.free(key);
+                    const value = try std.fmt.allocPrint(self.alloc, "({s})._buffer[_ci{d}].value", .{ c_expr, lid });
+                    defer self.alloc.free(value);
+                    const sp = try std.fmt.allocPrint(self.alloc, "{s}        ", .{pad});
+                    defer self.alloc.free(sp);
+                    try self.emitCleanupField(m.key.*, &.{}, key, sp);
+                    try self.emitCleanupField(m.value.*, &.{}, value, sp);
+                    try self.print("{s}    }}\n", .{pad});
+                }
+                try self.print("{s}    _zidl_py_free(({s})._buffer, (size_t)({s})._maximum * sizeof(*({s})._buffer));\n", .{ pad, c_expr, c_expr, c_expr });
+                try self.print("{s}}}\n{s}({s})._buffer = NULL; ({s})._length = 0; ({s})._maximum = 0; ({s})._release = false;\n", .{ pad, pad, c_expr, c_expr, c_expr, c_expr });
+            },
             else => {},
         }
     }
 
     fn elemNeedsCleanup(tr: ir.TypeRef) bool {
-        if (tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence) return true;
+        if (tr == .named and tr.named == .typedef and (tr.named.typedef.type_ref == .sequence or tr.named.typedef.type_ref == .map)) return true;
         const r = cdr_skip.resolveAlias(tr);
         return switch (r) {
             .string => |b| b == null,
             .wstring => |b| b == null,
-            .sequence => true,
+            .sequence, .map => true,
             .named => |td| switch (td) {
                 .struct_, .union_ => true,
                 .typedef => |t| elemNeedsCleanup(t.type_ref),
@@ -2408,7 +2520,11 @@ const CGen = struct {
         }
         try self.write("    PyObject *_out = NULL;\n");
         try self.emitValueToPy(rt, "_ret", "_out", "    ");
-        if (isStructTypeRef(rt)) {
+        if (isSeqTypedef(rt)) {
+            const cn = try self.cName(rt.named.typedef.qualified_name);
+            defer self.alloc.free(cn);
+            try self.print("    _zidl_py_cleanup_{s}(&_ret);\n", .{cn});
+        } else if (isStructTypeRef(rt)) {
             const cn = try self.cName(ir.typeDeclQualifiedName(r.named));
             defer self.alloc.free(cn);
             try self.print("    _zidl_py_cleanup_{s}(&_ret);\n", .{cn});
@@ -2567,6 +2683,7 @@ const CGen = struct {
             .string => self.alloc.dupe(u8, "char *"),
             .wstring => self.alloc.dupe(u8, "uint16_t *"),
             .sequence => |seq| self.cSeqTypeName(seq.element.*),
+            .map => c_backend.cTypeName(self.alloc, self.opts.type_prefix, r),
             .named => |td| self.cName(ir.typeDeclQualifiedName(td)),
             else => error.UnsupportedInterfaceType,
         };
@@ -2633,8 +2750,14 @@ fn isStructTypeRef(tr: ir.TypeRef) bool {
     return r == .named and (r.named == .struct_ or r.named == .union_);
 }
 
+/// A sequence or map typedef: both cross with `_zidl_py_to_`, `_from_` and
+/// `_cleanup_` marshalers of their own.
 fn isSeqTypedef(tr: ir.TypeRef) bool {
-    return tr == .named and tr.named == .typedef and tr.named.typedef.type_ref == .sequence and tr.named.typedef.dimensions.len == 0;
+    return tr == .named and tr.named == .typedef and isCollectionTypedefDecl(tr.named.typedef);
+}
+
+fn isCollectionTypedefDecl(t: *const ir.Typedef) bool {
+    return (t.type_ref == .sequence or t.type_ref == .map) and t.dimensions.len == 0;
 }
 
 fn isCallbackTypeRef(tr: ir.TypeRef) bool {
@@ -2954,16 +3077,19 @@ test "python_capi: unsupported C-ABI field and parameter types fail explicitly" 
         .generate_interfaces = true,
     }));
 
+    // A map member converts from a dict (test/integration/c_abi_maps).
     const map_struct =
-        \\module BadMap {
+        \\module OkMap {
         \\    struct HasMap { map<long, long> m; };
         \\    interface Svc { void send(in HasMap x); };
         \\};
     ;
-    try testing.expectError(error.UnsupportedInterfaceType, genCExt(testing.allocator, map_struct, .{
-        .input_stem = "bad_map",
+    const map_code = try genCExt(testing.allocator, map_struct, .{
+        .input_stem = "ok_map",
         .generate_interfaces = true,
-    }));
+    });
+    defer testing.allocator.free(map_code);
+    try testing.expect(std.mem.indexOf(u8, map_code, "PyDict_Next(") != null);
 
     const any_struct =
         \\module BadAny {

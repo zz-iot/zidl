@@ -61,7 +61,7 @@ cell is a test to write, and a **gap** a bug to fix.
 | `wstring` | sequence element | ok | ok | ok | ok | ok | ok |
 | bounded string, bounded `wstring` | sequence element | untested | error | untested | untested | untested | untested |
 | `wstring` | parameter, result, attribute | ok (result) | ok (result) | ok (result) | error | untested | untested |
-| map (typedef or anonymous) | parameter, result, member, union case | ok | ok | ok | error | error | ok |
+| map (typedef or anonymous) | parameter, result, member, union case | ok | ok | ok | error | ok | ok |
 | map of interfaces | anywhere | error | untested | error | error | error | error |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | error | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
@@ -75,7 +75,7 @@ cell is a test to write, and a **gap** a bug to fix.
 C, Zig, C++, Python, Rust and Java cells marked ok are what this test runs,
 except the string rows. Strings as parameters, results and attributes are
 what `../c_abi_strings` runs, for C, Zig and C++, and the map rows are what
-`../c_abi_maps` runs, for C, Zig, C++ and Rust; the other string cells come
+`../c_abi_maps` runs, for C, Zig, C++, Python and Rust; the other string cells come
 from generating probe IDL (for Java, also compiling its JNI code), so their ok
 means it generates, not that a test round-trips it.
 

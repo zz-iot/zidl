@@ -53,8 +53,11 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   key/value entries through mirrors, for parameters, results, struct members
   and union cases. Before, a union with a map case didn't compile, and a map
   parameter or member crossed in Zig's layout (#211). C++'s
-  `--cpp-generate-impl` classes and Rust's `--generate-interfaces` bindings
-  pass them too; Rust refused them before. See
+  `--cpp-generate-impl` classes and Rust's and Python's `--generate-interfaces`
+  bindings pass them too; Rust and Python refused them before. Python now
+  frees a sequence typedef result too, and with `--python-c-api-cdr-allocator`
+  includes `zidl_cdr.h` itself: before, the extension didn't compile unless
+  the IDL's own header included it. See
   [`test/integration/c_abi_maps/README.md`](test/integration/c_abi_maps/README.md).
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30

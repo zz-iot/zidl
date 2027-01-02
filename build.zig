@@ -3028,7 +3028,7 @@ pub fn build(b: *std.Build) void {
     // The Zig mirrors against the translated C header, then a C program
     // round-trips each map through a Zig provider's exported C API.
     {
-        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++ and Rust");
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++, Rust and Python");
         test_step.dependOn(maps_step);
         const dir = "test/integration/c_abi_maps/";
         const source = b.path(dir ++ "maps.idl");
@@ -3153,6 +3153,32 @@ pub fn build(b: *std.Build) void {
             const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_maps");
             run.addFileArg(rust_round_trip);
             run.expectStdOutEqual("rust c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+        };
+
+        // Python's: an abi3 extension holding the provider.
+        if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| if (findPythonIncludeDir(b, python)) |py_inc| {
+            const py_gen = gens.run();
+            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "--python-c-api-cdr-allocator", "-o" });
+            const py_dir = py_gen.addOutputDirectoryArg("c-abi-maps-python");
+            py_gen.addFileArg(source);
+            const ext_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "maps_py.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror", "-DZIDL_PY_EXPORT_RUNTIME" } });
+            ext_mod.addIncludePath(c_dir);
+            ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+            ext_mod.linkLibrary(foreign_provider);
+            linkCdr(ext_mod, foreign_cdr);
+            const ext_lib = b.addLibrary(.{ .name = "_maps_py", .linkage = .dynamic, .root_module = ext_mod });
+            ext_lib.linker_allow_shlib_undefined = true;
+            const stage = b.addWriteFiles();
+            _ = stage.addCopyFile(py_dir.path(b, "maps.py"), "maps.py");
+            _ = stage.addCopyFile(ext_lib.getEmittedBin(), "_maps_py.abi3.so");
+            const run = b.addSystemCommand(&.{ python, "-B" });
+            run.addFileArg(b.path(dir ++ "test.py"));
+            run.addDirectoryArg(stage.getDirectory());
+            run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run.expectStdOutEqual("python c_abi_maps: all checks passed\n");
             maps_step.dependOn(&run.step);
         };
     }
