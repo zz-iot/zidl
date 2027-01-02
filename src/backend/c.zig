@@ -32,6 +32,7 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const encapKindC = cdr_skip.encapKindC;
@@ -1865,6 +1866,10 @@ fn typeDeclHasKeyC(td: ir.TypeDecl) bool {
 }
 
 fn structHasKeyC(s: *const ir.Struct) bool {
+    return memo.of(structHasKeyCUncached, s);
+}
+
+fn structHasKeyCUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         if (typeDeclHasKeyC(base)) return true;
     }
@@ -1902,6 +1907,10 @@ fn typedefHasStandaloneFree(t: *const ir.Typedef) bool {
 }
 
 fn structHasSequenceFields(s: *const ir.Struct) bool {
+    return memo.of(structHasSequenceFieldsUncached, s);
+}
+
+fn structHasSequenceFieldsUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
             .struct_ => |bs| if (structHasSequenceFields(bs)) return true,
@@ -1953,6 +1962,10 @@ pub fn typeRefHasSequence(tr: ir.TypeRef) bool {
 /// `_free` function for any union, and `typeRefHasSequence`'s `.named`
 /// switch had no `.union_` arm at all.
 fn unionHasSequenceFields(u: *const ir.Union) bool {
+    return memo.of(unionHasSequenceFieldsUncached, u);
+}
+
+fn unionHasSequenceFieldsUncached(u: *const ir.Union) bool {
     for (u.cases) |cas| {
         if (memberOwnsHeap(cas)) return true;
     }
@@ -1968,6 +1981,10 @@ fn isDefaultUnionCase(cas: ir.UnionCase) bool {
 }
 
 fn structHasOptional(s: *const ir.Struct) bool {
+    return memo.of(structHasOptionalUncached, s);
+}
+
+fn structHasOptionalUncached(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_optional) return true;
     }
@@ -2024,6 +2041,10 @@ fn memberHasNestedDefault(m: ir.StructMember) bool {
 }
 
 fn structHasDefault(s: *const ir.Struct) bool {
+    return memo.of(structHasDefaultUncached, s);
+}
+
+fn structHasDefaultUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
             .struct_ => |bs| if (structHasDefault(bs)) return true,
@@ -2049,6 +2070,10 @@ fn typeRefHasStructDefault(tr: ir.TypeRef) bool {
 }
 
 fn structHasOwnedFields(s: *const ir.Struct) bool {
+    return memo.of(structHasOwnedFieldsUncached, s);
+}
+
+fn structHasOwnedFieldsUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
             .struct_ => |bs| if (structHasOwnedFields(bs)) return true,
@@ -2077,6 +2102,10 @@ fn typeRefHasOwnedFields(tr: ir.TypeRef) bool {
 }
 
 fn structHasStringDefault(s: *const ir.Struct) bool {
+    return memo.of(structHasStringDefaultUncached, s);
+}
+
+fn structHasStringDefaultUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
             .struct_ => |bs| if (structHasStringDefault(bs)) return true,
@@ -2107,6 +2136,10 @@ fn typeRefHasStringDefault(tr: ir.TypeRef) bool {
 }
 
 fn structHasNonOptionalStringDefault(s: *const ir.Struct) bool {
+    return memo.of(structHasNonOptionalStringDefaultUncached, s);
+}
+
+fn structHasNonOptionalStringDefaultUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         switch (base) {
             .struct_ => |bs| if (structHasNonOptionalStringDefault(bs)) return true,

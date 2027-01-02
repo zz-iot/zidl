@@ -46,6 +46,7 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const encapKindC = cdr_skip.encapKindC;
@@ -6847,6 +6848,10 @@ fn typeRefIsCppNonTrivial(tr: ir.TypeRef) bool {
 }
 
 fn structIsCppNonTrivial(s: *const ir.Struct) bool {
+    return memo.of(structIsCppNonTrivialUncached, s);
+}
+
+fn structIsCppNonTrivialUncached(s: *const ir.Struct) bool {
     if (s.base) |b| {
         switch (b) {
             .struct_ => |bs| if (structIsCppNonTrivial(bs)) return true,
@@ -6866,6 +6871,10 @@ fn structIsCppNonTrivial(s: *const ir.Struct) bool {
 /// explicit constructor/destructor/copy special member functions instead of
 /// the (otherwise ill-formed) implicit ones.
 fn unionNeedsCppLifetime(u: *const ir.Union) bool {
+    return memo.of(unionNeedsCppLifetimeUncached, u);
+}
+
+fn unionNeedsCppLifetimeUncached(u: *const ir.Union) bool {
     for (u.cases) |cas| {
         if (cas.annotations.is_external) return true;
         if (typeRefIsCppNonTrivial(cas.type_ref)) return true;
@@ -6944,6 +6953,10 @@ fn typeDeclHasKeyCpp(td: ir.TypeDecl) bool {
 }
 
 fn structHasKeyCpp(s: *const ir.Struct) bool {
+    return memo.of(structHasKeyCppUncached, s);
+}
+
+fn structHasKeyCppUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         if (typeDeclHasKeyCpp(base)) return true;
     }

@@ -94,3 +94,26 @@ struct LiteralAlias { @default("alias") LiteralText text; };
 // A struct case that owns memory: its decode failing frees what it read.
 struct TextPair { long a; string text; };
 union StructCase switch (long) { case 1: TextPair pair; default: long number; };
+
+// Anonymous sequences and maps, whose Zig types are struct literals: each
+// spelling is a type of its own, so the codecs and defaults must reuse the
+// member's.
+union AnonCases switch (long) {
+    case 1: sequence<long> s;
+    case 2: long x;
+    case 3: sequence<sequence<string>, 3> nested;
+    case 4: map<long, string> m;
+    case 5: sequence<long> arr[2];
+};
+
+union AnonFirst switch (long) {
+    case 0: sequence<long> arr[2];
+    case 1: long x;
+};
+
+struct AnonHolder {
+    AnonCases value;
+    AnonFirst first;
+    sequence<long> arr[2];
+    sequence<sequence<string>, 3> nested;
+};

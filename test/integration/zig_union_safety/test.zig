@@ -652,3 +652,34 @@ test "StructCase: a struct case cut short frees only what it read" {
         out.deinit(testing.allocator);
     }
 }
+
+test "anonymous sequence and map cases round-trip" {
+    const alloc = testing.allocator;
+    const inner = [_]i32{ 4, 5 };
+    var cases = [_]fixture.AnonCases{
+        .{ ._d = 1, ._u = .{ .s = .{ ._maximum = 3, ._length = 3, ._buffer = @constCast(&[_]i32{ 1, 2, 3 }) } } },
+        .{ ._d = 5, ._u = .{ .arr = .{ .{ ._maximum = 2, ._length = 2, ._buffer = @constCast(&inner) }, .{} } } },
+    };
+    for (&cases) |*value| {
+        var holder: fixture.AnonHolder = .{};
+        holder.value = value.*;
+        var buf: [1 << 12]u8 = undefined;
+        var writer = zidl_cdr.RuntimeWriter.initFixed(&buf, .xcdr2, .little);
+        try writer.writeEncapHeader();
+        try fixture.AnonHolder.serialize(&writer, holder);
+        var reader = try zidl_cdr.CdrReader.init(writer.bytes());
+        var out: fixture.AnonHolder = .{};
+        defer out.deinit(alloc);
+        try fixture.AnonHolder.deserializeInto(&out, &reader, alloc);
+        try testing.expectEqual(value._d, out.value._d);
+        switch (value._d) {
+            1 => try testing.expectEqualSlices(i32, &.{ 1, 2, 3 }, out.value._u.s._buffer.?[0..out.value._u.s._length]),
+            5 => {
+                try testing.expectEqualSlices(i32, &inner, out.value._u.arr[0]._buffer.?[0..out.value._u.arr[0]._length]);
+                try testing.expectEqual(@as(u32, 0), out.value._u.arr[1]._length);
+            },
+            else => unreachable,
+        }
+        try testing.expectEqual(@as(i32, 0), out.first._d);
+    }
+}

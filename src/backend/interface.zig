@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const cdr_skip = @import("cdr_skip.zig");
 
 // ── Profile ───────────────────────────────────────────────────────────────────
@@ -705,6 +706,9 @@ pub const Backend = struct {
 
     pub fn generate(self: Backend, spec: *const ir.Spec, opts: Options) anyerror!void {
         try opts.validateHandleRetirement();
+        var cache: memo.Cache = .{};
+        const previous = memo.begin(&cache);
+        defer memo.end(&cache, previous);
         return self.vtable.generate(self.ctx, spec, opts);
     }
 

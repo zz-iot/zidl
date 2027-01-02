@@ -87,6 +87,12 @@ const Validator = struct {
     alloc: std.mem.Allocator,
     active: [128]?ir.TypeDecl = @splat(null),
     depth: usize = 0,
+    /// Results by struct or union, so a type reached along many paths is
+    /// judged once: without it the walk is exponential in a DAG's depth.
+    memo: std.AutoHashMapUnmanaged(usize, bool) = .empty,
+    /// Walks cut short by a type already being judged. A result reached
+    /// meanwhile depends on that assumption, and isn't remembered.
+    assumed: usize = 0,
 
     fn visit(self: *Validator, tr: ir.TypeRef) anyerror!bool {
         return switch (tr) {
@@ -98,39 +104,56 @@ const Validator = struct {
                 for (self.active[0..self.depth]) |old| if (old) |value| {
                     if (std.meta.activeTag(value) == std.meta.activeTag(td) and switch (td) {
                         inline else => |p, tag| @intFromPtr(p) == @intFromPtr(@field(value, @tagName(tag))),
-                    }) break :blk true;
+                    }) {
+                        self.assumed += 1;
+                        break :blk true;
+                    }
                 };
+                const key: ?usize = switch (td) {
+                    .struct_ => |p| @intFromPtr(p),
+                    .union_ => |p| @intFromPtr(p),
+                    else => null,
+                };
+                if (key) |k| if (self.memo.get(k)) |known| break :blk known;
                 if (self.depth == self.active.len) break :blk false;
-                self.active[self.depth] = td;
-                self.depth += 1;
-                defer self.depth -= 1;
-                break :blk switch (td) {
-                    .struct_ => |s| struct_blk: {
-                        const members = try fields(self.alloc, s);
-                        defer self.alloc.free(members);
-                        for (members) |field| {
-                            if (field.member.annotations.is_optional or !try self.visit(field.member.type_ref)) break :struct_blk false;
-                        }
-                        break :struct_blk true;
-                    },
-                    .union_ => |u| union_blk: {
-                        if (!try self.visit(u.discriminant)) break :union_blk false;
-                        for (u.cases) |cas| {
-                            if (cas.annotations.is_key or cas.annotations.is_optional or !try self.visit(cas.type_ref)) break :union_blk false;
-                        }
-                        break :union_blk true;
-                    },
-                    .typedef => |t| self.visit(t.type_ref),
-                    .enum_, .bitmask => true,
-                    else => false,
-                };
+                const assumed = self.assumed;
+                const result = try self.visitDecl(td);
+                if (key) |k| if (self.assumed == assumed) try self.memo.put(self.alloc, k, result);
+                break :blk result;
             },
+        };
+    }
+
+    fn visitDecl(self: *Validator, td: ir.TypeDecl) anyerror!bool {
+        self.active[self.depth] = td;
+        self.depth += 1;
+        defer self.depth -= 1;
+        return switch (td) {
+            .struct_ => |s| struct_blk: {
+                const members = try fields(self.alloc, s);
+                defer self.alloc.free(members);
+                for (members) |field| {
+                    if (field.member.annotations.is_optional or !try self.visit(field.member.type_ref)) break :struct_blk false;
+                }
+                break :struct_blk true;
+            },
+            .union_ => |u| union_blk: {
+                if (!try self.visit(u.discriminant)) break :union_blk false;
+                for (u.cases) |cas| {
+                    if (cas.annotations.is_key or cas.annotations.is_optional or !try self.visit(cas.type_ref)) break :union_blk false;
+                }
+                break :union_blk true;
+            },
+            .typedef => |t| self.visit(t.type_ref),
+            .enum_, .bitmask => true,
+            else => false,
         };
     }
 };
 
 pub fn supported(alloc: std.mem.Allocator, tr: ir.TypeRef) !bool {
     var validator = Validator{ .alloc = alloc };
+    defer validator.memo.deinit(alloc);
     return validator.visit(tr) catch |err| {
         if (err == error.RecursiveKeyInheritance) return false;
         return err;

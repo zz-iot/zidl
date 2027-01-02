@@ -13,6 +13,18 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   named `String`, as DDS-XTypes 1.3 Annex E's `DDS::String` is, no longer
   hides it from its module's other types. Members, accessors, sequences and
   maps of strings, and the CDR helpers, change spelling only.
+- **All backends: generation time is linear in how deeply types nest.** A type
+  reached along many paths, as in a chain or DAG of nested structs, unions or
+  typedefs, is judged once per generation. Before, the Zig backend took 27 s
+  on a 24-deep chain, and every backend was exponential on a DAG (#207).
+- **Zig: anonymous sequences and maps as union cases, and arrays of them, compile.**
+  Each spelling of their struct type is a type of its own, so decoders and
+  defaults now take the member's type (#208). Across the C ABI's mirrors
+  (`--zig-generate-c-api`), arrays of unbounded sequences, named or not, are
+  now copied element by element. Before, the Zig value and the mirror shared
+  the same buffers, and both freed them.
+- **Zig: parameters named as Zig keywords or primitives** (`type`, `error`,
+  `u8`) are spelled `@"…"`.
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30
 
