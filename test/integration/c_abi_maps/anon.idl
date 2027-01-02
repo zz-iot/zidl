@@ -1,0 +1,9 @@
+// Anonymous maps as parameters, results and a listener's argument
+// (README.md). Java does not pass them yet, so they live apart from maps.idl.
+module An {
+    interface Bag {
+        map<string, long> swap(in map<string, long> m, inout map<string, long> io, out map<string, long> o);
+    };
+    @callback interface Seen { void on_seen(in map<string, long> seen); };
+    interface Hub { void watch(in Seen w); };
+};

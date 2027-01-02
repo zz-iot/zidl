@@ -1670,7 +1670,12 @@ const CGen = struct {
                 try self.print("{s}    PyObject *_md{d} = {s};\n", .{ pad, lid, py_expr });
                 try self.print("{s}    if (!PyDict_Check(_md{d})) {{ PyErr_SetString(PyExc_TypeError, \"expected dict\"); return -1; }}\n", .{ pad, lid });
                 try self.print("{s}    Py_ssize_t _mn{d} = PyDict_Size(_md{d});\n", .{ pad, lid, lid });
-                try self.print("{s}    if (_mn{d} > (Py_ssize_t)UINT32_MAX) {{ PyErr_SetString(PyExc_OverflowError, \"map too large\"); return -1; }}\n", .{ pad, lid });
+                // Through unsigned types: a 32-bit Py_ssize_t can't hold
+                // UINT32_MAX, and a 32-bit size_t can't hold every byte count.
+                try self.print(
+                    "{[p]s}    if ((uint64_t)_mn{[l]d} > (uint64_t)UINT32_MAX || (size_t)_mn{[l]d} > SIZE_MAX / sizeof(*({[c]s})._buffer)) {{ PyErr_SetString(PyExc_OverflowError, \"map too large\"); return -1; }}\n",
+                    .{ .p = pad, .l = lid, .c = c_target },
+                );
                 try self.print("{s}    if (_mn{d} > 0) {{\n", .{ pad, lid });
                 try self.print("{s}        ({s})._buffer = _zidl_py_alloc((size_t)_mn{d} * sizeof(*({s})._buffer));\n", .{ pad, c_target, lid, c_target });
                 try self.print("{s}        if (!({s})._buffer) {{ PyErr_NoMemory(); return -1; }}\n", .{ pad, c_target });
@@ -2528,6 +2533,9 @@ const CGen = struct {
             const cn = try self.cName(ir.typeDeclQualifiedName(r.named));
             defer self.alloc.free(cn);
             try self.print("    _zidl_py_cleanup_{s}(&_ret);\n", .{cn});
+        } else if (r == .map or r == .sequence) {
+            // An anonymous collection, or an alias of a collection typedef.
+            try self.emitCleanupField(rt, &.{}, "_ret", "    ");
         }
         try self.write("    return _out;\n");
     }
@@ -2991,6 +2999,23 @@ test "python_capi: unions cross through their _d and _value slots" {
     try testing.expect(std.mem.indexOf(u8, code, "} else if ((out->_d) == 1) {") != null);
     try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_to_f128(_attr, &(out->_u.q))") != null);
     try testing.expect(std.mem.indexOf(u8, code, "_zidl_py_new_struct(\"M::U\")") != null);
+}
+
+test "python_capi: an anonymous map result is freed once converted; dict sizes check unsigned" {
+    const code = try genCExt(testing.allocator,
+        \\module M {
+        \\    struct S { map<string, long> m; };
+        \\    interface I { map<string, long> get(); void put(in S s1); };
+        \\};
+    , .{ .input_stem = "am", .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    const get = std.mem.indexOf(u8, code, "static PyObject *_py_M_I_get(") orelse return error.TestExpectedEqual;
+    const body = code[get..][0 .. std.mem.indexOf(u8, code[get..], "\n}\n") orelse return error.TestExpectedEqual];
+    // The C result's keys and buffer go once the dict holds copies.
+    try testing.expect(std.mem.indexOf(u8, body, "_zidl_py_free((_ret)._buffer") != null);
+    // A 32-bit Py_ssize_t can't hold UINT32_MAX.
+    try testing.expect(std.mem.indexOf(u8, code, "if ((uint64_t)_mn") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "(Py_ssize_t)UINT32_MAX") == null);
 }
 
 test "python_capi: an @external member or case points at its C value, NULL when absent" {

@@ -2939,6 +2939,8 @@ const Generator = struct {
     /// calling one would be a compile error, not a no-op.
     fn cApiMirrorInternalNeedsDeinit(self: *Generator, tr: ir.TypeRef) !bool {
         return switch (tr) {
+            // The export builds a native map from the C entries.
+            .map => true,
             .named => |td| switch (td) {
                 .struct_ => |st| self.structNeedsCleanup(st),
                 .union_ => |un| self.unionNeedsCleanup(un),
@@ -5368,10 +5370,9 @@ const Generator = struct {
                     };
                 },
             },
-            .sequence => blk: {
-                // Sequences: pass by pointer.  The Zig sequence type is not C-ABI
-                // compatible internally, but a pointer to it is always pointer-sized.
-                // Phase 3b will introduce proper C sequence struct conversion.
+            // Sequences and maps: by pointer, as their typedefs are (and as
+            // the export passes its native copy).
+            .sequence, .map => blk: {
                 const zig = try self.typeRefToZig(tr);
                 defer self.alloc.free(zig);
                 break :blk switch (mode) {

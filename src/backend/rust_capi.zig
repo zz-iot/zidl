@@ -2218,7 +2218,8 @@ const FfiGen = struct {
                         defer self.alloc.free(rty);
                         const src_expr = try std.fmt.allocPrint(self.alloc, "(*_p{d})", .{idx});
                         defer self.alloc.free(src_expr);
-                        try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::std::vec::Vec::new() }} else {{\n", .{ idx, rty, idx });
+                        // Empty for either collection: a Vec or a BTreeMap.
+                        try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::core::default::Default::default() }} else {{\n", .{ idx, rty, idx });
                         try self.emitAssignFromC(p.type_ref, &.{}, "_tmp", src_expr, "                ", true);
                         try self.write("                _tmp\n            };\n");
                     },

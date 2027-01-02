@@ -6,7 +6,11 @@ over the C backend's header), C++ (`test.cpp`, over `--cpp-generate-impl`)
 Rust (`test.rs`), Python (`test.py`) and Java (`MapsTest.java`, through a
 JNI shim, `java_shim.c`), all over `--generate-interfaces`.
 `layout.zig` checks each Zig type that crosses against the translated C
-header, as `../c_abi_mirrors` does. `zig build test-c-abi-maps` runs them
+header, as `../c_abi_mirrors` does. `anon.idl` passes anonymous maps as
+parameters and results, which Java does not yet, so they have a provider of
+their own (`anon_provider.zig`), called from C (`test_anon.c`) and Rust
+(`test_anon.rs`); its `Seen` listener checks Rust's listener bridge
+compiles. `zig build test-c-abi-maps` runs them
 all; Rust's needs `rustc`, Python's `python3` and its headers (and neither
 runs on Windows), Java's a JDK.
 

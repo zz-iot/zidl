@@ -3105,6 +3105,52 @@ pub fn build(b: *std.Build) void {
         linkCdr(consumer, cdr_library);
         maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-c", .root_module = consumer })).step);
 
+        // anon.idl's anonymous maps, which Java does not pass yet, through a
+        // provider of their own: from C, and from Rust below.
+        const anon_source = b.path(dir ++ "anon.idl");
+        const anon_zig_gen = gens.run();
+        anon_zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const anon_zig_dir = anon_zig_gen.addOutputDirectoryArg("c-abi-maps-anon-zig");
+        anon_zig_gen.addFileArg(anon_source);
+        const AnonProvider = struct {
+            fn add(owner: *std.Build, anon_dir: std.Build.LazyPath, rt: anytype, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                const anon = owner.createModule(.{
+                    .root_source_file = anon_dir.path(owner, "anon.zig"),
+                    .target = t,
+                    .sanitize_thread = tsan,
+                    .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+                });
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-maps-anon-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "anon_provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        .pic = true,
+                        .imports = &.{ .{ .name = "anon", .module = anon }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+                    }),
+                });
+            }
+        };
+        const anon_provider = AnonProvider.add(b, anon_zig_dir, runtimes, target, sanitize_thread);
+        const anon_foreign_provider = if (sanitize_thread)
+            AnonProvider.add(b, anon_zig_dir, @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false), target, false)
+        else
+            anon_provider;
+        const anon_c_gen = gens.run();
+        anon_c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const anon_c_dir = anon_c_gen.addOutputDirectoryArg("c-abi-maps-anon-c");
+        anon_c_gen.addFileArg(anon_source);
+        const anon_consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        anon_consumer.addCSourceFile(.{ .file = b.path(dir ++ "test_anon.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        anon_consumer.addIncludePath(anon_c_dir);
+        anon_consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        anon_consumer.linkLibrary(anon_provider);
+        linkCdr(anon_consumer, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-anon-c", .root_module = anon_consumer })).step);
+
         // C++'s --cpp-generate-impl classes over the same provider.
         const cpp_gen = gens.run();
         cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "-o" });
@@ -3154,6 +3200,34 @@ pub fn build(b: *std.Build) void {
             run.addFileArg(rust_round_trip);
             run.expectStdOutEqual("rust c_abi_maps: all checks passed\n");
             maps_step.dependOn(&run.step);
+
+            const anon_gen = gens.run();
+            anon_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
+            const anon_rs_dir = anon_gen.addOutputDirectoryArg("c-abi-maps-anon-rust");
+            anon_gen.addFileArg(anon_source);
+            const anon_rlib_cmd = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=anon", "-Aimproper_ctypes" });
+            anon_rlib_cmd.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            anon_rlib_cmd.addFileArg(anon_rs_dir.path(b, "anon.rs"));
+            anon_rlib_cmd.addArg("-o");
+            const anon_rlib = anon_rlib_cmd.addOutputFileArg("libanon.rlib");
+            const anon_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            anon_bin.addPrefixedFileArg("--extern=anon=", anon_rlib);
+            anon_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            anon_bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            anon_bin.addPrefixedDirectoryArg("-Lnative=", anon_foreign_provider.getEmittedBinDirectory());
+            anon_bin.addArg("-lstatic:+whole-archive=zidl-c-abi-maps-anon-provider");
+            anon_bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            anon_bin.addArg("-lstatic=zidl_cdr");
+            anon_bin.addArg("-lc");
+            anon_bin.step.dependOn(&anon_foreign_provider.step);
+            anon_bin.step.dependOn(&foreign_cdr.step);
+            anon_bin.addFileArg(b.path(dir ++ "test_anon.rs"));
+            anon_bin.addArg("-o");
+            const anon_round_trip = anon_bin.addOutputFileArg("test_rust_c_abi_maps_anon");
+            const anon_run = std.Build.Step.Run.create(b, "run test_rust_c_abi_maps_anon");
+            anon_run.addFileArg(anon_round_trip);
+            anon_run.expectStdOutEqual("rust c_abi_maps anon: all checks passed\n");
+            maps_step.dependOn(&anon_run.step);
         };
 
         // Python's: an abi3 extension holding the provider.

@@ -57,8 +57,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   `--generate-interfaces` bindings pass them too; Rust, Python and Java
   refused them before. Java passes a map parameter or result through a
   typedef, as it does a sequence, and its impl classes now spell a map
-  parameter's key and value types. Python now
-  frees a sequence typedef result too, and with `--python-c-api-cdr-allocator`
+  parameter's key and value types. An anonymous map parameter or result
+  works too: Zig passes an `in` one by pointer, as a typedef's, and frees
+  the native copies its export makes. Python now
+  frees a sequence typedef result, and an anonymous map result, too, and with `--python-c-api-cdr-allocator`
   includes `zidl_cdr.h` itself: before, the extension didn't compile unless
   the IDL's own header included it. See
   [`test/integration/c_abi_maps/README.md`](test/integration/c_abi_maps/README.md).
