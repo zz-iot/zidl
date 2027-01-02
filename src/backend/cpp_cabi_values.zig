@@ -305,10 +305,12 @@ pub const ValueConv = struct {
         try w.print(a, "ZIDL_C_UNUSED inline void zidl_c_free({s} &) {{}}\n\n", .{c});
     }
 
-    /// Its own fields only: neither the C nor the C++ type holds a base
-    /// bitset's.
+    /// Every named field, a base bitset's first: the C and C++ types both
+    /// hold them all (`Bitset.slots`).
     fn bitsetFields(self: *ValueConv, b: *const ir.Bitset, dst: []const u8, src: []const u8) !void {
-        for (b.fields) |f| for (f.names) |n| {
+        const slots = try b.slots(self.alloc);
+        defer self.alloc.free(slots);
+        for (slots) |slot| if (slot.name) |n| {
             try self.defs.print(self.alloc, "    {s}.{s} = {s}.{s};\n", .{ dst, n, src, n });
         };
     }

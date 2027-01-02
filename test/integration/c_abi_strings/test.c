@@ -15,6 +15,7 @@
 extern Str_Texts test_strings_texts(void);
 extern Note_Notes test_strings_notes(void);
 extern uint32_t test_strings_notes_calls(void);
+extern bool test_strings_zig_methods(void);
 
 static size_t live_blocks, live_bytes;
 
@@ -78,6 +79,19 @@ static void check_bounded(Str_Texts t) {
     Str_Texts_set_label(t, "lbl");
     assert(strcmp(Str_Texts_get_label(t), "lbl") == 0);
     assert(eq_wstr(Str_Texts_short_name(t), "sh"));
+    assert(strcmp(Str_Texts_get_code(t), "c0de") == 0);
+}
+
+/* Aliases of strings: as the strings they name. */
+static void check_aliases(Str_Texts t) {
+    char *b = (char *)(uintptr_t)1;
+    uint16_t *c = dup_wstr("w");
+    assert(strcmp(Str_Texts_retitle(t, "a", &b, &c), "titled") == 0);
+    assert(strcmp(b, "a") == 0);
+    assert(eq_wstr(c, "w+"));
+    zidl_cdr_free_str(b);
+    zidl_cdr_free_wstr(c);
+    assert(test_strings_zig_methods());
 }
 
 /* An out slot's old value is never read: C's storage may be uninitialized. */
@@ -146,7 +160,17 @@ static void check_listener(void) {
     assert(w == w_in);
     zidl_cdr_free_str(t);
     zidl_cdr_free_wstr(w);
-    assert(test_strings_notes_calls() == 2);
+
+    n.on_tag("tag", "cd", "text", n.listener_data);
+
+    char *x = (char *)(uintptr_t)1, *y = dup_str("kept");
+    char *const y_in = y;
+    n.on_names(&x, 1, &y, 2, 3, 4, 5, 6, n.listener_data);
+    assert(strcmp(x, "x") == 0);
+    assert(y == y_in);
+    zidl_cdr_free_str(x);
+    zidl_cdr_free_str(y);
+    assert(test_strings_notes_calls() == 4);
 }
 
 int main(void) {
@@ -156,6 +180,7 @@ int main(void) {
     check_bounded(t);
     check_out(t);
     check_inout(t);
+    check_aliases(t);
     check_listener();
     assert(live_blocks == 0 && live_bytes == 0);
     for (size_t i = 0; i < freed_len; ++i) free(freed[i]);

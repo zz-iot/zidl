@@ -2,7 +2,14 @@
 // inout strings the way strings.idl's provider does (README.md). C++ has no
 // listener trampolines for out and inout parameters yet, so this is C's only.
 module Note {
+    typedef string<8> Tag;
+    typedef string Text;
+
     @callback interface Notes {
         void on_fill(out string t, inout wstring w, in string h);
+        // Bounded strings and aliases reach the handler as slices.
+        void on_tag(in Tag label, in string<4> code, in Text body);
+        // Parameters named like the thunk's locals (`_str_x` and so on).
+        void on_names(out string x, in long str_x, inout string y, in long in_y, in long empty_y, in long mir_y, in long p, in long q);
     };
 };

@@ -4020,11 +4020,16 @@ const Generator = struct {
                 defer self.alloc.free(zt);
                 // A mirrored struct the handler fills in: a pointer to
                 // the converted local, copied back after (see the thunk).
-                if (p.mode != .in_) if (slotStringUnit(p.type_ref)) |unit| {
-                    // The slot the export's callee gets (see `cApiTypeRef`).
-                    try self.print(", *[:0]const {s}", .{unit});
+                if (slotStringUnit(p.type_ref)) |unit| {
+                    // The slot the export's callee gets (see `cApiTypeRef`);
+                    // an `in` string, bounded or not, as a slice.
+                    if (p.mode == .in_) {
+                        try self.print(", []const {s}", .{unit});
+                    } else {
+                        try self.print(", *[:0]const {s}", .{unit});
+                    }
                     continue;
-                };
+                }
                 const by_ptr = p.mode != .in_ and try self.cApiMirrorWanted(p.type_ref);
                 try self.print(", {s}{s}", .{ if (by_ptr) "*" else "", zt });
             }
@@ -4089,13 +4094,13 @@ const Generator = struct {
                 if (p.mode == .out) {
                     try self.print("                _{s}.* = .{{}};\n", .{p.name});
                     try self.ind();
-                    try self.print("                {s} _mir_{s}: {s} = .{{}};\n", .{ kw, p.name, inner });
+                    try self.print("                {s} __mir_{s}: {s} = .{{}};\n", .{ kw, p.name, inner });
                 } else {
-                    try self.print("                {s} _mir_{s}: {s} = {s}FromCAbi(_{s});\n", .{ kw, p.name, inner, conv, p.name });
+                    try self.print("                {s} __mir_{s}: {s} = {s}FromCAbi(_{s});\n", .{ kw, p.name, inner, conv, p.name });
                 }
                 if (needs_deinit) {
                     try self.ind();
-                    try self.print("                defer _mir_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
+                    try self.print("                defer __mir_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
                 }
             }
             for (op.params) |p| {
@@ -4111,20 +4116,16 @@ const Generator = struct {
             for (op.params) |p| {
                 if (try self.cApiMirrorTypeName(p.type_ref)) |mirror_name| {
                     self.alloc.free(mirror_name);
-                    try self.print(", {s}_mir_{s}", .{ if (p.mode == .in_) "" else "&", p.name });
+                    try self.print(", {s}__mir_{s}", .{ if (p.mode == .in_) "" else "&", p.name });
                     continue;
                 }
                 if (p.mode != .in_ and slotStringUnit(p.type_ref) != null) {
-                    try self.print(", &_str_{s}", .{p.name});
+                    try self.print(", &__str_{s}", .{p.name});
                     continue;
                 }
                 const ct = try self.cApiExportTypeRef(p.type_ref, p.mode);
                 defer self.alloc.free(ct);
-                const is_unbounded_str = switch (p.type_ref) {
-                    .string => |b| b == null,
-                    .wstring => |b| b == null,
-                    else => false,
-                };
+                const is_str = slotStringUnit(p.type_ref) != null;
                 // Entity params arrive as a single boxed *anyopaque; Handlers
                 // (the idiomatic Zig signature) expects the native fat-pointer
                 // handle, so unbox it.
@@ -4133,12 +4134,12 @@ const Generator = struct {
                     defer self.alloc.free(pzig);
                     const p_unbox_fn = cAbiUnboxFnName(typeRefEntityInterface(p.type_ref).?);
                     try self.print(", {s}({s}, _{s})", .{ p_unbox_fn, pzig, p.name });
-                    // Unbounded strings arrive as [*:0]const u8; Handlers expects []const u8.
-                } else if (is_unbounded_str) {
+                    // Strings arrive as [*:0]const u8; Handlers expects []const u8.
+                } else if (is_str) {
                     try self.print(", std.mem.span(_{s})", .{p.name});
                     // Nullable pointer params (callback struct or sequence typedef): unwrap or zero.
                 } else if (std.mem.startsWith(u8, ct, "?*const ")) {
-                    try self.print(", (if (_{s}) |_q| _q.* else .{{}})", .{p.name});
+                    try self.print(", (if (_{s}) |__q| __q.* else .{{}})", .{p.name});
                     // Non-null pointer params (plain struct or inline sequence): dereference.
                 } else if (std.mem.startsWith(u8, ct, "*const ")) {
                     try self.print(", _{s}.*", .{p.name});
@@ -4159,7 +4160,7 @@ const Generator = struct {
                 const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
                 defer self.alloc.free(mirror_name);
                 try self.ind();
-                try self.print("                {s}ToCAbi(&_mir_{s}, _{s});\n", .{ cApiMirrorConvName(mirror_name), p.name, p.name });
+                try self.print("                {s}ToCAbi(&__mir_{s}, _{s});\n", .{ cApiMirrorConvName(mirror_name), p.name, p.name });
             }
             try self.ind();
             try self.write("            }\n");
@@ -4510,7 +4511,7 @@ const Generator = struct {
             if (typeRefIsEntitySequence(p.type_ref)) {
                 try self.print("&_native_{s}", .{p.name});
             } else if (p.mode != .in_ and slotStringUnit(p.type_ref) != null) {
-                try self.print("&_str_{s}", .{p.name});
+                try self.print("&__str_{s}", .{p.name});
             } else if (namedBinary128Sequence(p.type_ref) != null) {
                 try self.print("&_wide_seq_{s}", .{p.name});
             } else if (isBinary128Scalar(p.type_ref)) {
@@ -4921,25 +4922,27 @@ const Generator = struct {
         return error.UnsupportedCAbiMirror;
     }
 
-    /// Declares `_str_{name}`, the slot an `out` or `inout` string
+    /// Declares `__str_{name}`, the slot an `out` or `inout` string
     /// parameter's callee fills, from C's `char **` `c`: the caller's string
     /// for `inout` (NULL reads as empty), an empty one for `out`, whose C
-    /// storage is never read. `_empty_{name}` records whether the caller's
+    /// storage is never read. `__empty_{name}` records whether the caller's
     /// string was empty: the callee may free it, so it is not read after.
+    /// Locals start with two underscores: no IDL name starts with one, and
+    /// a listener thunk's parameters are `_{name}`.
     fn emitStringSlotOpen(self: *Generator, p: ir.Parameter, unit: []const u8, c: []const u8, indent: []const u8) !void {
         try self.ind();
         if (p.mode == .inout) {
-            try self.print("{s}const _in_{s} = {s}.*;\n", .{ indent, p.name, c });
+            try self.print("{s}const __in_{s} = {s}.*;\n", .{ indent, p.name, c });
             try self.ind();
-            try self.print("{s}var _str_{s}: [:0]const {s} = if (_in_{s}) |_p| std.mem.span(_p) else &[_:0]{s}{{}};\n", .{ indent, p.name, unit, p.name, unit });
+            try self.print("{s}var __str_{s}: [:0]const {s} = if (__in_{s}) |__p| std.mem.span(__p) else &[_:0]{s}{{}};\n", .{ indent, p.name, unit, p.name, unit });
             try self.ind();
-            try self.print("{s}const _empty_{s} = _str_{s}.len == 0;\n", .{ indent, p.name, p.name });
+            try self.print("{s}const __empty_{s} = __str_{s}.len == 0;\n", .{ indent, p.name, p.name });
         } else {
-            try self.print("{s}var _str_{s}: [:0]const {s} = &[_:0]{s}{{}};\n", .{ indent, p.name, unit, unit });
+            try self.print("{s}var __str_{s}: [:0]const {s} = &[_:0]{s}{{}};\n", .{ indent, p.name, unit, unit });
         }
     }
 
-    /// Hands `_str_{name}` back to C's `char **` `c`. An empty string is
+    /// Hands `__str_{name}` back to C's `char **` `c`. An empty string is
     /// never the callee's to free, so an allocated empty one the caller
     /// passed is freed here when replaced; C gets an allocated string back,
     /// never a literal.
@@ -4947,16 +4950,24 @@ const Generator = struct {
         const narrow = std.mem.eql(u8, unit, "u8");
         const dupe = if (narrow) "zidlCAbiDupeCStr" else "zidlCAbiDupeWStr";
         const free = if (narrow) "zidlCAbiFreeCStr" else "zidlCAbiFreeWStr";
-        const value = try std.fmt.allocPrint(self.alloc, "if (_str_{s}.len != 0) @constCast(_str_{s}.ptr) else @constCast({s}(&[_]{s}{{}}))", .{ p.name, p.name, dupe, unit });
+        const value = try std.fmt.allocPrint(self.alloc, "if (__str_{s}.len != 0) @constCast(__str_{s}.ptr) else @constCast({s}(&[_]{s}{{}}))", .{ p.name, p.name, dupe, unit });
         defer self.alloc.free(value);
         try self.ind();
         if (p.mode == .inout) {
-            try self.print("{s}if (_in_{s}) |_p| if (_empty_{s} and _str_{s}.ptr != _p) {s}(_p);\n", .{ indent, p.name, p.name, p.name, free });
+            try self.print("{s}if (__in_{s}) |__p| if (__empty_{s} and __str_{s}.ptr != __p) {s}(__p);\n", .{ indent, p.name, p.name, p.name, free });
             try self.ind();
-            try self.print("{s}if (_in_{s} == null or _str_{s}.ptr != _in_{s}.?) {s}.* = {s};\n", .{ indent, p.name, p.name, p.name, c, value });
+            try self.print("{s}if (__in_{s} == null or __str_{s}.ptr != __in_{s}.?) {s}.* = {s};\n", .{ indent, p.name, p.name, p.name, c, value });
         } else {
             try self.print("{s}{s}.* = {s};\n", .{ indent, c, value });
         }
+    }
+
+    /// `p` with a string alias resolved to the string it names, which is
+    /// how it crosses.
+    fn stringAliasResolved(p: ir.Parameter) ir.Parameter {
+        var q = p;
+        if (slotStringUnit(p.type_ref) != null) q.type_ref = resolveAlias(p.type_ref);
+        return q;
     }
 
     /// The code unit of a string or wide string, `out` or `inout`
@@ -5005,7 +5016,8 @@ const Generator = struct {
     // Out/inout params, return types for non-strings, and primitives are unchanged.
 
     /// Idiomatic Zig parameter type for a forwarding method.
-    fn idiomParamType(self: *Generator, p: ir.Parameter) ![]u8 {
+    fn idiomParamType(self: *Generator, param: ir.Parameter) ![]u8 {
+        const p = stringAliasResolved(param);
         if (p.mode == .out or p.mode == .inout) {
             return self.cApiTypeRef(p.type_ref, p.mode);
         }
@@ -5048,7 +5060,8 @@ const Generator = struct {
 
     /// Expression to pass an idiomatic forwarding param to the vtable.
     /// `lv_name` is the emitted local variable name (non-null only for callback params).
-    fn idiomCallArg(self: *Generator, p: ir.Parameter, lv_name: ?[]const u8) ![]u8 {
+    fn idiomCallArg(self: *Generator, param: ir.Parameter, lv_name: ?[]const u8) ![]u8 {
+        const p = stringAliasResolved(param);
         if (p.mode == .out or p.mode == .inout) {
             return std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)});
         }
@@ -5080,7 +5093,7 @@ const Generator = struct {
     /// Idiomatic Zig return type for a forwarding method.
     /// Strings become `[]const u8`; everything else unchanged.
     fn idiomOptRetType(self: *Generator, ret: ?ir.TypeRef) ![]u8 {
-        if (ret) |tr| return switch (tr) {
+        if (ret) |tr| return switch (resolveAlias(tr)) {
             .string => self.alloc.dupe(u8, "[]const u8"),
             .wstring => self.alloc.dupe(u8, "[]const u16"),
             else => self.cApiRetType(tr),
@@ -5090,13 +5103,19 @@ const Generator = struct {
 
     /// Whether the idiomatic return needs `std.mem.span()` wrapping.
     fn idiomRetNeedsSpan(ret: ?ir.TypeRef) bool {
-        return if (ret) |tr| switch (tr) {
+        return if (ret) |tr| switch (resolveAlias(tr)) {
             .string, .wstring => true,
             else => false,
         } else false;
     }
 
     fn cApiTypeRef(self: *Generator, tr: ir.TypeRef, mode: ir.ParamMode) ![]u8 {
+        // A string alias crosses as the string it names, as the export
+        // declares it (`cApiExportTypeRef`).
+        switch (resolveAlias(tr)) {
+            .string, .wstring => if (tr == .named) return self.cApiTypeRef(resolveAlias(tr), mode),
+            else => {},
+        }
         return switch (tr) {
             // An `out` or `inout` string is a slot the callee fills: an
             // empty one is not owned, any other was allocated through the C
@@ -5189,7 +5208,8 @@ const Generator = struct {
     /// stay the *native* fat-pointer type (see `cApiTypeRef`'s doc comment —
     /// this also serves the native vtable slot); others unchanged.
     fn cApiRetType(self: *Generator, ret: ir.TypeRef) ![]u8 {
-        return switch (ret) {
+        // A string alias is returned as the string it names.
+        return switch (resolveAlias(ret)) {
             .string => self.alloc.dupe(u8, "[*:0]const u8"),
             .wstring => self.alloc.dupe(u8, "[*:0]const u16"),
             else => self.typeRefToZig(ret),
@@ -12609,7 +12629,7 @@ test "zig_backend: @callback thunk unwraps ?*const T params (seq typedef and cal
     // Thunk receives ?*const NumSeq (C-ABI for seq typedef in-param).
     try testing.expect(has(s, "_missed: ?*const NumSeq"));
     // Thunk body must unwrap the optional pointer, not pass it as-is.
-    try testing.expect(has(s, "(if (_missed) |_q| _q.* else .{})"));
+    try testing.expect(has(s, "(if (_missed) |__q| __q.* else .{})"));
     // Handlers signature uses the plain Zig type (by value).
     try testing.expect(has(s, "on_missed: ?*const fn (*Ctx, NumSeq) void = null,"));
 }

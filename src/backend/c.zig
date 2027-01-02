@@ -8443,3 +8443,23 @@ test "c_backend: views and builders reject an @external member" {
     try testing.expectError(error.UnsupportedExternalMember, generateHeader(alloc, &uir_spec, .{ .input_stem = "ext_t", .diagnostic = &diag }, &uout));
     try testing.expectEqualStrings("C: Holder.n: an @external case takes no @default.", diag.buffered());
 }
+
+test "c_backend: skipping a bitset reads its whole holder: every name, the base's too" {
+    // Five bits twice is ten; four over a six-bit base is ten too.
+    var cdr = try testGenCdrOpts(
+        \\bitset Two { bitfield<5> x y; };
+        \\bitset Base { bitfield<6> p; };
+        \\bitset Derived : Base { bitfield<4> q; };
+        \\struct S { Two first; Derived second; octet tail; };
+    , "skip_bits", .{ .generate_views = true });
+    defer cdr.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, cdr.items, "uint16_t _tmp; _rc = zidl_cdr_read_u16(_r, &_tmp);") != null);
+    try testing.expect(std.mem.indexOf(u8, cdr.items, "uint8_t _tmp; _rc = zidl_cdr_read_u8(_r, &_tmp);") != null);
+    var u16_reads: usize = 0;
+    var it = std.mem.splitScalar(u8, cdr.items, '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "uint16_t _tmp; _rc = zidl_cdr_read_u16(_r, &_tmp);") != null) u16_reads += 1;
+    }
+    // Each skip path skips both bitsets as two bytes.
+    try testing.expect(u16_reads >= 2 and u16_reads % 2 == 0);
+}

@@ -25,6 +25,8 @@ const vtable: Str.Texts.Vtable = .{
     .edit = edit,
     .get_label = getLabel,
     .set_label = setLabel,
+    .get_code = getCode,
+    .retitle = retitle,
     .deinit = deinit,
     .get_c_abi_handle = getHandle,
     .get_allocator = getAllocator,
@@ -71,6 +73,20 @@ fn getLabel(_: *anyopaque) [*:0]const u8 {
 
 fn setLabel(_: *anyopaque, v: [*:0]const u8) void {
     label.set(v);
+}
+
+fn getCode(_: *anyopaque) [*:0]const u8 {
+    return "c0de";
+}
+
+/// `b` becomes `a` and `c` gains a "+"; the result is borrowed.
+fn retitle(_: *anyopaque, a: [*:0]const u8, b: *[:0]const u8, c: *[:0]const u16) [*:0]const u8 {
+    std.debug.assert(b.len == 0);
+    const v = std.mem.span(a);
+    if (v.len != 0) b.* = dupe(u8, v);
+    const grown = std.mem.concatWithSentinel(cAbiAlloc(), u16, &.{ c.*, std.unicode.utf8ToUtf16LeStringLiteral("+") }, 0) catch @panic("out of memory");
+    replace(u16, c, grown);
+    return "titled";
 }
 
 fn shortName(_: *anyopaque) [*:0]const u16 {
@@ -120,6 +136,19 @@ export fn test_strings_texts() callconv(.c) *anyopaque {
     return &box;
 }
 
+/// Calls the aliased-string operations through the idiomatic Zig methods.
+export fn test_strings_zig_methods() callconv(.c) bool {
+    const t: Str.Texts = .{ .ptr = &receiver, .vtable = &vtable };
+    var b: [:0]const u8 = "";
+    var c: [:0]const u16 = dupe(u16, std.unicode.utf8ToUtf16LeStringLiteral("z"));
+    const r: []const u8 = t.retitle("zig", &b, &c);
+    defer cAbiAlloc().free(b);
+    defer cAbiAlloc().free(c);
+    return std.mem.eql(u8, r, "titled") and std.mem.eql(u8, b, "zig") and
+        std.mem.eql(u16, c, std.unicode.utf8ToUtf16LeStringLiteral("z+")) and
+        std.mem.eql(u8, t.get_code(), "c0de");
+}
+
 /// Counts the calls of the Zig handler it is the context of.
 const NotesCtx = struct { calls: u32 = 0 };
 var notes_ctx: NotesCtx = .{};
@@ -134,9 +163,22 @@ fn onFill(ctx: *NotesCtx, t: *[:0]const u8, w: *[:0]const u16, h: []const u8) vo
         replace(u16, w, dupe(u16, std.unicode.utf8ToUtf16LeStringLiteral("N")));
 }
 
+fn onTag(ctx: *NotesCtx, label_: []const u8, code: []const u8, body: []const u8) void {
+    ctx.calls += 1;
+    std.debug.assert(std.mem.eql(u8, label_, "tag") and std.mem.eql(u8, code, "cd") and std.mem.eql(u8, body, "text"));
+}
+
+/// `x` becomes "x", `y` is kept; the numbers must arrive as 1 to 6.
+fn onNames(ctx: *NotesCtx, x: *[:0]const u8, str_x: i32, y: *[:0]const u8, in_y: i32, empty_y: i32, mir_y: i32, p: i32, q: i32) void {
+    ctx.calls += 1;
+    std.debug.assert(str_x == 1 and in_y == 2 and empty_y == 3 and mir_y == 4 and p == 5 and q == 6);
+    std.debug.assert(std.mem.eql(u8, y.*, "kept"));
+    x.* = dupe(u8, "x");
+}
+
 /// C's callback struct over a Zig handler, for test.c to call.
 export fn test_strings_notes() callconv(.c) Note.Notes {
-    return Note.notes(&notes_ctx, .{ .on_fill = onFill });
+    return Note.notes(&notes_ctx, .{ .on_fill = onFill, .on_tag = onTag, .on_names = onNames });
 }
 
 export fn test_strings_notes_calls() callconv(.c) u32 {

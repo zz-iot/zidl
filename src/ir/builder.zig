@@ -1074,7 +1074,7 @@ const Builder = struct {
         scope: *const Scope,
         out: *std.ArrayListUnmanaged(ir.Attribute),
     ) anyerror!void {
-        const type_ref = try self.resolveTypeRef(&ra.type_spec, iface_qpath, scope);
+        const type_ref = interfaceValueType(try self.resolveTypeRef(&ra.type_spec, iface_qpath, scope));
         const raw = try self.extractRaw(ra.annotations);
         switch (ra.declarator) {
             .with_raises => |*wr| try out.append(self.alloc, .{

@@ -10071,9 +10071,9 @@ test "cpp_backend: a bitset converts field by field" {
     );
     defer res.deinit();
     const src = res.src.items;
-    // Its own fields: neither type holds the base's.
-    try testing.expect(has(src, "inline void zidl_c_to(const ::M::Flags &v, M_Flags &c) {\n    c.b = v.b;\n    c.c = v.c;\n"));
-    try testing.expect(has(src, "inline void zidl_c_from(const M_Flags &c, ::M::Flags &v) {\n    v.b = c.b;\n    v.c = c.c;\n"));
+    // The base's fields first, then its own: both types hold them all.
+    try testing.expect(has(src, "inline void zidl_c_to(const ::M::Flags &v, M_Flags &c) {\n    c.a = v.a;\n    c.b = v.b;\n    c.c = v.c;\n"));
+    try testing.expect(has(src, "inline void zidl_c_from(const M_Flags &c, ::M::Flags &v) {\n    v.a = c.a;\n    v.b = c.b;\n    v.c = c.c;\n"));
     try testing.expect(has(src, "inline void zidl_c_free(M_Flags &) {}"));
     // The struct holding one converts it like any member.
     try testing.expect(has(src, "zidl_c_to(v.f, c.f);"));
@@ -11056,4 +11056,24 @@ test "cpp_backend: USE_DEFAULT gives each enum behind an array typedef its defau
     const s = out.items;
     const loop = std.mem.indexOf(u8, s, "for (auto &_tc_e") orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.indexOfPos(u8, s, loop, "= ::Kind::K1;") != null);
+}
+
+test "cpp_backend: --cpp-generate-impl copies a derived bitset's inherited fields" {
+    var res = try testGenConcreteImplOpts(
+        \\module M {
+        \\    bitset Base { bitfield<6> p; };
+        \\    bitset Derived : Base { bitfield<4> q r; };
+        \\    struct S { Derived d; };
+        \\    interface I { S echo(in S value); };
+        \\};
+    , .{});
+    defer res.deinit();
+    const all = try std.mem.concat(testing.allocator, u8, &.{ res.hdr.items, res.src.items });
+    defer testing.allocator.free(all);
+    for ([_][]const u8{ "c.p = v.p;", "c.q = v.q;", "c.r = v.r;", "v.p = c.p;", "v.q = c.q;", "v.r = c.r;" }) |line| {
+        if (!has(all, line)) {
+            std.debug.print("missing: {s}\n", .{line});
+            return error.TestExpectedEqual;
+        }
+    }
 }

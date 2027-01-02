@@ -485,8 +485,8 @@ pub fn emitSkipForTypeRef(self: anytype, tr: ir.TypeRef) anyerror!void {
                 try readRcCheck(self);
             },
             .bitset => |bs| {
-                var total: u32 = 0;
-                for (bs.fields) |f| total += f.bits;
+                // Every name, the base's first, as the writer counts them.
+                const total = bs.totalBits();
                 const ctype = if (total <= 8) "uint8_t" else if (total <= 16) "uint16_t" else if (total <= 32) "uint32_t" else "uint64_t";
                 const suffix = if (total <= 8) "u8" else if (total <= 16) "u16" else if (total <= 32) "u32" else "u64";
                 try self.printI("{{ {s} _tmp; _rc = zidl_cdr_read_{s}(_r, &_tmp); }}\n", .{ ctype, suffix });

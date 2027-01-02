@@ -31,7 +31,8 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   put both names at the same position, and C, C++, Java and Zig dropped the
   base. A field over 32 bits with no destination type is 64-bit in C and C++.
   The analyzer rejects a bitfield outside 1 to 64 bits, one larger than its
-  destination type, and a bitset over 64 bits in total (#209).
+  destination type, a bitset over 64 bits in total (an imported base's bits
+  included), and a bitset that inherits from itself (#209).
 - **C: bitsets are encoded.** The C codec wrote nothing for a bitset member and
   read nothing back.
 - **Bounded string typedefs pass as parameters, results and attributes** the
@@ -41,7 +42,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **Zig: `out` and `inout` strings cross the C ABI.** The Zig side takes a slot
   (`*[:0]const u8`) it fills with a string allocated through the C ABI
   allocator, as C's `char **` expects; a Zig listener handler gets the same.
-  Before, the export took `[*:0]u8`, a mismatch with C's `char **`. See
+  Before, the export took `[*:0]u8`, a mismatch with C's `char **`. String
+  aliases (`typedef string Text`) cross as the strings they name; before, a
+  parameter or result of one didn't compile. A listener handler gets an `in`
+  string, bounded or not, as a slice. See
   [`test/integration/c_abi_strings/README.md`](test/integration/c_abi_strings/README.md).
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30

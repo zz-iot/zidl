@@ -49,8 +49,6 @@ pub const Analyzer = struct {
     /// Current scope stack. Last element is the innermost (current) scope.
     scope_stack: std.ArrayListUnmanaged(*Scope),
     /// The bits each bitset analyzed so far takes, a base's included.
-    bitset_bits: std.AutoHashMapUnmanaged(*const Scope, u64) = .empty,
-
     pub fn init(allocator: std.mem.Allocator) !Analyzer {
         var arena = std.heap.ArenaAllocator.init(allocator);
         const alloc = arena.allocator();
@@ -947,8 +945,10 @@ pub const Analyzer = struct {
         const bscope = try self.openScope(parent, .struct_, .bitset_dcl, b.name, b.span);
         var total: u64 = 0;
         if (b.base) |*base| if (try self.resolveScopedName(base)) |sym| {
-            if (sym.tag == .bitset_dcl) {
-                if (sym.scope) |sc| total = self.bitset_bits.get(sc) orelse 0;
+            if (sym.scope == bscope) {
+                try self.addDiag(.invalid_bitset, base.span, "bitset '{s}' cannot inherit from itself", .{b.name});
+            } else if (sym.tag == .bitset_dcl) {
+                total = sym.bitset_bits;
             } else try self.addDiag(.invalid_bitset, base.span, "bitset '{s}' inherits from '{s}', which is not a bitset", .{ b.name, sym.name });
         };
         try self.pushScope(bscope);
@@ -964,7 +964,9 @@ pub const Analyzer = struct {
         // Its encoding is one integer holder, and XTypes 1.3 defines none
         // wider than 64 bits.
         if (total > 64) try self.addDiag(.invalid_bitset, b.span, "bitset '{s}' takes {d} bits{s}; a bitset is encoded as one integer of at most 64 bits", .{ b.name, total, if (b.base != null) ", its base's included" else "" });
-        try self.bitset_bits.put(self.arena.allocator(), bscope, total);
+        if (parent.symbols.getPtr(try self.toLower(b.name))) |sym| {
+            if (sym.scope == bscope) sym.bitset_bits = total;
+        }
     }
 
     /// A bitfield's size, checked: 1 to 64 bits, and no more than its
@@ -2805,6 +2807,7 @@ test "analyzer: bitfields are 1 to 64 bits and fit their destination, and a bits
         \\bitset Derived : Base { bitfield<5> b; };
         \\struct NotBits { long v; };
         \\bitset Odd : NotBits { bitfield<1> a; };
+        \\bitset Self : Self { bitfield<1> a; };
     , testing.allocator);
     defer a.deinit();
     const want = [_][]const u8{
@@ -2815,10 +2818,42 @@ test "analyzer: bitfields are 1 to 64 bits and fit their destination, and a bits
         "bitset 'Names' takes 66 bits;",
         "bitset 'Derived' takes 65 bits, its base's included;",
         "bitset 'Odd' inherits from 'NotBits', which is not a bitset",
+        "bitset 'Self' cannot inherit from itself",
     };
     try testing.expectEqual(want.len, a.diagnostics.items.len);
     for (a.diagnostics.items, want) |d, w| {
         try testing.expectEqual(DiagnosticKind.invalid_bitset, d.kind);
         try testing.expect(std.mem.indexOf(u8, d.message, w) != null);
+    }
+}
+
+test "analyzer: an imported bitset base counts toward the 64-bit limit" {
+    const alloc = testing.allocator;
+    var base_arena = std.heap.ArenaAllocator.init(alloc);
+    defer base_arena.deinit();
+    var base_p = parser_mod.Parser.init("module M { bitset Full { bitfield<64> a; }; bitset Half { bitfield<32> a; }; };", base_arena.allocator());
+    const base_spec = try base_p.parseSpecification();
+    var base_az = try Analyzer.init(alloc);
+    defer base_az.deinit();
+    try base_az.analyze(&base_spec);
+
+    const sources = [_]struct { []const u8, usize }{
+        .{ "module N { bitset Fits : M::Half { bitfield<32> b; }; };", 0 },
+        .{ "module N { bitset Over : M::Full { bitfield<1> b; }; };", 1 },
+    };
+    for (sources) |case| {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        var p = parser_mod.Parser.init(case[0], arena.allocator());
+        const spec = try p.parseSpecification();
+        var az = try Analyzer.init(alloc);
+        defer az.deinit();
+        try az.preloadScope(base_az.global_scope);
+        try az.analyze(&spec);
+        try testing.expectEqual(case[1], az.diagnostics.items.len);
+        for (az.diagnostics.items) |d| {
+            try testing.expectEqual(DiagnosticKind.invalid_bitset, d.kind);
+            try testing.expect(std.mem.indexOf(u8, d.message, "takes 65 bits, its base's included") != null);
+        }
     }
 }
