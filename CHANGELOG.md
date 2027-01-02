@@ -53,8 +53,11 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   key/value entries through mirrors, for parameters, results, struct members
   and union cases. Before, a union with a map case didn't compile, and a map
   parameter or member crossed in Zig's layout (#211). C++'s
-  `--cpp-generate-impl` classes and Rust's and Python's `--generate-interfaces`
-  bindings pass them too; Rust and Python refused them before. Python now
+  `--cpp-generate-impl` classes and Rust's, Python's and Java's
+  `--generate-interfaces` bindings pass them too; Rust, Python and Java
+  refused them before. Java passes a map parameter or result through a
+  typedef, as it does a sequence, and its impl classes now spell a map
+  parameter's key and value types. Python now
   frees a sequence typedef result too, and with `--python-c-api-cdr-allocator`
   includes `zidl_cdr.h` itself: before, the extension didn't compile unless
   the IDL's own header included it. See

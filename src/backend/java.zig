@@ -237,7 +237,14 @@ fn checkJavaSlot(opts: interface.Options, owner: []const u8, name: []const u8, t
         return javaRefuseSlot(opts, owner, name, what);
     };
     if (dims.len > 0 and r.dims.len > 0) return javaRefuseSlot(opts, owner, name, "an array of an array typedef");
-    if (r.kind == .sequence) try checkJavaSlot(opts, owner, name, r.kind.sequence.element.*, &.{});
+    switch (r.kind) {
+        .sequence => |seq| try checkJavaSlot(opts, owner, name, seq.element.*, &.{}),
+        .map => |m| {
+            try checkJavaSlot(opts, owner, name, m.key.*, &.{});
+            try checkJavaSlot(opts, owner, name, m.value.*, &.{});
+        },
+        else => {},
+    }
 }
 
 fn javaRefuseSlot(opts: interface.Options, owner: []const u8, name: []const u8, what: []const u8) !void {
@@ -5102,7 +5109,13 @@ const ImplFileGenerator = struct {
                 break :blk std.fmt.allocPrint(self.alloc, "java.util.List<{s}>", .{elem});
             },
             .fixed_pt => self.alloc.dupe(u8, "double"),
-            .map => self.alloc.dupe(u8, "java.util.Map<Object,Object>"),
+            .map => |m| blk: {
+                const k = try self.typeRefToJavaBoxed(m.key.*);
+                defer self.alloc.free(k);
+                const v = try self.typeRefToJavaBoxed(m.value.*);
+                defer self.alloc.free(v);
+                break :blk std.fmt.allocPrint(self.alloc, "java.util.Map<{s},{s}>", .{ k, v });
+            },
         };
     }
 
@@ -5224,7 +5237,7 @@ fn classifyTypeRef(tr: ir.TypeRef) JniCategory {
 ///     marshaling this generator doesn't have.
 /// Ops with an unsupported param stay in the "not yet supported" stub bucket.
 fn paramIsSupportedValueStruct(tr: ir.TypeRef) bool {
-    if (valueDecl(tr) != null) return true;
+    if (valueConverted(tr)) return true;
     return switch (resolveMemberShape(tr)) {
         .nested_struct => true,
         .seq_scalar, .seq_string => switch (tr) {
@@ -5276,7 +5289,7 @@ fn opIsJniSupported(op: *const ir.Operation) bool {
             .callback => if (interface.callbackGetterType(op) == null) return false,
             // A struct or union comes back by value; anything else (a bare
             // sequence) has no result marshaling yet.
-            .value_struct => if (valueDecl(rt) == null) return false,
+            .value_struct => if (!valueConverted(rt)) return false,
             else => {},
         }
     }
@@ -7454,7 +7467,7 @@ const JniBridgeGenerator = struct {
         // 65535 is a `jshort` -1).
         // A struct or union result comes back by value; `{C}_new_java` makes
         // the Java object, after the out/inout parameters are written back.
-        const ret_value: ?[]u8 = if (op.return_type) |rt| (if (!ret_is_entity and !ret_is_callback and valueDecl(rt) != null)
+        const ret_value: ?[]u8 = if (op.return_type) |rt| (if (!ret_is_entity and !ret_is_callback and valueConverted(rt))
             try self.valueFnPrefix(rt)
         else
             null) else null;
@@ -7878,6 +7891,29 @@ fn resolveMemberShape(tr: ir.TypeRef) MemberShape {
 
 /// The struct or union a value parameter or result names, through
 /// typedefs: `StructMarshalGenerator` marshals it.
+/// A typedef naming a map, as a parameter or result names it: the JNI
+/// bridge converts it through `{C}_from_java`/`_fill_java`/`_new_java`, as
+/// it does a struct.
+fn mapTypedef(tr: ir.TypeRef) ?*const ir.Typedef {
+    const t = switch (tr) {
+        .named => |td| switch (td) {
+            .typedef => |t| t,
+            else => return null,
+        },
+        else => return null,
+    };
+    if (t.dimensions.len > 0) return null;
+    return switch (cdr_skip.resolveAlias(t.type_ref)) {
+        .map => t,
+        else => null,
+    };
+}
+
+/// Whether the JNI bridge converts `tr` with `{C}_from_java` and friends.
+fn valueConverted(tr: ir.TypeRef) bool {
+    return valueDecl(tr) != null or mapTypedef(tr) != null;
+}
+
 fn valueDecl(tr: ir.TypeRef) ?ir.TypeDecl {
     return switch (tr) {
         .named => |td| switch (td) {
@@ -8153,7 +8189,7 @@ const StructMarshalGenerator = struct {
         var types = JValueTypes{};
         defer types.deinit(self.alloc);
         try types.collect(self.alloc, spec, self.cross_file);
-        if (types.structs.items.len == 0 and types.unions.items.len == 0) return;
+        if (types.structs.items.len == 0 and types.unions.items.len == 0 and types.maps.items.len == 0) return;
 
         // The converters first, so the helpers they call can go ahead of them.
         var body = std.ArrayList(u8).empty;
@@ -8163,11 +8199,14 @@ const StructMarshalGenerator = struct {
         defer self.out = out;
         for (types.structs.items) |s| try self.emitStruct(s);
         for (types.unions.items) |u| try self.emitUnion(u);
+        for (types.maps.items) |t| try self.emitMapTypedef(t);
         self.out = out;
 
         try self.write("/* Struct and union marshaling (Java data types <-> C ABI values). */\n");
         for (types.structs.items) |s| try self.emitPrototypes(s.qualified_name, "");
         for (types.unions.items) |u| try self.emitPrototypes(u.qualified_name, "");
+        // Each file that passes a map typedef defines its converters.
+        for (types.maps.items) |t| try self.emitPrototypes(t.qualified_name, "static ");
         for (self.externs.items) |q| try self.emitPrototypes(q, "extern ");
         try self.write("\n");
         try self.emitHelpers();
@@ -8311,6 +8350,50 @@ const StructMarshalGenerator = struct {
                 "    return o;\n" ++
                 "}}\n\n",
             .{ .c = c, .bin = bin },
+        );
+    }
+
+    // ── Map typedefs ───────────────────────────────────────────────────────
+
+    /// A map typedef passed bare: `_fill_java` replaces the Java map's
+    /// entries, as a bare sequence's replaces its list's.
+    fn emitMapTypedef(self: *StructMarshalGenerator, t: *const ir.Typedef) !void {
+        const m = cdr_skip.resolveAlias(t.type_ref).map;
+        const c = try self.cName(t.qualified_name);
+        defer self.alloc.free(c);
+        try self.print("static void {s}_from_java(JNIEnv *env, jobject obj, {s} *out) {{\n", .{ c, c });
+        try self.emitMapToC(m, "obj", "(*out)", "    ", "return;");
+        try self.write("}\n\n");
+        self.uses.throw = true;
+        try self.print(
+            "static void {[c]s}_fill_java(JNIEnv *env, const {[c]s} *in, jobject obj) {{\n" ++
+                "    jclass _cc = (*env)->FindClass(env, \"java/util/Map\");\n" ++
+                "    if (_cc == NULL) return;\n" ++
+                "    jmethodID _clear = (*env)->GetMethodID(env, _cc, \"clear\", \"()V\");\n" ++
+                "    (*env)->DeleteLocalRef(env, _cc);\n" ++
+                "    if (_clear == NULL) return;\n" ++
+                "    (*env)->CallVoidMethod(env, obj, _clear);\n" ++
+                "    if ((*env)->ExceptionCheck(env)) return;\n",
+            .{ .c = c },
+        );
+        try self.emitMapPutAll(m, "(*in)", "obj", "", "return;");
+        try self.print(
+            "}}\n\n" ++
+                "static jobject {[c]s}_new_java(JNIEnv *env, const {[c]s} *in) {{\n" ++
+                "    jclass cls = (*env)->FindClass(env, \"java/util/LinkedHashMap\");\n" ++
+                "    if (cls == NULL) return NULL;\n" ++
+                "    jmethodID ctor = (*env)->GetMethodID(env, cls, \"<init>\", \"()V\");\n" ++
+                "    jobject o = ctor != NULL ? (*env)->NewObject(env, cls, ctor) : NULL;\n" ++
+                "    (*env)->DeleteLocalRef(env, cls);\n" ++
+                "    if (o == NULL) return NULL;\n" ++
+                "    {[c]s}_fill_java(env, in, o);\n" ++
+                "    if ((*env)->ExceptionCheck(env)) {{\n" ++
+                "        (*env)->DeleteLocalRef(env, o);\n" ++
+                "        return NULL;\n" ++
+                "    }}\n" ++
+                "    return o;\n" ++
+                "}}\n\n",
+            .{ .c = c },
         );
     }
 
@@ -8523,6 +8606,7 @@ const StructMarshalGenerator = struct {
             .f128 => try out.appendSlice(self.alloc, "Lio/zidl/cdr/Float128;"),
             .string, .wstring => try out.appendSlice(self.alloc, "Ljava/lang/String;"),
             .sequence => try out.appendSlice(self.alloc, "Ljava/util/List;"),
+            .map => try out.appendSlice(self.alloc, "Ljava/util/Map;"),
             .enum_, .struct_, .union_ => |q| {
                 const bin = try self.binClass(q);
                 defer self.alloc.free(bin);
@@ -8674,7 +8758,92 @@ const StructMarshalGenerator = struct {
                     .{ .i = ind, .n = n, .fail = fail },
                 );
             },
+            .map => |m| try self.emitMapToC(m, j, dst, ind, fail),
         }
+    }
+
+    /// `emitToC` for a `java.util.Map`: its entries, in the map's iteration
+    /// order, become C's key/value pairs. Java's keys are already unique.
+    fn emitMapToC(self: *StructMarshalGenerator, m: @FieldType(ir.TypeRef, "map"), j: []const u8, dst: []const u8, ind: []const u8, fail: []const u8) anyerror!void {
+        const n = self.next();
+        self.uses.throw = true;
+        const key_r = jResolve(m.key.*) catch return error.UnsupportedJavaInterfaceType;
+        const val_r = jResolve(m.value.*) catch return error.UnsupportedJavaInterfaceType;
+        try self.print(
+            "{[i]s}{{ jclass _mc{[n]d} = (*env)->FindClass(env, \"java/util/Map\");\n" ++
+                "{[i]s}  jclass _ic{[n]d} = _mc{[n]d} != NULL ? (*env)->FindClass(env, \"java/util/Iterator\") : NULL;\n" ++
+                "{[i]s}  jclass _xc{[n]d} = _ic{[n]d} != NULL ? (*env)->FindClass(env, \"java/util/Map$Entry\") : NULL;\n" ++
+                "{[i]s}  jmethodID _sz{[n]d} = _xc{[n]d} != NULL ? (*env)->GetMethodID(env, _mc{[n]d}, \"size\", \"()I\") : NULL;\n" ++
+                "{[i]s}  jmethodID _es{[n]d} = _sz{[n]d} != NULL ? (*env)->GetMethodID(env, _mc{[n]d}, \"entrySet\", \"()Ljava/util/Set;\") : NULL;\n" ++
+                "{[i]s}  jclass _sc{[n]d} = _es{[n]d} != NULL ? (*env)->FindClass(env, \"java/util/Set\") : NULL;\n" ++
+                "{[i]s}  jmethodID _it{[n]d} = _sc{[n]d} != NULL ? (*env)->GetMethodID(env, _sc{[n]d}, \"iterator\", \"()Ljava/util/Iterator;\") : NULL;\n" ++
+                "{[i]s}  jmethodID _nx{[n]d} = _it{[n]d} != NULL ? (*env)->GetMethodID(env, _ic{[n]d}, \"next\", \"()Ljava/lang/Object;\") : NULL;\n" ++
+                "{[i]s}  jmethodID _gk{[n]d} = _nx{[n]d} != NULL ? (*env)->GetMethodID(env, _xc{[n]d}, \"getKey\", \"()Ljava/lang/Object;\") : NULL;\n" ++
+                "{[i]s}  jmethodID _gv{[n]d} = _gk{[n]d} != NULL ? (*env)->GetMethodID(env, _xc{[n]d}, \"getValue\", \"()Ljava/lang/Object;\") : NULL;\n" ++
+                "{[i]s}  if (_mc{[n]d} != NULL) (*env)->DeleteLocalRef(env, _mc{[n]d});\n" ++
+                "{[i]s}  if (_ic{[n]d} != NULL) (*env)->DeleteLocalRef(env, _ic{[n]d});\n" ++
+                "{[i]s}  if (_xc{[n]d} != NULL) (*env)->DeleteLocalRef(env, _xc{[n]d});\n" ++
+                "{[i]s}  if (_sc{[n]d} != NULL) (*env)->DeleteLocalRef(env, _sc{[n]d});\n" ++
+                "{[i]s}  if (_gv{[n]d} == NULL) {[fail]s}\n" ++
+                "{[i]s}  jint _n{[n]d} = (*env)->CallIntMethod(env, {[j]s}, _sz{[n]d});\n" ++
+                "{[i]s}  if ((*env)->ExceptionCheck(env)) {[fail]s}\n",
+            .{ .i = ind, .n = n, .j = j, .fail = fail },
+        );
+        if (m.bound) |b| try self.print(
+            "{[i]s}  if (_n{[n]d} > {[b]d}) {{ zidl_java_value_throw(env, \"java/lang/IllegalArgumentException\", \"map larger than its bound {[b]d}\"); {[fail]s} }}\n",
+            .{ .i = ind, .n = n, .b = b, .fail = fail },
+        );
+        try self.print(
+            "{[i]s}  if (_n{[n]d} > 0) {{\n" ++
+                "{[i]s}    {[dst]s}._buffer = zidl_java_alloc((size_t)_n{[n]d} * sizeof(*{[dst]s}._buffer));\n" ++
+                "{[i]s}    if ({[dst]s}._buffer == NULL) {{ zidl_java_value_throw(env, \"java/lang/OutOfMemoryError\", \"map\"); {[fail]s} }}\n" ++
+                "{[i]s}    memset({[dst]s}._buffer, 0, (size_t)_n{[n]d} * sizeof(*{[dst]s}._buffer));\n" ++
+                "{[i]s}  }}\n" ++
+                "{[i]s}  {[dst]s}._maximum = (uint32_t)_n{[n]d};\n" ++
+                "{[i]s}  {[dst]s}._length = 0;\n" ++
+                "{[i]s}  {[dst]s}._release = _n{[n]d} > 0;\n" ++
+                "{[i]s}  jobject _set{[n]d} = (*env)->CallObjectMethod(env, {[j]s}, _es{[n]d});\n" ++
+                "{[i]s}  if ((*env)->ExceptionCheck(env)) {[fail]s}\n" ++
+                "{[i]s}  jobject _iter{[n]d} = (*env)->CallObjectMethod(env, _set{[n]d}, _it{[n]d});\n" ++
+                "{[i]s}  (*env)->DeleteLocalRef(env, _set{[n]d});\n" ++
+                "{[i]s}  if ((*env)->ExceptionCheck(env)) {[fail]s}\n" ++
+                // Counted by `size()`: a map that grew meanwhile is cut
+                // short rather than overrun.
+                "{[i]s}  for (jint _i{[n]d} = 0; _i{[n]d} < _n{[n]d}; _i{[n]d}++) {{\n" ++
+                "{[i]s}    jobject _x{[n]d} = (*env)->CallObjectMethod(env, _iter{[n]d}, _nx{[n]d});\n" ++
+                "{[i]s}    if ((*env)->ExceptionCheck(env)) {{ (*env)->DeleteLocalRef(env, _iter{[n]d}); {[fail]s} }}\n" ++
+                "{[i]s}    jobject _k{[n]d} = (*env)->CallObjectMethod(env, _x{[n]d}, _gk{[n]d});\n" ++
+                "{[i]s}    jobject _v{[n]d} = (*env)->ExceptionCheck(env) ? NULL : (*env)->CallObjectMethod(env, _x{[n]d}, _gv{[n]d});\n" ++
+                "{[i]s}    (*env)->DeleteLocalRef(env, _x{[n]d});\n" ++
+                "{[i]s}    if (!(*env)->ExceptionCheck(env) && (_k{[n]d} == NULL || _v{[n]d} == NULL)) zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"map key or value is null\");\n" ++
+                "{[i]s}    if ((*env)->ExceptionCheck(env)) {{ if (_k{[n]d} != NULL) (*env)->DeleteLocalRef(env, _k{[n]d}); if (_v{[n]d} != NULL) (*env)->DeleteLocalRef(env, _v{[n]d}); (*env)->DeleteLocalRef(env, _iter{[n]d}); {[fail]s} }}\n" ++
+                // Counted before converting, so `_free` reaches a pair
+                // that failed halfway (zeroed above).
+                "{[i]s}    {[dst]s}._length++;\n",
+            .{ .i = ind, .n = n, .dst = dst, .fail = fail, .j = j },
+        );
+        const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
+        defer self.alloc.free(ind2);
+        // A conversion that fails leaves through `fail`, past the
+        // iterator's local reference, which the JNI frame reclaims.
+        for ([_]struct { r: JResolved, j: []const u8, field: []const u8 }{
+            .{ .r = key_r, .j = "_k", .field = "key" },
+            .{ .r = val_r, .j = "_v", .field = "value" },
+        }) |side| {
+            const jv = try std.fmt.allocPrint(self.alloc, "{s}{d}", .{ side.j, n });
+            defer self.alloc.free(jv);
+            const elem = try std.fmt.allocPrint(self.alloc, "{s}._buffer[_i{d}].{s}", .{ dst, n, side.field });
+            defer self.alloc.free(elem);
+            try self.emitToC(side.r, jv, elem, ind2, fail);
+        }
+        try self.print(
+            "{[i]s}    (*env)->DeleteLocalRef(env, _k{[n]d});\n" ++
+                "{[i]s}    (*env)->DeleteLocalRef(env, _v{[n]d});\n" ++
+                "{[i]s}    if ((*env)->ExceptionCheck(env)) {{ (*env)->DeleteLocalRef(env, _iter{[n]d}); {[fail]s} }}\n" ++
+                "{[i]s}  }}\n" ++
+                "{[i]s}  (*env)->DeleteLocalRef(env, _iter{[n]d}); }}\n",
+            .{ .i = ind, .n = n, .fail = fail },
+        );
     }
 
     /// Sets `jv`, a `jobject` the caller declared NULL, to the Java value
@@ -8810,7 +8979,69 @@ const StructMarshalGenerator = struct {
                     .{ .i = ind, .i2 = ind2, .n = n, .fail = fail, .jv = jv },
                 );
             },
+            .map => |m| {
+                try self.print(
+                    "{[i]s}{{ jclass _mc{[n]d} = (*env)->FindClass(env, \"java/util/LinkedHashMap\");\n" ++
+                        "{[i]s}  if (_mc{[n]d} == NULL) {[fail]s}\n" ++
+                        "{[i]s}  jmethodID _ctor{[n]d} = (*env)->GetMethodID(env, _mc{[n]d}, \"<init>\", \"()V\");\n" ++
+                        "{[i]s}  jobject _m{[n]d} = _ctor{[n]d} != NULL ? (*env)->NewObject(env, _mc{[n]d}, _ctor{[n]d}) : NULL;\n" ++
+                        "{[i]s}  (*env)->DeleteLocalRef(env, _mc{[n]d});\n" ++
+                        "{[i]s}  if (_m{[n]d} == NULL) {[fail]s}\n",
+                    .{ .i = ind, .n = n, .fail = fail },
+                );
+                const mv = try std.fmt.allocPrint(self.alloc, "_m{d}", .{n});
+                defer self.alloc.free(mv);
+                try self.emitMapPutAll(m, src, mv, ind, fail);
+                try self.print("{s}  {s} = _m{d}; }}\n", .{ ind, jv, n });
+            },
         }
+    }
+
+    /// Adds C map `src`'s pairs to the Java map `map_var`, in order; the
+    /// first of two equal keys wins, as in every other binding.
+    fn emitMapPutAll(self: *StructMarshalGenerator, m: @FieldType(ir.TypeRef, "map"), src: []const u8, map_var: []const u8, ind: []const u8, fail: []const u8) anyerror!void {
+        const n = self.next();
+        const key_r = jResolve(m.key.*) catch return error.UnsupportedJavaInterfaceType;
+        const val_r = jResolve(m.value.*) catch return error.UnsupportedJavaInterfaceType;
+        const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
+        defer self.alloc.free(ind2);
+        try self.print(
+            "{[i]s}  {{ jclass _pc{[n]d} = (*env)->FindClass(env, \"java/util/Map\");\n" ++
+                "{[i]s}    if (_pc{[n]d} == NULL) {[fail]s}\n" ++
+                "{[i]s}    jmethodID _put{[n]d} = (*env)->GetMethodID(env, _pc{[n]d}, \"putIfAbsent\", \"(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\");\n" ++
+                "{[i]s}    (*env)->DeleteLocalRef(env, _pc{[n]d});\n" ++
+                "{[i]s}    if (_put{[n]d} == NULL) {[fail]s}\n" ++
+                "{[i]s}    for (uint32_t _i{[n]d} = 0; _i{[n]d} < {[src]s}._length; _i{[n]d}++) {{\n" ++
+                "{[i2]s}jobject _k{[n]d} = NULL;\n" ++
+                "{[i2]s}jobject _v{[n]d} = NULL;\n",
+            .{ .i = ind, .i2 = ind2, .n = n, .fail = fail, .src = src },
+        );
+        const ind3 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind2});
+        defer self.alloc.free(ind3);
+        // Each side converts in a block of its own, so a failure releases
+        // the key converted before it.
+        const kv = try std.fmt.allocPrint(self.alloc, "_k{d}", .{n});
+        defer self.alloc.free(kv);
+        const vv = try std.fmt.allocPrint(self.alloc, "_v{d}", .{n});
+        defer self.alloc.free(vv);
+        const ksrc = try std.fmt.allocPrint(self.alloc, "{s}._buffer[_i{d}].key", .{ src, n });
+        defer self.alloc.free(ksrc);
+        const vsrc = try std.fmt.allocPrint(self.alloc, "{s}._buffer[_i{d}].value", .{ src, n });
+        defer self.alloc.free(vsrc);
+        const vfail = try std.fmt.allocPrint(self.alloc, "{{ (*env)->DeleteLocalRef(env, _k{d}); {s} }}", .{ n, fail });
+        defer self.alloc.free(vfail);
+        try self.emitToJava(key_r, ksrc, kv, ind2, fail);
+        try self.emitToJava(val_r, vsrc, vv, ind2, vfail);
+        try self.print(
+            "{[i2]s}jobject _old{[n]d} = (*env)->CallObjectMethod(env, {[mv]s}, _put{[n]d}, _k{[n]d}, _v{[n]d});\n" ++
+                "{[i2]s}if (_old{[n]d} != NULL) (*env)->DeleteLocalRef(env, _old{[n]d});\n" ++
+                "{[i2]s}(*env)->DeleteLocalRef(env, _k{[n]d});\n" ++
+                "{[i2]s}(*env)->DeleteLocalRef(env, _v{[n]d});\n" ++
+                "{[i2]s}if ((*env)->ExceptionCheck(env)) {[fail]s}\n" ++
+                "{[i]s}    }}\n" ++
+                "{[i]s}  }}\n",
+            .{ .i = ind, .i2 = ind2, .n = n, .fail = fail, .mv = map_var },
+        );
     }
 };
 
@@ -8839,6 +9070,9 @@ const JKind = union(enum) {
     struct_: []const u8,
     union_: []const u8,
     sequence: @FieldType(ir.TypeRef, "sequence"),
+    /// A `java.util.Map`; C holds its entries as a sequence of key/value
+    /// pairs.
+    map: @FieldType(ir.TypeRef, "map"),
 };
 
 const JResolved = struct {
@@ -8879,7 +9113,7 @@ fn jResolve(tr: ir.TypeRef) error{ JavaValueUnsupported, JavaArrayOfArrayTypedef
             .sequence => |seq| return .{ .kind = .{ .sequence = seq }, .dims = dims },
             // C holds a fixed-point number as a `double`, as Java does.
             .fixed_pt => return .{ .kind = .{ .prim = .double }, .dims = dims },
-            .map => return error.JavaValueUnsupported,
+            .map => |m| return .{ .kind = .{ .map = m }, .dims = dims },
         }
     }
 }
@@ -8984,12 +9218,16 @@ fn primitiveInfo(k: JKind) ?JPrimitive {
 const JValueTypes = struct {
     structs: std.ArrayListUnmanaged(*const ir.Struct) = .empty,
     unions: std.ArrayListUnmanaged(*const ir.Union) = .empty,
+    /// Map typedefs an operation passes or returns bare: the bridge calls
+    /// their converters as it does a struct's.
+    maps: std.ArrayListUnmanaged(*const ir.Typedef) = .empty,
     seen: std.AutoHashMapUnmanaged(usize, void) = .empty,
     cross_file: CrossFileResolver = .{},
 
     fn deinit(self: *JValueTypes, alloc: std.mem.Allocator) void {
         self.structs.deinit(alloc);
         self.unions.deinit(alloc);
+        self.maps.deinit(alloc);
         self.seen.deinit(alloc);
     }
 
@@ -9008,14 +9246,23 @@ const JValueTypes = struct {
                 .interface => |iface| if (interfaces) {
                     for (iface.attributes) |a| try self.ref(alloc, a.type_ref);
                     for ([_][]const ir.Operation{ iface.operations, iface.constructors, iface.statics }) |ops| for (ops) |op| {
-                        if (op.return_type) |rt| try self.ref(alloc, rt);
-                        for (op.params) |p| try self.ref(alloc, p.type_ref);
+                        if (op.return_type) |rt| try self.bare(alloc, rt);
+                        for (op.params) |p| try self.bare(alloc, p.type_ref);
                     };
                 },
                 else => {},
             },
             .const_ => {},
         };
+    }
+
+    /// A parameter's or result's type: a map typedef gets converters of
+    /// its own.
+    fn bare(self: *JValueTypes, alloc: std.mem.Allocator, tr: ir.TypeRef) anyerror!void {
+        if (mapTypedef(tr)) |t| {
+            if (!(try self.seen.getOrPut(alloc, @intFromPtr(t))).found_existing) try self.maps.append(alloc, t);
+        }
+        try self.ref(alloc, tr);
     }
 
     fn ref(self: *JValueTypes, alloc: std.mem.Allocator, tr: ir.TypeRef) anyerror!void {
@@ -9026,6 +9273,10 @@ const JValueTypes = struct {
                 else => {},
             },
             .sequence => |seq| try self.ref(alloc, seq.element.*),
+            .map => |m| {
+                try self.ref(alloc, m.key.*);
+                try self.ref(alloc, m.value.*);
+            },
             else => {},
         }
     }
@@ -13053,6 +13304,67 @@ test "java: --generate-interfaces marshals long double, unions, bases and arrays
     }
 }
 
+test "java: --generate-interfaces passes maps as members, cases and typedef parameters" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module M {
+        \\    typedef map<string, long> Scores;
+        \\    struct P { string name; };
+        \\    struct Holder { map<long, P> people; sequence<map<short, string>> many; };
+        \\    union U switch (long) { case 1: Scores s; default: long n; };
+        \\    interface I { Scores f(in Scores a, inout Scores b, out Scores c, in Holder h, in U u); };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    const opts = interface.Options{ .input_stem = "maps", .generate_interfaces = true };
+    try validateJavaMapping(alloc, &ir_spec, opts);
+    var jni_buf = std.ArrayList(u8).empty;
+    defer jni_buf.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, opts, &jni_buf);
+    const c = jni_buf.items;
+    // A member's accessors take a java.util.Map; its entries become pairs.
+    try testing.expect(std.mem.indexOf(u8, c, "\"get_people\", \"()Ljava/util/Map;\"") != null);
+    try testing.expect(std.mem.indexOf(u8, c, "\"entrySet\", \"()Ljava/util/Set;\"") != null);
+    try testing.expect(std.mem.indexOf(u8, c, "out->people._buffer[_i") != null);
+    // The first of two equal C keys wins.
+    try testing.expect(std.mem.indexOf(u8, c, "\"putIfAbsent\"") != null);
+    // A map typedef passed bare has converters of its own, which replace
+    // an out or inout map's entries.
+    for ([_][]const u8{
+        "static void M_Scores_from_java(JNIEnv *env, jobject obj, M_Scores *out) {",
+        "static void M_Scores_fill_java(JNIEnv *env, const M_Scores *in, jobject obj) {",
+        "static jobject M_Scores_new_java(JNIEnv *env, const M_Scores *in) {",
+        "(*env)->CallVoidMethod(env, obj, _clear);",
+        "M_Scores_fill_java(env, &_c_b, b); M_Scores_free(&_c_b);",
+        "M_Scores_new_java(env, &_rv);",
+    }) |want| {
+        if (std.mem.indexOf(u8, c, want) == null) {
+            std.debug.print("missing: {s}\n", .{want});
+            return error.TestExpectedMatch;
+        }
+    }
+
+    // The impl's methods spell the map's types, as the interface does.
+    var ifaces = std.ArrayListUnmanaged(*const ir.Interface).empty;
+    defer ifaces.deinit(alloc);
+    try collectInterfaces(alloc, ir_spec.items, &ifaces);
+    const stem_class = try stemToClassName(alloc, "maps");
+    defer alloc.free(stem_class);
+    var impl_buf = std.ArrayList(u8).empty;
+    defer impl_buf.deinit(alloc);
+    try generateImplFile(alloc, &ir_spec, ifaces.items[0], stem_class, opts, &impl_buf);
+    try testing.expect(std.mem.indexOf(u8, impl_buf.items, "public java.util.Map<java.lang.String,Integer> f(java.util.Map<java.lang.String,Integer> a") != null);
+}
+
 test "java: --generate-interfaces marshals fixed_pt and rejects unsupported struct member shapes" {
     const alloc = testing.allocator;
 
@@ -13086,11 +13398,12 @@ test "java: --generate-interfaces marshals fixed_pt and rejects unsupported stru
 
     // Unsupported struct member shapes fail cleanly instead of panicking.
     const bad_cases = [_]struct { idl: []const u8, message: []const u8 }{
-        .{ .idl = "struct BadMap { map<string, long> m; };", .message = "Java: BadMap.m: the C ABI does not pass a map yet." },
+        .{ .idl = "struct BadMap { map<string, any> m; };", .message = "Java: BadMap.m: the C ABI does not pass an any yet." },
         .{ .idl = "struct BadAny { any a; };", .message = "Java: BadAny.a: the C ABI does not pass an any yet." },
         .{ .idl = "typedef long Pair[2]; struct BadArrTd { Pair p[3]; };", .message = "Java: BadArrTd.p: the C ABI does not pass an array of an array typedef yet." },
-        .{ .idl = "struct BadSeqMap { sequence<map<string, long>> s; };", .message = "Java: BadSeqMap.s: the C ABI does not pass a map yet." },
-        .{ .idl = "union BadCase switch (long) { case 1: map<long, long> m; }; interface I { void f(in BadCase c); };", .message = "Java: BadCase.m: the C ABI does not pass a map yet." },
+        .{ .idl = "struct BadSeqMap { sequence<map<any, long>> s; };", .message = "Java: BadSeqMap.s: the C ABI does not pass an any yet." },
+        .{ .idl = "interface I { void f(in map<long, long> m); };", .message = "Java: I::f.m: the JNI bridge does not marshal this type here yet." },
+        .{ .idl = "typedef map<long, long> Counts; @callback interface L { void on(in Counts c); }; interface I { void set_l(in L cb); };", .message = "Java: L::on.c: the JNI bridge does not pass a map to a listener yet." },
         .{ .idl = "interface I { void f(in wstring w); };", .message = "Java: I::f.w: the C ABI does not pass a wide string on its own yet; put it in a struct." },
         .{ .idl = "interface I { void f(in long a, in sequence<long> s); };", .message = "Java: I::f.s: the JNI bridge does not marshal this type here yet." },
         .{ .idl = "struct S { long a; }; interface I { attribute S s; };", .message = "Java: I.s: the JNI bridge does not marshal this attribute's type yet." },

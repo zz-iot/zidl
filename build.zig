@@ -3028,7 +3028,7 @@ pub fn build(b: *std.Build) void {
     // The Zig mirrors against the translated C header, then a C program
     // round-trips each map through a Zig provider's exported C API.
     {
-        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++, Rust and Python");
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++, Rust, Python and Java");
         test_step.dependOn(maps_step);
         const dir = "test/integration/c_abi_maps/";
         const source = b.path(dir ++ "maps.idl");
@@ -3179,6 +3179,36 @@ pub fn build(b: *std.Build) void {
             run.addDirectoryArg(stage.getDirectory());
             run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
             run.expectStdOutEqual("python c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+        };
+
+        // Java's: the JNI bridge, linked with the provider and a shim that
+        // hands Java the provider's handle.
+        if (b.findProgram(.{ .names = &.{"javac"} })) |javac| if (b.findProgram(.{ .names = &.{"java"} })) |java| if (findJniIncludeDir(b, java)) |jni_inc| {
+            const java_gen = gens.run();
+            java_gen.addArgs(&.{ "-b", "java", "--generate-interfaces", "--no-typesupport", "--java-jni-library", "maps_jni", "--java-jni-cdr-allocator", "-o" });
+            const java_dir = java_gen.addOutputDirectoryArg("c-abi-maps-java");
+            java_gen.addFileArg(source);
+            const jni_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            const jni_flags: []const []const u8 = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+            jni_mod.addCSourceFile(.{ .file = java_dir.path(b, "maps_jni.c"), .flags = jni_flags });
+            jni_mod.addCSourceFile(.{ .file = b.path(dir ++ "java_shim.c"), .flags = jni_flags });
+            jni_mod.addIncludePath(c_dir);
+            jni_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.base });
+            jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.platform });
+            jni_mod.linkLibrary(foreign_provider);
+            linkCdr(jni_mod, foreign_cdr);
+            const jni_lib = b.addLibrary(.{ .name = "maps_jni", .linkage = .dynamic, .root_module = jni_mod });
+            const compile = javaCommand(b, &.{ javac, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            const classes = compile.addOutputDirectoryArg("c-abi-maps-java-classes");
+            compile.addFileArg(b.path(dir ++ "MapsTest.java"));
+            for ([_][]const u8{ "Maps.java", "EchoImpl.java" }) |f| compile.addFileArg(java_dir.path(b, f));
+            const run = javaCommand(b, &.{ java, "-cp" }, java_cdr);
+            run.addDirectoryArg(classes);
+            run.addPrefixedDirectoryArg("-Djava.library.path=", jni_lib.getEmittedBinDirectory());
+            run.addArg("MapsTest");
+            run.expectStdOutEqual("java c_abi_maps: all checks passed\n");
             maps_step.dependOn(&run.step);
         };
     }
