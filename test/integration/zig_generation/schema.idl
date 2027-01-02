@@ -21,4 +21,9 @@ module sample {
         bitfield<4>;
         bitfield<4> c;
     };
+
+    // Each name of a bitfield is a field of its own, and a base's fields
+    // come first.
+    bitset Low { bitfield<3> x y; bitfield<2>; };
+    bitset Packed : Low { bitfield<40> z; };
 };

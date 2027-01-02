@@ -48,6 +48,8 @@ pub const Analyzer = struct {
     global_scope: *Scope,
     /// Current scope stack. Last element is the innermost (current) scope.
     scope_stack: std.ArrayListUnmanaged(*Scope),
+    /// The bits each bitset analyzed so far takes, a base's included.
+    bitset_bits: std.AutoHashMapUnmanaged(*const Scope, u64) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) !Analyzer {
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -943,7 +945,12 @@ pub const Analyzer = struct {
     fn analyzeBitsetDcl(self: *Analyzer, b: *const ast.BitsetDcl) !void {
         const parent = self.currentScope();
         const bscope = try self.openScope(parent, .struct_, .bitset_dcl, b.name, b.span);
-        if (b.base) |*base| _ = try self.resolveScopedName(base);
+        var total: u64 = 0;
+        if (b.base) |*base| if (try self.resolveScopedName(base)) |sym| {
+            if (sym.tag == .bitset_dcl) {
+                if (sym.scope) |sc| total = self.bitset_bits.get(sc) orelse 0;
+            } else try self.addDiag(.invalid_bitset, base.span, "bitset '{s}' inherits from '{s}', which is not a bitset", .{ b.name, sym.name });
+        };
         try self.pushScope(bscope);
         defer self.popScope();
         for (b.bitfields) |*bf| {
@@ -951,7 +958,46 @@ pub const Analyzer = struct {
             for (bf.names) |n| {
                 _ = try self.defineSymbol(bscope, .state_member, n.name, n.span, null);
             }
+            const bits = try self.bitfieldBits(bf) orelse continue;
+            total += bits * @max(bf.names.len, 1);
         }
+        // Its encoding is one integer holder, and XTypes 1.3 defines none
+        // wider than 64 bits.
+        if (total > 64) try self.addDiag(.invalid_bitset, b.span, "bitset '{s}' takes {d} bits{s}; a bitset is encoded as one integer of at most 64 bits", .{ b.name, total, if (b.base != null) ", its base's included" else "" });
+        try self.bitset_bits.put(self.arena.allocator(), bscope, total);
+    }
+
+    /// A bitfield's size, checked: 1 to 64 bits, and no more than its
+    /// destination type holds (IDL 4.2 §7.4.13.4.3.2). Null when invalid.
+    fn bitfieldBits(self: *Analyzer, bf: *const ast.Bitfield) !?u64 {
+        const value = const_eval.evaluate(bf.spec.bits, self.currentScope(), self.arena.allocator(), &self.diagnostics) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            if (err != error.Undeclared) try self.addDiag(.invalid_bitset, bf.spec.span, "cannot evaluate the bitfield's size ({s})", .{@errorName(err)});
+            return null;
+        };
+        if (value != .integer or value.integer < 1 or value.integer > 64) {
+            try self.addDiag(.invalid_bitset, bf.spec.span, "a bitfield holds 1 to 64 bits (IDL 4.2 §7.4.13.4.3.2)", .{});
+            return null;
+        }
+        const bits: u64 = @intCast(value.integer);
+        if (bf.spec.destination) |dest| {
+            const holds: u64 = switch (dest) {
+                .boolean => 1,
+                .octet, .int8, .uint8 => 8,
+                .short, .int16, .unsigned_short, .uint16 => 16,
+                .long, .int32, .unsigned_long, .uint32 => 32,
+                .long_long, .int64, .unsigned_long_long, .uint64 => 64,
+                else => {
+                    try self.addDiag(.invalid_bitset, bf.spec.span, "a bitfield's destination type is boolean, octet or an integer type (IDL 4.2 §7.4.13.4.3.2)", .{});
+                    return null;
+                },
+            };
+            if (bits > holds) {
+                try self.addDiag(.invalid_bitset, bf.spec.span, "a {d}-bit bitfield doesn't fit its {d}-bit destination type (IDL 4.2 §7.4.13.4.3.2)", .{ bits, holds });
+                return null;
+            }
+        }
+        return bits;
     }
 
     fn analyzeBitmaskDcl(self: *Analyzer, b: *const ast.BitmaskDcl, annotations: []const ast.AnnotationAppl) !void {
@@ -2738,5 +2784,41 @@ test "analyzer: an imported alias names what this file completes" {
         try az.analyze(&spec);
         try testing.expectEqual(case[1], az.diagnostics.items.len);
         for (az.diagnostics.items) |d| try testing.expectEqual(DiagnosticKind.incomplete_member_type, d.kind);
+    }
+}
+
+test "analyzer: bitfields are 1 to 64 bits and fit their destination, and a bitset takes at most 64" {
+    var ok = try parseAndAnalyze(
+        \\bitset Low { bitfield<3> x y; bitfield<2>; bitfield<8, octet> o; bitfield<1, boolean> f; };
+        \\bitset Full : Low { bitfield<47> z; };
+    , testing.allocator);
+    defer ok.deinit();
+    try testing.expectEqual(@as(usize, 0), ok.diagnostics.items.len);
+
+    var a = try parseAndAnalyze(
+        \\bitset Over { bitfield<65> a; };
+        \\bitset Narrow { bitfield<9, octet> a; };
+        \\bitset Float { bitfield<3, float> a; };
+        \\bitset Wide { bitfield<40> a; bitfield<40> b; };
+        \\bitset Names { bitfield<33> a b; };
+        \\bitset Base { bitfield<60> a; };
+        \\bitset Derived : Base { bitfield<5> b; };
+        \\struct NotBits { long v; };
+        \\bitset Odd : NotBits { bitfield<1> a; };
+    , testing.allocator);
+    defer a.deinit();
+    const want = [_][]const u8{
+        "a bitfield holds 1 to 64 bits",
+        "a 9-bit bitfield doesn't fit its 8-bit destination type",
+        "a bitfield's destination type is boolean, octet or an integer type",
+        "bitset 'Wide' takes 80 bits; a bitset is encoded as one integer of at most 64 bits",
+        "bitset 'Names' takes 66 bits;",
+        "bitset 'Derived' takes 65 bits, its base's included;",
+        "bitset 'Odd' inherits from 'NotBits', which is not a bitset",
+    };
+    try testing.expectEqual(want.len, a.diagnostics.items.len);
+    for (a.diagnostics.items, want) |d, w| {
+        try testing.expectEqual(DiagnosticKind.invalid_bitset, d.kind);
+        try testing.expect(std.mem.indexOf(u8, d.message, w) != null);
     }
 }

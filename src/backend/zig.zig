@@ -1809,37 +1809,34 @@ const Generator = struct {
         try self.ind();
         try self.print("pub const {s}{s} = packed struct {{\n", .{ pfx, bs.name });
         var padding_index: usize = 0;
-        for (bs.fields) |field| {
-            if (field.names.len == 0) {
+        // A base's fields come first, in the same holder.
+        const slots = try bs.slots(self.alloc);
+        defer self.alloc.free(slots);
+        for (slots) |slot| {
+            const fname = slot.name orelse {
                 // Preserve reserved bits on decode. Fresh values have zero
                 // padding. Skip user names even if declared later.
                 var buf: [48]u8 = undefined;
                 const name = next: while (true) {
                     const candidate = try std.fmt.bufPrint(&buf, "zidl_padding_{d}", .{padding_index});
                     padding_index += 1;
-                    for (bs.fields) |other| {
-                        for (other.names) |user_name| {
-                            if (std.mem.eql(u8, candidate, user_name)) continue :next;
-                        }
+                    for (slots) |other| {
+                        if (other.name) |user_name| if (std.mem.eql(u8, candidate, user_name)) continue :next;
                     }
                     break :next candidate;
                 };
                 try self.ind();
-                try self.print("    {s}: u{d} = 0, // unnamed padding\n", .{ name, field.bits });
+                try self.print("    {s}: u{d} = 0, // unnamed padding\n", .{ name, slot.bits });
                 continue;
-            }
+            };
             // Use u<N> for the bitfield width regardless of declared destination
             // type; Zig packed structs support arbitrary unsigned integer sizes.
-            const field_zig = try std.fmt.allocPrint(self.alloc, "u{d}", .{field.bits});
-            defer self.alloc.free(field_zig);
-            for (field.names) |fname| {
-                try self.ind();
-                try self.print("    {s}: {s} = 0,\n", .{ fname, field_zig });
-            }
+            try self.ind();
+            try self.print("    {s}: u{d} = 0,\n", .{ fname, slot.bits });
         }
 
         if (!self.opts.no_typesupport) {
-            const total = bitsetTotalBits(bs);
+            const total = bs.totalBits();
             if (total > 0) {
                 const write_m: []const u8 = if (total <= 8) "writeU8" else if (total <= 16) "writeU16" else if (total <= 32) "writeU32" else "writeU64";
                 const read_m: []const u8 = if (total <= 8) "readU8" else if (total <= 16) "readU16" else if (total <= 32) "readU32" else "readU64";
@@ -10104,14 +10101,6 @@ fn bitmaskStorageType(annotations: ir.EnumAnnotations) []const u8 {
         "u32"
     else
         "u64";
-}
-
-fn bitsetTotalBits(bs: *const ir.Bitset) u32 {
-    var total: u32 = 0;
-    for (bs.fields) |field| {
-        total += field.bits;
-    }
-    return total;
 }
 
 /// An IDL name as a Zig identifier: `@"…"` when Zig reserves it, as a

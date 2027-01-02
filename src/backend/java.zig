@@ -1465,7 +1465,7 @@ const Generator = struct {
 
     fn emitBitset(self: *Generator, bs: *const ir.Bitset) !void {
         const pfx = self.opts.type_prefix;
-        const total = bitsetTotalBits(bs);
+        const total = bs.totalBits();
         const long_backing = total > 32;
         const backing_type: []const u8 = if (long_backing) "long" else "int";
         const cls_kw = if (self.top_level and self.depth == 0) "public final class" else "public static final class";
@@ -1479,19 +1479,17 @@ const Generator = struct {
         try self.ind();
         try self.print("private {s} _value = 0;\n", .{backing_type});
 
-        // Getters and setters — accumulate bit position from LSB
-        var bit_pos: u32 = 0;
-        for (bs.fields) |field| {
-            if (field.names.len == 0) {
-                bit_pos += field.bits;
-                continue;
-            }
-            const w = field.bits;
+        // Getters and setters, a base's fields first, each name at its own
+        // position from the least significant bit.
+        const slots = try bs.slots(self.alloc);
+        defer self.alloc.free(slots);
+        for (slots) |slot| {
+            const fname = slot.name orelse continue;
+            const w = slot.bits;
             const mask: u64 = if (w >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(w)) - 1;
             const field_type = bitsetFieldJavaType(w);
-            const pos = bit_pos;
-
-            for (field.names) |fname| {
+            const pos = slot.position;
+            {
                 try self.write("\n");
                 try self.ind();
                 // getter
@@ -1525,7 +1523,6 @@ const Generator = struct {
                     }
                 }
             }
-            bit_pos += w;
         }
 
         // CDR serialize / deserializeFrom
@@ -4111,12 +4108,6 @@ fn baseCdrReadExpr(b: ast.BaseTypeSpec) []const u8 {
         .long_double => "io.zidl.cdr.Cdr.readF128(_buf)",
         .any, .object, .value_base => "null",
     };
-}
-
-fn bitsetTotalBits(bs: *const ir.Bitset) u32 {
-    var total: u32 = 0;
-    for (bs.fields) |field| total += field.bits;
-    return total;
 }
 
 fn bitsetFieldJavaType(width: u8) []const u8 {
@@ -10233,6 +10224,18 @@ test "java: bitset basic" {
     try testGen(alloc,
         \\bitset BS { bitfield<3> a; bitfield<1> b; };
     , "test", "public void set_b(boolean val)");
+}
+
+test "java: each name of a bitfield has its own position, and a base's fields come first" {
+    const alloc = testing.allocator;
+    const src =
+        \\bitset Low { bitfield<3> x y; bitfield<2>; };
+        \\bitset Packed : Low { bitfield<40> z; };
+    ;
+    try testGen(alloc, src, "test", "private long _value = 0;");
+    try testGen(alloc, src, "test", "public byte get_y() { return (byte)((_value >>> 3) & 0x7L); }");
+    try testGen(alloc, src, "test", "public long get_z() { return (long)((_value >>> 8) & 0xFFFFFFFFFFL); }");
+    try testGen(alloc, src, "test", "_cdrAlign(_buf, _cdrBase, _xcdrVersion == 1 ? 8 : 4); _buf.putLong(_value);");
 }
 
 test "java: bitset cdr byte" {

@@ -953,16 +953,18 @@ const Generator = struct {
 
     fn emitBitset(self: *Generator, bs: *const ir.Bitset) !void {
         try self.print("struct {s} {{\n", .{bs.name});
-        for (bs.fields) |field| {
-            const field_cpp = if (field.type_ref) |tr| blk: {
-                const s = try self.typeRefToCpp(tr);
-                break :blk s;
-            } else try self.alloc.dupe(u8, "unsigned int");
+        const slots = try bs.slots(self.alloc);
+        defer self.alloc.free(slots);
+        for (slots) |slot| {
+            const fname = slot.name orelse continue;
+            // Without a destination type, a field over 32 bits needs a
+            // 64-bit one (IDL 4.2 §7.4.13.4.3.2).
+            const field_cpp = if (slot.type_ref) |tr|
+                try self.typeRefToCpp(tr)
+            else
+                try self.alloc.dupe(u8, if (slot.bits > 32) "unsigned long long" else "unsigned int");
             defer self.alloc.free(field_cpp);
-
-            for (field.names) |fname| {
-                try self.print("    {s} {s} : {d};\n", .{ field_cpp, fname, field.bits });
-            }
+            try self.print("    {s} {s} : {d};\n", .{ field_cpp, fname, slot.bits });
         }
         try self.print("}}; // struct {s}\n\n", .{bs.name});
     }
@@ -1763,14 +1765,12 @@ fn bitmaskStorageType(annotations: ir.EnumAnnotations) []const u8 {
 }
 
 fn bitsetCdrStorageType(bs: *const ir.Bitset) []const u8 {
-    var total: u32 = 0;
-    for (bs.fields) |f| total += f.bits;
+    const total = bs.totalBits();
     return if (total <= 8) "uint8_t" else if (total <= 16) "uint16_t" else if (total <= 32) "uint32_t" else "uint64_t";
 }
 
 fn bitsetCdrFnSuffix(bs: *const ir.Bitset) []const u8 {
-    var total: u32 = 0;
-    for (bs.fields) |f| total += f.bits;
+    const total = bs.totalBits();
     return if (total <= 8) "u8" else if (total <= 16) "u16" else if (total <= 32) "u32" else "u64";
 }
 
@@ -3804,21 +3804,16 @@ const CdrGenerator = struct {
                 const fn_sfx = bitsetCdrFnSuffix(bs);
                 try self.printI("{{ {s} _bsv = 0;\n", .{ctype});
                 self.indent_depth += 1;
-                var bit_pos: u32 = 0;
-                for (bs.fields) |field| {
-                    if (field.names.len == 0) {
-                        bit_pos += field.bits;
-                        continue;
+                const slots = try bs.slots(self.alloc);
+                defer self.alloc.free(slots);
+                for (slots) |slot| {
+                    const fname = slot.name orelse continue;
+                    const mask: u64 = if (slot.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(slot.bits)) - 1;
+                    if (slot.position == 0) {
+                        try self.printI("_bsv |= ({s}){s}.{s} & 0x{X}u;\n", .{ ctype, access, fname, mask });
+                    } else {
+                        try self.printI("_bsv |= (({s}){s}.{s} & 0x{X}u) << {d};\n", .{ ctype, access, fname, mask, slot.position });
                     }
-                    const mask: u64 = if (field.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(field.bits)) - 1;
-                    for (field.names) |fname| {
-                        if (bit_pos == 0) {
-                            try self.printI("_bsv |= ({s}){s}.{s} & 0x{X}u;\n", .{ ctype, access, fname, mask });
-                        } else {
-                            try self.printI("_bsv |= (({s}){s}.{s} & 0x{X}u) << {d};\n", .{ ctype, access, fname, mask, bit_pos });
-                        }
-                    }
-                    bit_pos += field.bits;
                 }
                 try self.printI("_rc = zidl_cdr_write_{s}(_w, _bsv);\n", .{fn_sfx});
                 try self.writeI("if (_rc) return _rc;\n");
@@ -4281,21 +4276,16 @@ const CdrGenerator = struct {
                 self.indent_depth += 1;
                 try self.printI("_rc = zidl_cdr_read_{s}(_r, &_bsv);\n", .{fn_sfx});
                 try self.writeI("if (_rc) return _rc;\n");
-                var bit_pos: u32 = 0;
-                for (bs.fields) |field| {
-                    if (field.names.len == 0) {
-                        bit_pos += field.bits;
-                        continue;
+                const slots = try bs.slots(self.alloc);
+                defer self.alloc.free(slots);
+                for (slots) |slot| {
+                    const fname = slot.name orelse continue;
+                    const mask: u64 = if (slot.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(slot.bits)) - 1;
+                    if (slot.position == 0) {
+                        try self.printI("{s}.{s} = _bsv & 0x{X}u;\n", .{ lval, fname, mask });
+                    } else {
+                        try self.printI("{s}.{s} = (_bsv >> {d}) & 0x{X}u;\n", .{ lval, fname, slot.position, mask });
                     }
-                    const mask: u64 = if (field.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(field.bits)) - 1;
-                    for (field.names) |fname| {
-                        if (bit_pos == 0) {
-                            try self.printI("{s}.{s} = _bsv & 0x{X}u;\n", .{ lval, fname, mask });
-                        } else {
-                            try self.printI("{s}.{s} = (_bsv >> {d}) & 0x{X}u;\n", .{ lval, fname, bit_pos, mask });
-                        }
-                    }
-                    bit_pos += field.bits;
                 }
                 self.indent_depth -= 1;
                 try self.writeI("}\n");
@@ -8294,6 +8284,28 @@ test "cpp_backend: bitset cdr int" {
     try testing.expect(has(s, "zidl_cdr_read_u32(_r, &_bsv)"));
     try testing.expect(has(s, "_v->c.lo = _bsv & 0xFFFFu;"));
     try testing.expect(has(s, "_v->c.hi = (_bsv >> 16) & 0xFFFFu;"));
+}
+
+test "cpp_backend: each name of a bitfield has its own position, a base's fields first, and a field over 32 bits is 64-bit" {
+    var out = try testGenCdr(
+        \\bitset Low { bitfield<3> x y; bitfield<2>; };
+        \\bitset Packed : Low { bitfield<40> z; };
+        \\struct S { Packed p; };
+    , "bits");
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "uint64_t _bsv = 0;"));
+    try testing.expect(has(s, "_bsv |= (uint64_t)_v->p.x & 0x7u;"));
+    try testing.expect(has(s, "_bsv |= ((uint64_t)_v->p.y & 0x7u) << 3;"));
+    try testing.expect(has(s, "_bsv |= ((uint64_t)_v->p.z & 0xFFFFFFFFFFu) << 8;"));
+    try testing.expect(has(s, "_v->p.y = (_bsv >> 3) & 0x7u;"));
+    try testing.expect(has(s, "_v->p.z = (_bsv >> 8) & 0xFFFFFFFFFFu;"));
+    var header = try testGen(
+        \\bitset Low { bitfield<3> x y; bitfield<2>; };
+        \\bitset Packed : Low { bitfield<40> z; };
+    , "bits");
+    defer header.deinit(testing.allocator);
+    try testing.expect(has(header.items, "struct Packed {\n    unsigned int x : 3;\n    unsigned int y : 3;\n    unsigned long long z : 40;\n};"));
 }
 
 test "cpp_backend: map field declaration" {

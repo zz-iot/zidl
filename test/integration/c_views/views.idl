@@ -112,4 +112,10 @@ module views {
         Blank gap;
         Unnamed pad;
     };
+
+    // Each name of a bitfield is a field of its own, a base's fields come
+    // first, and a field over 32 bits is a 64-bit C bitfield.
+    bitset Low { bitfield<3> x y; bitfield<2>; };
+    bitset Packed : Low { bitfield<40> z; };
+    @final struct HoldsBits { Packed p; };
 };
