@@ -3291,7 +3291,7 @@ pub fn build(b: *std.Build) void {
     // A Zig provider's exported C API passing handles inside struct members,
     // sequences, maps and union cases, checked against the C header.
     {
-        const ifaces_step = b.step("test-c-abi-interfaces", "Pass interface handles inside values through a Zig provider's C API, checking the Zig mirrors against the C header");
+        const ifaces_step = b.step("test-c-abi-interfaces", "Pass interface handles inside values through a Zig provider's C API from C and C++, checking the Zig mirrors against the C header");
         test_step.dependOn(ifaces_step);
         const dir = "test/integration/c_abi_interfaces/";
         const source = b.path(dir ++ "ifaces.idl");
@@ -3347,6 +3347,24 @@ pub fn build(b: *std.Build) void {
         consumer.linkLibrary(provider);
         linkCdr(consumer, cdr_library);
         ifaces_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-interfaces-c", .root_module = consumer })).step);
+
+        // C++'s --cpp-generate-impl classes over the same provider.
+        const cpp_gen = gens.run();
+        cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "--no-typesupport", "-o" });
+        const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-interfaces-cpp");
+        cpp_gen.addFileArg(source);
+        const flags: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Werror" };
+        const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });
+        cpp_mod.addCSourceFile(.{ .file = b.path(dir ++ "test.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "ifaces_impl.cpp"), .flags = flags });
+        cpp_mod.addIncludePath(cpp_dir);
+        cpp_mod.addIncludePath(c_dir);
+        cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+        cpp_mod.linkLibrary(provider);
+        linkCdr(cpp_mod, cdr_library);
+        const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-interfaces-cpp", .root_module = cpp_mod }));
+        cpp_run.expectExitCode(0);
+        ifaces_step.dependOn(&cpp_run.step);
     }
 
     // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)

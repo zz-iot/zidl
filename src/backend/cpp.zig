@@ -237,6 +237,8 @@ const Generator = struct {
                         scanIncludesTypeRef(mem.type_ref, needs);
                     },
                     .interface => |iface| scanIncludesInterface(iface, needs),
+                    // `using Name = std::map<…>;` is declared here.
+                    .typedef => |t| scanIncludesTypeRef(t.type_ref, needs),
                     else => {},
                 },
                 .const_ => {},
@@ -4363,7 +4365,7 @@ pub fn generateConcreteImpl(
     src_out: *std.ArrayList(u8),
 ) !void {
     try opts.validateHandleRetirement();
-    var gen = ConcreteImplGenerator{ .alloc = alloc, .opts = opts, .hdr = hdr_out, .src = src_out, .values = .{ .alloc = alloc } };
+    var gen = ConcreteImplGenerator{ .alloc = alloc, .opts = opts, .hdr = hdr_out, .src = src_out, .values = .{ .alloc = alloc, .impl_overrides = opts.cpp_impl_overrides } };
     defer gen.values.deinit();
     defer gen.entity_base_ifaces.deinit(alloc);
     defer gen.wrapped_entities.deinit(alloc);
@@ -4503,6 +4505,8 @@ const ConcreteImplGenerator = struct {
             scratch_hdr.deinit(self.alloc);
             scratch_src.deinit(self.alloc);
             try prescan_result;
+            // Values holding entities wrap their handles too.
+            for (self.values.ifaces.items) |iface| try self.wrapped_entities.put(self.alloc, iface.qualified_name, {});
             self.values.reset();
         }
 
@@ -6832,7 +6836,9 @@ fn typeRefIsCppNonTrivial(tr: ir.TypeRef) bool {
             .struct_ => |s| structIsCppNonTrivial(s),
             .union_ => |u| unionNeedsCppLifetime(u),
             .typedef => |t| typeRefIsCppNonTrivial(t.type_ref),
-            .enum_, .bitset, .bitmask, .exception, .native, .interface => false,
+            .enum_, .bitset, .bitmask, .exception, .native => false,
+            // A `std::shared_ptr`.
+            .interface => true,
         },
     };
 }
@@ -6961,7 +6967,11 @@ fn structHasKeyCppUncached(s: *const ir.Struct) bool {
 fn cppTypeStr(alloc: std.mem.Allocator, opts: interface.Options, tr: ir.TypeRef) anyerror![]u8 {
     return switch (tr) {
         .base => |b| alloc.dupe(u8, baseToCppType(b)),
-        .named => |td| std.fmt.allocPrint(alloc, "::{s}", .{ir.typeDeclQualifiedName(td)}),
+        // As the header declares it (`namedTypeRefToCpp`).
+        .named => |td| switch (td) {
+            .interface => std.fmt.allocPrint(alloc, "std::shared_ptr<::{s}>", .{ir.typeDeclQualifiedName(td)}),
+            else => std.fmt.allocPrint(alloc, "::{s}", .{ir.typeDeclQualifiedName(td)}),
+        },
         .sequence => |seq| blk: {
             const elem = try cppTypeStr(alloc, opts, seq.element.*);
             defer alloc.free(elem);
@@ -8306,6 +8316,12 @@ test "cpp_backend: each name of a bitfield has its own position, a base's fields
     , "bits");
     defer header.deinit(testing.allocator);
     try testing.expect(has(header.items, "struct Packed {\n    unsigned int x : 3;\n    unsigned int y : 3;\n    unsigned long long z : 40;\n};"));
+}
+
+test "cpp_backend: a map typedef includes <map>" {
+    var out = try testGen("typedef map<long, string> Names; struct S { Names n; };", "names");
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "#include <map>"));
 }
 
 test "cpp_backend: map field declaration" {
@@ -10079,7 +10095,7 @@ test "cpp_backend: a bitset converts field by field" {
     try testing.expect(has(src, "zidl_c_to(v.f, c.f);"));
 }
 
-test "cpp_backend: a native or interface member makes its value unforwardable" {
+test "cpp_backend: a native or listener member makes its value unforwardable" {
     try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
         \\module M {
         \\    native N;
@@ -10089,11 +10105,37 @@ test "cpp_backend: a native or interface member makes its value unforwardable" {
     ));
     try testing.expectError(error.UnsupportedCAbiValue, testGenConcreteImpl(
         \\module M {
-        \\    interface J { void g(); };
-        \\    struct SI { J peer; };
+        \\    @callback interface JListener { void on_g(); };
+        \\    struct SI { JListener peer; };
         \\    interface I { void put(in SI s); };
         \\};
     ));
+}
+
+test "cpp_backend: an entity inside a value crosses as its handle" {
+    var res = try testGenConcreteImpl(
+        \\module M {
+        \\    interface J { long id(); };
+        \\    struct SI { J peer; };
+        \\    union U switch (long) { case 1: J one; default: long n; };
+        \\    interface I { SI get(); void put(in U u); };
+        \\};
+    );
+    defer res.deinit();
+    const src = res.src.items;
+    try testing.expect(has(src, "inline void zidl_c_to(const std::shared_ptr<::M::J> &v, M_J &c) { c = v ? v->_zidl_handle_M_J() : nullptr; }"));
+    try testing.expect(has(src, "inline void zidl_c_from(const M_J &c, std::shared_ptr<::M::J> &v) { v = ::M::JImpl::_getOrCreate(c); }"));
+    try testing.expect(has(src, "inline void zidl_c_free(M_J &) {}"));
+    // Only a value wraps J's handles, so the pre-scan must still find it.
+    try testing.expect(has(src, "std::shared_ptr<::M::JImpl> ::M::JImpl::_getOrCreate(M_J h) {") or
+        has(src, "std::shared_ptr<JImpl> JImpl::_getOrCreate(M_J h) {"));
+}
+
+test "cpp_backend: a union case holding an interface is placement-constructed as its shared_ptr" {
+    var out = try testGenOpts("module M { interface J { long id(); }; union U switch (long) { case 1: J one; default: long n; }; };", "uj", .{ .no_typesupport = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(has(out.items, "new (&(_u._one)) std::shared_ptr<::M::J>();"));
+    try testing.expect(has(out.items, "{ using _LT = std::shared_ptr<::M::J>; (_u._one).~_LT(); }"));
 }
 
 test "cpp_backend: a struct in-param is converted into a guarded C local" {

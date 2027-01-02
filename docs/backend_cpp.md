@@ -296,8 +296,11 @@ depth up to 64. `in` values are borrowed by the C call; `out` and `inout`
 values and results are copied back, and the C values are then freed through
 the zidl-cdr allocator, so a program using them links zidl-cdr. Top-level
 string results are borrowed from the provider and copied, not freed. Maps
-cross as C's key/value entries; a key C repeats keeps its first value. `any`,
-native and value-type members, and interfaces inside a value, are refused at
+cross as C's key/value entries; a key C repeats keeps its first value. An
+entity inside a value crosses as its C handle: `FooImpl::_getOrCreate` wraps
+one coming back (the same object for the same handle, `nullptr` for NULL),
+and a handle is borrowed, never freed. `any`, native and value-type members,
+and listeners or top-level interfaces inside a value, are refused at
 generation with the member named. A listener's `in` struct, union
 or sequence argument is converted the same way, from C's value into the C++
 one it is called with.

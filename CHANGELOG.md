@@ -19,6 +19,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   take such a value yet. `zidl_bindings.deinitOwned` and `cloneOwned` leave an
   interface value alone. See
   [`test/integration/c_abi_interfaces/README.md`](test/integration/c_abi_interfaces/README.md).
+- **C++: `--cpp-generate-impl` forwards entities inside values** as their C
+  handles, which it refused before. One coming back is wrapped by its `Impl`
+  class's identity cache, so the same handle gives the same object.
+- **C++: a union case holding an interface is constructed and destroyed as
+  its `std::shared_ptr`**; before, its placement-new named the abstract class
+  and did not compile. A header whose only map is a typedef's now includes
+  `<map>`.
 
 - **Java: generated code names `java.lang.String` in full**, so an IDL type
   named `String`, as DDS-XTypes 1.3 Annex E's `DDS::String` is, no longer
