@@ -5943,7 +5943,7 @@ const JniBridgeGenerator = struct {
         const stem_class = try stemToClassName(self.alloc, self.opts.input_stem);
         defer self.alloc.free(stem_class);
         self.stem_class = stem_class;
-        var struct_gen = StructMarshalGenerator{ .alloc = self.alloc, .opts = self.opts, .out = self.out, .stem_class = stem_class, .cross_file = self.cross_file };
+        var struct_gen = StructMarshalGenerator{ .alloc = self.alloc, .opts = self.opts, .out = self.out, .stem_class = stem_class, .cross_file = self.cross_file, .all_entity_ifaces = self.all_entity_ifaces, .widening_targets = self.widening_targets, .widening_candidates = self.widening_candidates };
         try struct_gen.emitSource(spec);
 
         // Bare `sequence<T>` operation-parameter marshaling (`StringSeq`,
@@ -8149,6 +8149,15 @@ const StructMarshalGenerator = struct {
     /// Imported structs and unions the converters call into: their own
     /// file's bridge defines them.
     externs: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// This file's entities, and those a handle may be widened to, as
+    /// `JniBridgeGenerator` computes them: an entity inside a value boxes
+    /// and unboxes through the same dispatchers a parameter does.
+    all_entity_ifaces: []const *const ir.Interface = &.{},
+    widening_targets: []const *const ir.Interface = &.{},
+    widening_candidates: []const *const ir.Interface = &.{},
+    /// Imported entities a converter boxes: their own file's bridge defines
+    /// the box helper.
+    entity_externs: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
 
     fn write(self: *StructMarshalGenerator, s: []const u8) !void {
         try self.out.appendSlice(self.alloc, s);
@@ -8186,6 +8195,7 @@ const StructMarshalGenerator = struct {
 
     fn emitSource(self: *StructMarshalGenerator, spec: *const ir.Spec) !void {
         defer self.externs.deinit(self.alloc);
+        defer self.entity_externs.deinit(self.alloc);
         var types = JValueTypes{};
         defer types.deinit(self.alloc);
         try types.collect(self.alloc, spec, self.cross_file);
@@ -8208,6 +8218,11 @@ const StructMarshalGenerator = struct {
         // Each file that passes a map typedef defines its converters.
         for (types.maps.items) |t| try self.emitPrototypes(t.qualified_name, "static ");
         for (self.externs.items) |q| try self.emitPrototypes(q, "extern ");
+        for (self.entity_externs.items) |iface| {
+            const c = try self.cName(iface.qualified_name);
+            defer self.alloc.free(c);
+            try self.print("extern jobject zidl_java_box_{s}(JNIEnv *env, void *handle);\n", .{c});
+        }
         try self.write("\n");
         try self.emitHelpers();
         try self.write(body.items);
@@ -8497,6 +8512,8 @@ const StructMarshalGenerator = struct {
         );
         if (slot.optional) {
             try self.print("      if (_v{d} != NULL) {{\n", .{n});
+        } else if (jNullable(slot.resolved)) {
+            try self.write("      {\n");
         } else {
             self.uses.throw = true;
             try self.print(
@@ -8607,6 +8624,11 @@ const StructMarshalGenerator = struct {
             .string, .wstring => try out.appendSlice(self.alloc, "Ljava/lang/String;"),
             .sequence => try out.appendSlice(self.alloc, "Ljava/util/List;"),
             .map => try out.appendSlice(self.alloc, "Ljava/util/Map;"),
+            .entity => |iface| {
+                const bin = try self.binClass(iface.qualified_name);
+                defer self.alloc.free(bin);
+                try out.print(self.alloc, "L{s};", .{bin});
+            },
             .enum_, .struct_, .union_ => |q| {
                 const bin = try self.binClass(q);
                 defer self.alloc.free(bin);
@@ -8652,10 +8674,10 @@ const StructMarshalGenerator = struct {
             try self.print("{[i]s}for (jsize _i{[n]d} = 0; _i{[n]d} < {[len]d}; _i{[n]d}++) {{\n", .{ .i = ind, .n = n, .len = r.dims[0] });
             const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
             defer self.alloc.free(ind2);
-            try self.print(
-                "{[i]s}jobject _e{[n]d} = (*env)->GetObjectArrayElement(env, (jobjectArray){[j]s}, _i{[n]d});\n" ++
-                    "{[i]s}if (_e{[n]d} == NULL) {{ zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"array element is null\"); {[fail]s} }}\n",
-                .{ .i = ind2, .n = n, .j = j, .fail = fail },
+            try self.print("{s}jobject _e{d} = (*env)->GetObjectArrayElement(env, (jobjectArray){s}, _i{d});\n", .{ ind2, n, j, n });
+            if (!jNullable(inner)) try self.print(
+                "{[i]s}if (_e{[n]d} == NULL) {{ zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"array element is null\"); {[fail]s} }}\n",
+                .{ .i = ind2, .n = n, .fail = fail },
             );
             const e = try std.fmt.allocPrint(self.alloc, "_e{d}", .{n});
             defer self.alloc.free(e);
@@ -8740,9 +8762,12 @@ const StructMarshalGenerator = struct {
                         "{[i]s}  {[dst]s}._release = _n{[n]d} > 0;\n" ++
                         "{[i]s}  for (jint _i{[n]d} = 0; _i{[n]d} < _n{[n]d}; _i{[n]d}++) {{\n" ++
                         "{[i]s}    jobject _e{[n]d} = (*env)->CallObjectMethod(env, {[j]s}, _get{[n]d}, _i{[n]d});\n" ++
-                        "{[i]s}    if ((*env)->ExceptionCheck(env)) {[fail]s}\n" ++
-                        "{[i]s}    if (_e{[n]d} == NULL) {{ zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"sequence element is null\"); {[fail]s} }}\n",
+                        "{[i]s}    if ((*env)->ExceptionCheck(env)) {[fail]s}\n",
                     .{ .i = ind, .n = n, .dst = dst, .fail = fail, .j = j },
+                );
+                if (!jNullable(elem_r)) try self.print(
+                    "{[i]s}    if (_e{[n]d} == NULL) {{ zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"sequence element is null\"); {[fail]s} }}\n",
+                    .{ .i = ind, .n = n, .fail = fail },
                 );
                 const e = try std.fmt.allocPrint(self.alloc, "_e{d}", .{n});
                 defer self.alloc.free(e);
@@ -8759,6 +8784,12 @@ const StructMarshalGenerator = struct {
                 );
             },
             .map => |m| try self.emitMapToC(m, j, dst, ind, fail),
+            // `j` may be null here: unboxing gives NULL.
+            .entity => |iface| {
+                const unbox = try entityUnboxFnNameFor(self.alloc, self.opts, self.widening_targets, self.widening_candidates, iface);
+                defer self.alloc.free(unbox);
+                try self.print("{s}{s} = {s}(env, {s});\n", .{ ind, dst, unbox, j });
+            },
         }
     }
 
@@ -8769,6 +8800,12 @@ const StructMarshalGenerator = struct {
         self.uses.throw = true;
         const key_r = jResolve(m.key.*) catch return error.UnsupportedJavaInterfaceType;
         const val_r = jResolve(m.value.*) catch return error.UnsupportedJavaInterfaceType;
+        // An entity value may be null; no other key or value may.
+        const null_test = if (jNullable(val_r))
+            try std.fmt.allocPrint(self.alloc, "_k{d} == NULL", .{n})
+        else
+            try std.fmt.allocPrint(self.alloc, "(_k{d} == NULL || _v{d} == NULL)", .{ n, n });
+        defer self.alloc.free(null_test);
         try self.print(
             "{[i]s}{{ jclass _mc{[n]d} = (*env)->FindClass(env, \"java/util/Map\");\n" ++
                 "{[i]s}  jclass _ic{[n]d} = _mc{[n]d} != NULL ? (*env)->FindClass(env, \"java/util/Iterator\") : NULL;\n" ++
@@ -8815,12 +8852,12 @@ const StructMarshalGenerator = struct {
                 "{[i]s}    jobject _k{[n]d} = (*env)->CallObjectMethod(env, _x{[n]d}, _gk{[n]d});\n" ++
                 "{[i]s}    jobject _v{[n]d} = (*env)->ExceptionCheck(env) ? NULL : (*env)->CallObjectMethod(env, _x{[n]d}, _gv{[n]d});\n" ++
                 "{[i]s}    (*env)->DeleteLocalRef(env, _x{[n]d});\n" ++
-                "{[i]s}    if (!(*env)->ExceptionCheck(env) && (_k{[n]d} == NULL || _v{[n]d} == NULL)) zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"map key or value is null\");\n" ++
+                "{[i]s}    if (!(*env)->ExceptionCheck(env) && {[null]s}) zidl_java_value_throw(env, \"java/lang/NullPointerException\", \"{[what]s} is null\");\n" ++
                 "{[i]s}    if ((*env)->ExceptionCheck(env)) {{ if (_k{[n]d} != NULL) (*env)->DeleteLocalRef(env, _k{[n]d}); if (_v{[n]d} != NULL) (*env)->DeleteLocalRef(env, _v{[n]d}); (*env)->DeleteLocalRef(env, _iter{[n]d}); {[fail]s} }}\n" ++
                 // Counted before converting, so `_free` reaches a pair
                 // that failed halfway (zeroed above).
                 "{[i]s}    {[dst]s}._length++;\n",
-            .{ .i = ind, .n = n, .dst = dst, .fail = fail, .j = j },
+            .{ .i = ind, .n = n, .dst = dst, .fail = fail, .j = j, .null = null_test, .what = if (jNullable(val_r)) "map key" else "map key or value" },
         );
         const ind2 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind});
         defer self.alloc.free(ind2);
@@ -8994,6 +9031,19 @@ const StructMarshalGenerator = struct {
                 try self.emitMapPutAll(m, src, mv, ind, fail);
                 try self.print("{s}  {s} = _m{d}; }}\n", .{ ind, jv, n });
             },
+            // A NULL handle boxes as null.
+            .entity => |iface| {
+                const c = try self.cName(iface.qualified_name);
+                defer self.alloc.free(c);
+                if (self.cross_file.lookup(iface.qualified_name) != null) {
+                    for (self.entity_externs.items) |e| {
+                        if (e == iface) break;
+                    } else try self.entity_externs.append(self.alloc, iface);
+                }
+                const box = try mostDerivedBoxFnName(self.alloc, self.all_entity_ifaces, c, iface);
+                defer self.alloc.free(box);
+                try self.print("{s}{s} = {s}(env, (void *)({s}));\n{s}if ((*env)->ExceptionCheck(env)) {s}\n", .{ ind, jv, box, src, ind, fail });
+            },
         }
     }
 
@@ -9008,13 +9058,15 @@ const StructMarshalGenerator = struct {
         try self.print(
             "{[i]s}  {{ jclass _pc{[n]d} = (*env)->FindClass(env, \"java/util/Map\");\n" ++
                 "{[i]s}    if (_pc{[n]d} == NULL) {[fail]s}\n" ++
-                "{[i]s}    jmethodID _put{[n]d} = (*env)->GetMethodID(env, _pc{[n]d}, \"putIfAbsent\", \"(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\");\n" ++
+                "{[i]s}    jmethodID _put{[n]d} = (*env)->GetMethodID(env, _pc{[n]d}, \"{[put]s}\", \"(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\");\n" ++
+                "{[i]s}    jmethodID _has{[n]d} = _put{[n]d} != NULL ? (*env)->GetMethodID(env, _pc{[n]d}, \"containsKey\", \"(Ljava/lang/Object;)Z\") : NULL;\n" ++
                 "{[i]s}    (*env)->DeleteLocalRef(env, _pc{[n]d});\n" ++
-                "{[i]s}    if (_put{[n]d} == NULL) {[fail]s}\n" ++
+                "{[i]s}    if (_has{[n]d} == NULL) {[fail]s}\n" ++
                 "{[i]s}    for (uint32_t _i{[n]d} = 0; _i{[n]d} < {[src]s}._length; _i{[n]d}++) {{\n" ++
                 "{[i2]s}jobject _k{[n]d} = NULL;\n" ++
                 "{[i2]s}jobject _v{[n]d} = NULL;\n",
-            .{ .i = ind, .i2 = ind2, .n = n, .fail = fail, .src = src },
+            // `putIfAbsent` replaces a null value, which an entity may be.
+            .{ .i = ind, .i2 = ind2, .n = n, .fail = fail, .src = src, .put = if (jNullable(val_r)) "put" else "putIfAbsent" },
         );
         const ind3 = try std.fmt.allocPrint(self.alloc, "{s}    ", .{ind2});
         defer self.alloc.free(ind3);
@@ -9032,6 +9084,16 @@ const StructMarshalGenerator = struct {
         defer self.alloc.free(vfail);
         try self.emitToJava(key_r, ksrc, kv, ind2, fail);
         try self.emitToJava(val_r, vsrc, vv, ind2, vfail);
+        if (jNullable(val_r)) try self.print(
+            "{[i2]s}jboolean _dup{[n]d} = (*env)->CallBooleanMethod(env, {[mv]s}, _has{[n]d}, _k{[n]d});\n" ++
+                "{[i2]s}if (_dup{[n]d} || (*env)->ExceptionCheck(env)) {{\n" ++
+                "{[i2]s}    (*env)->DeleteLocalRef(env, _k{[n]d});\n" ++
+                "{[i2]s}    if (_v{[n]d} != NULL) (*env)->DeleteLocalRef(env, _v{[n]d});\n" ++
+                "{[i2]s}    if ((*env)->ExceptionCheck(env)) {[fail]s}\n" ++
+                "{[i2]s}    continue;\n" ++
+                "{[i2]s}}}\n",
+            .{ .i2 = ind2, .n = n, .mv = map_var, .fail = fail },
+        );
         try self.print(
             "{[i2]s}jobject _old{[n]d} = (*env)->CallObjectMethod(env, {[mv]s}, _put{[n]d}, _k{[n]d}, _v{[n]d});\n" ++
                 "{[i2]s}if (_old{[n]d} != NULL) (*env)->DeleteLocalRef(env, _old{[n]d});\n" ++
@@ -9073,7 +9135,15 @@ const JKind = union(enum) {
     /// A `java.util.Map`; C holds its entries as a sequence of key/value
     /// pairs.
     map: @FieldType(ir.TypeRef, "map"),
+    /// An entity: its `*Impl` object ↔ its C handle, borrowed. A null object
+    /// is a NULL handle (the provider's nil).
+    entity: *const ir.Interface,
 };
+
+/// Whether Java may hold null where a value of `r` goes: only an entity.
+fn jNullable(r: JResolved) bool {
+    return r.dims.len == 0 and r.kind == .entity;
+}
 
 const JResolved = struct {
     kind: JKind,
@@ -9101,6 +9171,10 @@ fn jResolve(tr: ir.TypeRef) error{ JavaValueUnsupported, JavaArrayOfArrayTypedef
                 .bitmask => |bm| return .{ .kind = .{ .bitmask = std.mem.eql(u8, bitmaskJavaType(bm.annotations), "long") }, .dims = dims },
                 .struct_ => |s| return .{ .kind = .{ .struct_ = s.qualified_name }, .dims = dims },
                 .union_ => |u| return .{ .kind = .{ .union_ = u.qualified_name }, .dims = dims },
+                .interface => |iface| return if (interface.isCallbackInterface(iface))
+                    error.JavaValueUnsupported
+                else
+                    .{ .kind = .{ .entity = iface }, .dims = dims },
                 else => return error.JavaValueUnsupported,
             },
             .base => |b| return switch (b) {
@@ -9124,7 +9198,7 @@ fn jUnsupported(tr: ir.TypeRef) []const u8 {
     while (true) switch (cur) {
         .named => |td| switch (td) {
             .typedef => |t| cur = t.type_ref,
-            .interface => return "an interface",
+            .interface => return "a listener",
             .bitset => return "a bitset",
             .native => return "a native type",
             .exception => return "an exception",
@@ -11643,6 +11717,36 @@ test "java: cross-file entity return type gets an extern box-helper declaration"
     try testing.expect(std.mem.indexOf(u8, s, "return zidl_java_box_DDS_DomainParticipant(env, _h);") != null);
 }
 
+test "java: a value holding a cross-file entity gets an extern box-helper declaration" {
+    const alloc = testing.allocator;
+    var ir_spec = try buildIrSpecWithImport(
+        alloc,
+        \\module A {
+        \\    interface J { long id(); };
+        \\};
+    ,
+        "A",
+        "base",
+        \\import "base.idl";
+        \\module B {
+        \\    struct S { A::J one; };
+        \\    interface I { S g(in S v); };
+        \\};
+        ,
+    );
+    defer ir_spec.deinit();
+
+    var out = std.ArrayList(u8).empty;
+    defer out.deinit(alloc);
+    const opts = interface.Options{ .input_stem = "use", .generate_interfaces = true };
+    try generateJniSource(alloc, &ir_spec, opts, &out);
+    const s = out.items;
+    // Declared once, though two converters box it.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, s, "extern jobject zidl_java_box_A_J(JNIEnv *env, void *handle);"));
+    try testing.expect(std.mem.indexOf(u8, s, "jobject zidl_java_box_A_J(JNIEnv *env, void *handle) {") == null);
+    try testing.expect(std.mem.indexOf(u8, s, "\"get_one\", \"()LBase$A$J;\"") != null);
+}
+
 test "java: cross-file value_struct param gets extern marshaling declarations, not a duplicate" {
     const alloc = testing.allocator;
     var ir_spec = try buildIrSpecWithImport(
@@ -13304,6 +13408,47 @@ test "java: --generate-interfaces marshals long double, unions, bases and arrays
     }
 }
 
+test "java: --generate-interfaces passes entities inside values as their handles" {
+    const alloc = testing.allocator;
+    const idl =
+        \\module M {
+        \\    interface J { long id(); };
+        \\    interface K : J { long k(); };
+        \\    struct S { J one; sequence<J> many; map<string, J> named; };
+        \\    interface I { S f(in S s); };
+        \\};
+    ;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parser = parser_mod.Parser.init(idl, arena.allocator());
+    const ast_spec = try parser.parseSpecification();
+    var analyzer = try semantic_mod.Analyzer.init(alloc);
+    defer analyzer.deinit();
+    try analyzer.analyze(&ast_spec);
+    var ir_spec = try ir.build(alloc, &ast_spec, analyzer.global_scope, &.{});
+    defer ir_spec.deinit();
+
+    const opts = interface.Options{ .input_stem = "ents", .generate_interfaces = true };
+    try validateJavaMapping(alloc, &ir_spec, opts);
+    var jni_buf = std.ArrayList(u8).empty;
+    defer jni_buf.deinit(alloc);
+    try generateJniSource(alloc, &ir_spec, opts, &jni_buf);
+    const c = jni_buf.items;
+    try testing.expect(std.mem.indexOf(u8, c, "\"get_one\", \"()LEnts$M$J;\"") != null);
+    // J has a derived K: a K object unboxes, and a handle boxes, as its most
+    // derived type, as a bare J parameter or result does.
+    try testing.expect(std.mem.indexOf(u8, c, "out->one = zidl_java_unbox_as_M_J(env, _v") != null);
+    try testing.expect(std.mem.indexOf(u8, c, " = M_J_box_as_most_derived(env, (void *)(in->one));") != null);
+    // null is a NULL handle, not a NullPointerException.
+    try testing.expect(std.mem.indexOf(u8, c, "M.one is null") == null);
+    try testing.expect(std.mem.indexOf(u8, c, "sequence element is null") == null);
+    try testing.expect(std.mem.indexOf(u8, c, "\"map key is null\"") != null);
+    // putIfAbsent would replace a null value: the first key wins by
+    // containsKey.
+    try testing.expect(std.mem.indexOf(u8, c, "\"containsKey\"") != null);
+    try testing.expect(std.mem.indexOf(u8, c, "\"putIfAbsent\"") == null);
+}
+
 test "java: --generate-interfaces passes maps as members, cases and typedef parameters" {
     const alloc = testing.allocator;
     const idl =
@@ -13400,6 +13545,7 @@ test "java: --generate-interfaces marshals fixed_pt and rejects unsupported stru
     const bad_cases = [_]struct { idl: []const u8, message: []const u8 }{
         .{ .idl = "struct BadMap { map<string, any> m; };", .message = "Java: BadMap.m: the C ABI does not pass an any yet." },
         .{ .idl = "struct BadAny { any a; };", .message = "Java: BadAny.a: the C ABI does not pass an any yet." },
+        .{ .idl = "@callback interface L { void on(); }; struct BadL { L l; }; interface I { void f(in BadL b); };", .message = "Java: BadL.l: the C ABI does not pass a listener yet." },
         .{ .idl = "typedef long Pair[2]; struct BadArrTd { Pair p[3]; };", .message = "Java: BadArrTd.p: the C ABI does not pass an array of an array typedef yet." },
         .{ .idl = "struct BadSeqMap { sequence<map<any, long>> s; };", .message = "Java: BadSeqMap.s: the C ABI does not pass an any yet." },
         .{ .idl = "interface I { void f(in map<long, long> m); };", .message = "Java: I::f.m: the JNI bridge does not marshal this type here yet." },

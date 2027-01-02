@@ -1,0 +1,16 @@
+// Interface handles inside values an interface passes across the Zig C ABI
+// (README.md): struct members, sequences, maps and union cases.
+module Ci {
+    interface Node { long id(); };
+    typedef sequence<Node> NodeSeq;
+    typedef map<string, Node> Nodes;
+    struct Desc { Node base; sequence<Node> kids; Nodes named; Node pair[2]; long tag; };
+    union Pick switch (long) { case 1: Node one; case 2: NodeSeq many; default: long none; };
+
+    interface Registry {
+        Node make(in long id);
+        Desc echo_desc(in Desc d, inout Desc io, out Desc o);
+        Nodes echo_nodes(in Nodes n, inout Nodes io, out Nodes o);
+        Pick echo_pick(in Pick pk, inout Pick io, out Pick o);
+    };
+};

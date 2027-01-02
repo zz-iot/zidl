@@ -62,8 +62,9 @@ cell is a test to write, and a **gap** a bug to fix.
 | bounded string, bounded `wstring` | sequence element | untested | error | untested | untested | untested | untested |
 | `wstring` | parameter, result, attribute | ok (result) | ok (result) | ok (result) | error | untested | untested |
 | map (typedef or anonymous) | parameter, result, member, union case | ok | ok | ok | ok (anonymous parameter, result: error) | ok | ok |
-| map of interfaces | anywhere | error | gap: a fat pointer where C has a handle | error | error | error (C refuses the header) | untested (C refuses the header) |
-| interface, sequence of interfaces | member | untested | gap: a fat pointer where C has a handle | error | error | untested | untested |
+| map of interfaces | parameter, result, member | ok | ok | ok | ok | ok | ok |
+| interface, sequence or array of interfaces | member, union case | ok | ok | ok | ok | ok | ok |
+| value holding an interface | listener parameter | untested | error | untested | untested | untested | untested |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | error | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
 | string, `wstring` | `out`, `inout` | ok | ok | ok | error | untested | untested |
@@ -75,14 +76,17 @@ cell is a test to write, and a **gap** a bug to fix.
 
 C, Zig, C++, Python, Rust and Java cells marked ok are what this test runs,
 except the string rows. Strings as parameters, results and attributes are
-what `../c_abi_strings` runs, for C, Zig and C++, and the map rows are what
+what `../c_abi_strings` runs, for C, Zig and C++, the interface rows what
+`../c_abi_interfaces` runs, for all six, and the map rows are what
 `../c_abi_maps` runs, for C, Zig, C++, Python, Rust and Java; the other string cells come
 from generating probe IDL (for Java, also compiling its JNI code), so their ok
 means it generates, not that a test round-trips it.
 
 C++'s C-ABI bindings (`--cpp-generate-impl`) convert every value to its C
-mirror and back; a type they cannot convert (`any`, native types, an
-interface inside a value) fails generation with the member named.
+mirror and back; a type they cannot convert (`any`, native types, a
+listener or top-level interface inside a value) fails generation with the
+member named. An entity inside a value crosses as its handle, wrapped by its
+`Impl` class's identity cache on the way back.
 
 Each binding's test frees everything it was given: test.c through a
 counting allocator it registers, and the C++, Python, Rust and Java tests

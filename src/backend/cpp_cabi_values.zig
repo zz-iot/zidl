@@ -33,8 +33,14 @@ pub const ValueConv = struct {
     done: std.StringHashMapUnmanaged(void) = .{},
     /// Whether any operation converts a value, so the preamble is needed.
     used: bool = false,
+    /// `--cpp-impl-override` entries, naming the class that wraps a handle.
+    impl_overrides: []const []const u8 = &.{},
+    /// The entity interfaces a value holds: their Impl classes wrap handles
+    /// (`_getOrCreate`), so the generator must define that for them.
+    ifaces: std.ArrayListUnmanaged(*const ir.Interface) = .empty,
 
     pub fn deinit(self: *ValueConv) void {
+        self.ifaces.deinit(self.alloc);
         self.decls.deinit(self.alloc);
         self.defs.deinit(self.alloc);
         var it = self.done.keyIterator();
@@ -49,6 +55,7 @@ pub const ValueConv = struct {
         var it = self.done.keyIterator();
         while (it.next()) |k| self.alloc.free(k.*);
         self.done.clearRetainingCapacity();
+        self.ifaces.clearRetainingCapacity();
         self.used = false;
     }
 
@@ -106,10 +113,41 @@ pub const ValueConv = struct {
                 .struct_ => |s| try self.requireStruct(s, s.qualified_name),
                 .union_ => |u| try self.requireUnion(u),
                 .bitset => |b| try self.requireBitset(b),
+                .interface => |iface| try self.requireInterface(iface),
                 else => {},
             },
             else => {},
         }
+    }
+
+    /// An entity interface crosses as its C handle: the Impl's identity
+    /// cache wraps one (`_getOrCreate`, null for NULL), and an object's own
+    /// accessor gives it back. Handles are borrowed: freeing one is a no-op.
+    fn requireInterface(self: *ValueConv, iface: *const ir.Interface) Error!void {
+        const c = try cNameOf(self.alloc, iface.qualified_name);
+        defer self.alloc.free(c);
+        if (!try self.begin(c)) return;
+        try self.ifaces.append(self.alloc, iface);
+        const cpp = try std.fmt.allocPrint(self.alloc, "std::shared_ptr<::{s}>", .{iface.qualified_name});
+        defer self.alloc.free(cpp);
+        try self.declare(cpp, c);
+        const impl = try self.implName(iface);
+        defer self.alloc.free(impl);
+        const w = &self.defs;
+        const a = self.alloc;
+        try w.print(a, "ZIDL_C_UNUSED inline void zidl_c_to(const {s} &v, {s} &c) {{ c = v ? v->_zidl_handle_{s}() : nullptr; }}\n\n", .{ cpp, c, c });
+        try w.print(a, "ZIDL_C_UNUSED inline void zidl_c_from(const {s} &c, {s} &v) {{ v = {s}::_getOrCreate(c); }}\n\n", .{ c, cpp, impl });
+        try w.print(a, "ZIDL_C_UNUSED inline void zidl_c_free({s} &) {{}}\n\n", .{c});
+    }
+
+    /// The class wrapping `iface`'s handles: its `--cpp-impl-override`, or
+    /// `{Interface}Impl`.
+    fn implName(self: *ValueConv, iface: *const ir.Interface) ![]u8 {
+        for (self.impl_overrides) |entry| {
+            const eq = std.mem.indexOf(u8, entry, "=") orelse continue;
+            if (std.mem.eql(u8, entry[0..eq], iface.qualified_name)) return self.alloc.dupe(u8, entry[eq + 1 ..]);
+        }
+        return std.fmt.allocPrint(self.alloc, "::{s}Impl", .{iface.qualified_name});
     }
 
     /// Start a type's overloads: false when they already exist.
@@ -351,7 +389,13 @@ fn unsupportedPath(tr: ir.TypeRef, path: *[64]usize, depth: usize) ?[]const u8 {
                 .enum_, .bitmask, .bitset => return null,
                 .native => return "native types",
                 // The analyzer refuses an exception as a type.
-                .interface, .exception => return "interfaces inside a value",
+                // An entity in a module has a handle accessor; a listener
+                // or a top-level interface has none.
+                .interface => |iface| return if (!interface.isCallbackInterface(iface) and std.mem.indexOfScalar(u8, iface.qualified_name, ':') != null)
+                    null
+                else
+                    "listeners or top-level interfaces inside a value",
+                .exception => return "interfaces inside a value",
                 .struct_ => |s| return membersUnsupported(s, path, next),
                 .union_ => |u| {
                     if (unsupportedPath(u.discriminant, path, next)) |r| return r;

@@ -1597,7 +1597,17 @@ const CGen = struct {
                 .interface => |iface| {
                     const cn = try self.cName(iface.qualified_name);
                     defer self.alloc.free(cn);
-                    try self.print("{s}{s} = ({s})_zidl_py_handle_ptr({s}, NULL);\n", .{ pad, c_target, cn, py_expr });
+                    // Upcast as a bare parameter does (`_as_handle`): a
+                    // derived object's own handle is not this interface's.
+                    try self.print(
+                        "{[p]s}{{ PyObject *_up = NULL;\n" ++
+                            "{[p]s}  if ({[py]s} != Py_None && PyObject_HasAttrString({[py]s}, \"_as_handle\")) _up = PyObject_CallMethod({[py]s}, \"_as_handle\", \"s\", \"{[q]s}\");\n" ++
+                            "{[p]s}  else {{ _up = {[py]s}; Py_INCREF(_up); }}\n" ++
+                            "{[p]s}  if (!_up) return -1;\n" ++
+                            "{[p]s}  {[c]s} = ({[cn]s})_zidl_py_handle_ptr(_up, NULL);\n" ++
+                            "{[p]s}  Py_DECREF(_up); }}\n",
+                        .{ .p = pad, .py = py_expr, .q = iface.qualified_name, .c = c_target, .cn = cn },
+                    );
                 },
                 .typedef => |t| {
                     if (t.dimensions.len > 0) {
@@ -3016,6 +3026,23 @@ test "python_capi: an anonymous map result is freed once converted; dict sizes c
     // A 32-bit Py_ssize_t can't hold UINT32_MAX.
     try testing.expect(std.mem.indexOf(u8, code, "if ((uint64_t)_mn") != null);
     try testing.expect(std.mem.indexOf(u8, code, "(Py_ssize_t)UINT32_MAX") == null);
+}
+
+test "python_capi: an entity inside a value is upcast as a bare parameter is" {
+    // test/integration/c_abi_interfaces round-trips these through a Zig provider.
+    const code = try genCExt(testing.allocator,
+        \\module M {
+        \\    interface J { long id(); };
+        \\    interface K : J { long kk(); };
+        \\    struct S { J one; sequence<J> many; };
+        \\    interface I { void f(in S s1); };
+        \\};
+    , .{ .input_stem = "ents", .generate_interfaces = true });
+    defer testing.allocator.free(code);
+    // A K object holds K's handle; J's is what its `_as_handle` gives.
+    try testing.expect(std.mem.indexOf(u8, code, "_up = PyObject_CallMethod(_attr, \"_as_handle\", \"s\", \"M::J\");") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "out->one = (M_J)_zidl_py_handle_ptr(_up, NULL);") != null);
+    try testing.expect(std.mem.indexOf(u8, code, "out->one = (M_J)_zidl_py_handle_ptr(_attr, NULL);") == null);
 }
 
 test "python_capi: an @external member or case points at its C value, NULL when absent" {

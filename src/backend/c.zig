@@ -429,7 +429,9 @@ const Generator = struct {
 
     fn ensureMapTypedef(self: *Generator, tr: ir.TypeRef) anyerror!void {
         const m = tr.map;
-        if (!mapKeySupported(m.key.*) or !mapValueSupported(m.value.*, 0)) return error.UnsupportedCMapType;
+        // An interface value lays out as its handle, as in a sequence; the
+        // codec still refuses one.
+        if (!mapKeySupported(m.key.*) or !(mapValueSupported(m.value.*, 0) or isInterfaceValue(m.value.*))) return error.UnsupportedCMapType;
         try self.scanTypeRefForSeqs(m.key.*);
         try self.scanTypeRefForSeqs(m.value.*);
         const name = try seqElemKeyC(self.alloc, self.opts.type_prefix, tr);
@@ -1656,6 +1658,14 @@ fn mapKeySupported(tr: ir.TypeRef) bool {
         .string, .wstring => true,
         .named => |td| td == .enum_ or td == .bitmask,
         else => primitiveMapKey(tr),
+    };
+}
+
+/// An interface, or a typedef naming one: a map holds its handle.
+fn isInterfaceValue(tr: ir.TypeRef) bool {
+    return switch (cdr_skip.resolveAlias(tr)) {
+        .named => |td| td == .interface,
+        else => false,
     };
 }
 
@@ -8415,4 +8425,17 @@ test "c_backend: skipping a bitset reads its whole holder: every name, the base'
     }
     // Each skip path skips both bitsets as two bytes.
     try testing.expect(u16_reads >= 2 and u16_reads % 2 == 0);
+}
+
+test "c_backend: a map of interfaces holds their handles" {
+    var out = try testGenFullOpts(
+        \\interface Node { long id(); };
+        \\typedef map<string, Node> Nodes;
+        \\interface Reg { Nodes all(); };
+    , "nodes", .{ .generate_interfaces = true, .no_typesupport = true });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    try testing.expect(has(s, "typedef zidl_map_string_Node_map Nodes;"));
+    try testing.expect(has(s, "struct zidl_map_string_Node_map_entry_s {\n    char *key;\n    Node value;\n};"));
+    try testing.expect(has(s, "Nodes Reg_all(Reg self);"));
 }
