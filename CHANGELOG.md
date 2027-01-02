@@ -22,6 +22,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 - **C++: `--cpp-generate-impl` forwards entities inside values** as their C
   handles, which it refused before. One coming back is wrapped by its `Impl`
   class's identity cache, so the same handle gives the same object.
+- **Java: the JNI bridge passes entities inside values** (struct members,
+  union cases, sequences, arrays and maps), which it refused before. They
+  cross as handles, boxed and unboxed as a bare entity parameter is; `null`
+  is the provider's nil. A listener inside a value is still refused.
 - **C++: a union case holding an interface is constructed and destroyed as
   its `std::shared_ptr`**; before, its placement-new named the abstract class
   and did not compile. A header whose only map is a typedef's now includes

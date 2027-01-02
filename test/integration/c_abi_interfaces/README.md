@@ -2,8 +2,9 @@
 
 `ifaces.idl`'s `Registry` passes values holding `Node` handles between a Zig
 provider (`provider.zig`, over the Zig backend's `--zig-generate-c-api`) and
-a C caller (`test.c`, over the C backend's header) and a C++ one
-(`test.cpp`, over the C++ backend's `--cpp-generate-impl` classes): a struct with a handle,
+a C caller (`test.c`, over the C backend's header), a C++ one
+(`test.cpp`, over the C++ backend's `--cpp-generate-impl` classes) and a
+Java one (`IfacesTest.java`, over the Java backend's JNI bridge): a struct with a handle,
 a sequence of handles, a map of them and an array of them as members, a map
 typedef, and a union with a handle case and a sequence case, in every
 parameter direction. `layout.zig` checks each Zig type that crosses against

@@ -198,6 +198,13 @@ public class FooImpl {
 
 Pass the library name with `--java-jni-library <name>`.
 
+An entity inside a struct, union, sequence, array or map crosses as its C
+handle, as a bare entity parameter does: the bridge's identity cache boxes one
+coming back (the same object for the same handle, as its most derived type),
+and a `null` member, element or map value is a NULL handle, the provider's
+nil. Handles are borrowed, never freed. A listener inside a value is refused
+at generation with the member named.
+
 ---
 
 ## Backend-Specific Options
