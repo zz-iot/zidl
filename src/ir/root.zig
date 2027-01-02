@@ -37,6 +37,7 @@ pub const Enum = types.Enum;
 pub const Enumerator = types.Enumerator;
 pub const Bitset = types.Bitset;
 pub const BitsetField = types.BitsetField;
+pub const BitsetSlot = types.BitsetSlot;
 pub const Bitmask = types.Bitmask;
 pub const BitmaskBit = types.BitmaskBit;
 pub const Typedef = types.Typedef;

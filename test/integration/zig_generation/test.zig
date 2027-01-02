@@ -67,3 +67,23 @@ test "bitset reserved fields keep wire positions in both byte orders" {
         try t.expectEqualSlices(u8, w.bytes(), out.bytes());
     }
 }
+
+test "a bitset holds each name of a bitfield, and its base's fields first" {
+    const P = sample.Packed;
+    try t.expectEqual(48, @bitSizeOf(P));
+    try t.expectEqual(3, @bitOffsetOf(P, "y"));
+    try t.expectEqual(8, @bitOffsetOf(P, "z"));
+    inline for (.{ .little, .big }) |order| {
+        var buffer: [16]u8 = undefined;
+        var w = cdr.RuntimeWriter.initFixed(&buffer, .xcdr2, order);
+        try w.writeEncapHeader();
+        try P.serialize(&w, .{ .x = 5, .y = 3, .z = 0x8000000001 });
+        var expected: [8]u8 = undefined;
+        std.mem.writeInt(u64, &expected, 0x80000000011D, order);
+        try t.expectEqualSlices(u8, &expected, w.bytes()[4..]);
+        var r = try cdr.CdrReader.init(w.bytes());
+        var decoded: P = .{};
+        try P.deserializeInto(&decoded, &r, t.allocator);
+        try t.expectEqual(P{ .x = 5, .y = 3, .z = 0x8000000001 }, decoded);
+    }
+}

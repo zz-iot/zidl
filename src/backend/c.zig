@@ -975,17 +975,19 @@ const Generator = struct {
 
         try self.print("typedef struct {s}_s {{\n", .{c_name});
         var named: usize = 0;
-        for (bs.fields) |field| {
-            named += field.names.len;
-            const field_c_type = if (field.type_ref) |tr| blk: {
-                const s = try self.typeRefToC(tr);
-                break :blk s;
-            } else try self.alloc.dupe(u8, "unsigned int");
+        const slots = try bs.slots(self.alloc);
+        defer self.alloc.free(slots);
+        for (slots) |slot| {
+            const fname = slot.name orelse continue;
+            named += 1;
+            // Without a destination type, a field over 32 bits needs a
+            // 64-bit one (IDL 4.2 §7.4.13.4.3.2).
+            const field_c_type = if (slot.type_ref) |tr|
+                try self.typeRefToC(tr)
+            else
+                try self.alloc.dupe(u8, if (slot.bits > 32) "unsigned long long" else "unsigned int");
             defer self.alloc.free(field_c_type);
-
-            for (field.names) |fname| {
-                try self.print("    {s}{s}{s} : {d};\n", .{ field_c_type, ptrSep(field_c_type), fname, field.bits });
-            }
+            try self.print("    {s}{s}{s} : {d};\n", .{ field_c_type, ptrSep(field_c_type), fname, slot.bits });
         }
         // C requires a named member, as for a struct.
         if (named == 0) try self.write("    uint8_t _zidl_empty;\n");
@@ -2171,21 +2173,13 @@ fn typeRefHasNonOptionalStringDefault(tr: ir.TypeRef) bool {
     };
 }
 
-fn bitsetTotalBits(bs: *const ir.Bitset) u32 {
-    var total: u32 = 0;
-    for (bs.fields) |field| {
-        total += field.bits;
-    }
-    return total;
-}
-
 fn bitsetCStorageSuffix(bs: *const ir.Bitset) []const u8 {
-    const total = bitsetTotalBits(bs);
+    const total = bs.totalBits();
     return if (total <= 8) "u8" else if (total <= 16) "u16" else if (total <= 32) "u32" else "u64";
 }
 
 fn bitsetCStorageType(bs: *const ir.Bitset) []const u8 {
-    const total = bitsetTotalBits(bs);
+    const total = bs.totalBits();
     return if (total <= 8) "uint8_t" else if (total <= 16) "uint16_t" else if (total <= 32) "uint32_t" else "uint64_t";
 }
 
@@ -4090,6 +4084,23 @@ const CdrGenerator = struct {
                 try self.printI("_rc = {s}_{s}(_w, &{s});\n", .{ c_type, if (self.canonical_key) "serialize_key_holder" else if (self.wire_key and td == .struct_) "serialize_key_value" else "serialize", access });
                 try self.writeI("if (_rc) return _rc;\n");
             },
+            .bitset => |bs| {
+                // One holder, each field at its position (`Bitset.slots`).
+                const ctype = bitsetCStorageType(bs);
+                try self.printI("{{ {s} _bsv = 0;\n", .{ctype});
+                self.indent_depth += 1;
+                const slots = try bs.slots(self.alloc);
+                defer self.alloc.free(slots);
+                for (slots) |slot| {
+                    const fname = slot.name orelse continue;
+                    const mask: u64 = if (slot.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(slot.bits)) - 1;
+                    try self.printI("_bsv |= (({s}){s}.{s} & 0x{X}u) << {d};\n", .{ ctype, access, fname, mask, slot.position });
+                }
+                try self.printI("_rc = zidl_cdr_write_{s}(_w, _bsv);\n", .{bitsetCStorageSuffix(bs)});
+                try self.writeI("if (_rc) return _rc;\n");
+                self.indent_depth -= 1;
+                try self.writeI("}\n");
+            },
             else => {
                 try self.printI("/* TODO: serialize named {s} */\n", .{field_name});
             },
@@ -4818,6 +4829,21 @@ const CdrGenerator = struct {
                 defer self.alloc.free(c_type);
                 try self.printI("_rc = {s}_{s}(_r, &{s});\n", .{ c_type, if (self.wire_key and td == .struct_) "deserialize_key_value" else "deserialize", lval });
                 try self.emitRcCheck();
+            },
+            .bitset => |bs| {
+                try self.printI("{{ {s} _bsv;\n", .{bitsetCStorageType(bs)});
+                self.indent_depth += 1;
+                try self.printI("_rc = zidl_cdr_read_{s}(_r, &_bsv);\n", .{bitsetCStorageSuffix(bs)});
+                try self.emitRcCheck();
+                const slots = try bs.slots(self.alloc);
+                defer self.alloc.free(slots);
+                for (slots) |slot| {
+                    const fname = slot.name orelse continue;
+                    const mask: u64 = if (slot.bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(slot.bits)) - 1;
+                    try self.printI("{s}.{s} = (_bsv >> {d}) & 0x{X}u;\n", .{ lval, fname, slot.position, mask });
+                }
+                self.indent_depth -= 1;
+                try self.writeI("}\n");
             },
             else => {
                 try self.printI("/* TODO: deserialize named {s} */\n", .{field_name});
@@ -8416,4 +8442,24 @@ test "c_backend: views and builders reject an @external member" {
     defer uout.deinit(alloc);
     try testing.expectError(error.UnsupportedExternalMember, generateHeader(alloc, &uir_spec, .{ .input_stem = "ext_t", .diagnostic = &diag }, &uout));
     try testing.expectEqualStrings("C: Holder.n: an @external case takes no @default.", diag.buffered());
+}
+
+test "c_backend: skipping a bitset reads its whole holder: every name, the base's too" {
+    // Five bits twice is ten; four over a six-bit base is ten too.
+    var cdr = try testGenCdrOpts(
+        \\bitset Two { bitfield<5> x y; };
+        \\bitset Base { bitfield<6> p; };
+        \\bitset Derived : Base { bitfield<4> q; };
+        \\struct S { Two first; Derived second; octet tail; };
+    , "skip_bits", .{ .generate_views = true });
+    defer cdr.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, cdr.items, "uint16_t _tmp; _rc = zidl_cdr_read_u16(_r, &_tmp);") != null);
+    try testing.expect(std.mem.indexOf(u8, cdr.items, "uint8_t _tmp; _rc = zidl_cdr_read_u8(_r, &_tmp);") != null);
+    var u16_reads: usize = 0;
+    var it = std.mem.splitScalar(u8, cdr.items, '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "uint16_t _tmp; _rc = zidl_cdr_read_u16(_r, &_tmp);") != null) u16_reads += 1;
+    }
+    // Each skip path skips both bitsets as two bytes.
+    try testing.expect(u16_reads >= 2 and u16_reads % 2 == 0);
 }

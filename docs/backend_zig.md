@@ -394,6 +394,17 @@ one-line forwarders — no conversion code is emitted. The provider exports them
 each module's `exportCAbi`, which also takes its nils and constructors; NULL is every
 interface's nil at the C ABI. See [`design/c-abi-provider.md`](design/c-abi-provider.md).
 
+A bounded string typedef passes as a parameter, result or attribute the way
+an anonymous `string<N>` does, as a string. An `out` or `inout` string or wide
+string is a slot, `*[:0]const u8` (`*[:0]const u16`), which the export fills
+from and hands back to C's `char **`. The callee leaves in it a string
+allocated through the C ABI allocator (zidl-cdr's registered allocator, else
+libc's) and frees an `inout` string it replaces. An empty slot is never the
+callee's to free, so an empty result is left as the empty literal, not
+allocated. A `@callback` handler's `out` and `inout` strings are the same
+slots. See
+[`test/integration/c_abi_strings/README.md`](../test/integration/c_abi_strings/README.md).
+
 A struct or union whose Zig layout differs from the C header's crosses as a
 `{T}CAbi` mirror, laid out as `-b c` lays out `T`, with `{T}FromCAbi`,
 `{T}ToCAbi` and `{T}CAbiFree`; the exports convert at the call. A struct differs

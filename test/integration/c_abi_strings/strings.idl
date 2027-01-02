@@ -1,0 +1,21 @@
+// Strings an interface passes across the Zig C ABI (README.md): bounded
+// string typedefs as parameters, results and attributes, and out and inout
+// strings and wide strings, which the callee allocates.
+module Str {
+    typedef string<8> Name;
+    typedef wstring<4> Short;
+    typedef string Text;
+    typedef wstring WText;
+
+    interface Texts {
+        Name get_name();
+        void rename(in Name n);
+        attribute Name label;
+        Short short_name();
+        void fill(out string t, out wstring w, out Name n);
+        void edit(inout string t, inout wstring w, inout Name n, inout Short s);
+        readonly attribute Name code;
+        // Aliases of unbounded strings cross as the strings they name.
+        Text retitle(in Text a, out Text b, inout WText c);
+    };
+};

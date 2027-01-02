@@ -349,6 +349,55 @@ pub const Bitset = struct {
     base: ?TypeDecl,
     fields: []const BitsetField,
     raw: []const RawAnnotation,
+
+    /// The bits the bitset's fields take, a base's included: each name of a
+    /// bitfield is a field of its own, and an anonymous bitfield only
+    /// reserves bits (IDL 4.2 §7.4.13.4.3.2). Semantic analysis allows at
+    /// most 64.
+    pub fn totalBits(self: *const Bitset) u32 {
+        var total: u32 = if (self.base) |b| switch (b) {
+            .bitset => |base| base.totalBits(),
+            else => 0,
+        } else 0;
+        for (self.fields) |f| total += @as(u32, f.bits) * @as(u32, @intCast(@max(f.names.len, 1)));
+        return total;
+    }
+
+    /// The bitset's fields in holder order, a base's first, each at its
+    /// position from the least significant bit; an anonymous bitfield is
+    /// one with no name.
+    pub fn slots(self: *const Bitset, alloc: std.mem.Allocator) ![]BitsetSlot {
+        var out: std.ArrayList(BitsetSlot) = .empty;
+        errdefer out.deinit(alloc);
+        var position: u32 = 0;
+        try self.appendSlots(alloc, &out, &position);
+        return out.toOwnedSlice(alloc);
+    }
+
+    fn appendSlots(self: *const Bitset, alloc: std.mem.Allocator, out: *std.ArrayList(BitsetSlot), position: *u32) !void {
+        if (self.base) |b| if (b == .bitset) try b.bitset.appendSlots(alloc, out, position);
+        for (self.fields) |f| {
+            if (f.names.len == 0) {
+                try out.append(alloc, .{ .name = null, .bits = f.bits, .type_ref = f.type_ref, .position = position.* });
+                position.* += f.bits;
+            }
+            for (f.names) |n| {
+                try out.append(alloc, .{ .name = n, .bits = f.bits, .type_ref = f.type_ref, .position = position.* });
+                position.* += f.bits;
+            }
+        }
+    }
+};
+
+/// One field of a bitset as it sits in the bitset's holder (`Bitset.slots`).
+pub const BitsetSlot = struct {
+    /// Null for an anonymous bitfield, which only reserves bits.
+    name: ?[]const u8,
+    bits: u8,
+    /// The destination type; null for none.
+    type_ref: ?TypeRef,
+    /// Bits below it, a base's included.
+    position: u32,
 };
 
 pub const BitsetField = struct {

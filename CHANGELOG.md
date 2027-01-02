@@ -25,6 +25,28 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   the same buffers, and both freed them.
 - **Zig: parameters named as Zig keywords or primitives** (`type`, `error`,
   `u8`) are spelled `@"…"`.
+- **Bitsets: each name of a bitfield is a field of its own** (IDL 4.2
+  §7.4.13.4.3.2), and a derived bitset holds its base's fields first, in C,
+  C++, Java and Zig as Rust and Python already did. Before, `bitfield<3> a b;`
+  put both names at the same position, and C, C++, Java and Zig dropped the
+  base. A field over 32 bits with no destination type is 64-bit in C and C++.
+  The analyzer rejects a bitfield outside 1 to 64 bits, one larger than its
+  destination type, a bitset over 64 bits in total (an imported base's bits
+  included), and a bitset that inherits from itself (#209).
+- **C: bitsets are encoded.** The C codec wrote nothing for a bitset member and
+  read nothing back.
+- **Bounded string typedefs pass as parameters, results and attributes** the
+  way an anonymous `string<N>` does: a `char *` in C, and a string in C++ and
+  Zig. Before, C declared a function returning a char array, and C++
+  (`--cpp-generate-impl`) and the Zig C ABI refused it.
+- **Zig: `out` and `inout` strings cross the C ABI.** The Zig side takes a slot
+  (`*[:0]const u8`) it fills with a string allocated through the C ABI
+  allocator, as C's `char **` expects; a Zig listener handler gets the same.
+  Before, the export took `[*:0]u8`, a mismatch with C's `char **`. String
+  aliases (`typedef string Text`) cross as the strings they name; before, a
+  parameter or result of one didn't compile. A listener handler gets an `in`
+  string, bounded or not, as a slice. See
+  [`test/integration/c_abi_strings/README.md`](test/integration/c_abi_strings/README.md).
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30
 

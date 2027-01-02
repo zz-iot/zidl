@@ -48,7 +48,8 @@ cell is a test to write, and a **gap** a bug to fix.
 | `long double` | member, case, base, sequence, `@optional` array | ok | ok | ok | ok | ok | ok |
 | `long double` | parameter, result, attribute | untested | error (callback, attribute) | untested | error | error | error |
 | bounded string, bounded sequence | member, case, array element, `@optional` | ok | ok | ok | ok | ok | ok |
-| bounded string typedef, bounded sequence | parameter, result | untested | error | untested | untested | untested | untested |
+| bounded string typedef | parameter, result, attribute | ok | ok | ok | untested | untested | untested |
+| bounded sequence | parameter, result | untested | error | untested | untested | untested | untested |
 | bounded sequence of strings | member | untested | error | untested | untested | untested | untested |
 | array typedef of mirrored elements | member, case | ok | ok | ok | ok | ok | ok |
 | array typedef of mirrored elements | parameter, result | untested | error | error (result) | untested | untested | untested |
@@ -59,18 +60,21 @@ cell is a test to write, and a **gap** a bug to fix.
 | `wstring`, bounded `wstring` | member, case, array element, `@optional` | ok | ok | ok | ok | ok | ok |
 | `wstring` | sequence element | ok | ok | ok | ok | ok | ok |
 | bounded string, bounded `wstring` | sequence element | untested | error | untested | untested | untested | untested |
-| `wstring` | parameter, result, attribute | untested | untested | untested | error | untested | untested |
+| `wstring` | parameter, result, attribute | ok (result) | ok (result) | ok (result) | error | untested | untested |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | error | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
-| scalar, string, enum, bitmask | `out`, `inout` | untested | untested | untested | error | untested | untested |
+| string, `wstring` | `out`, `inout` | ok | ok | ok | error | untested | untested |
+| scalar, enum, bitmask | `out`, `inout` | untested | untested | untested | error | untested | untested |
+| string, `wstring` | listener `out`, `inout` | untested | ok | gap: `/* TODO */` trampoline arguments | error | untested | untested |
 | enum, bitmask, struct, union, string, scalar | listener `in` parameter | untested | untested | ok (struct, union) | ok | untested | untested |
 | sequence, array, `fixed`, listener | listener parameter | untested | untested | untested | error | untested | untested |
 | any type | listener `out`, `inout`, result | untested | untested | untested | error | untested | untested |
 
 C, Zig, C++, Python, Rust and Java cells marked ok are what this test runs,
-except the string rows. Those cells come from generating
-probe IDL (for Java, also compiling its JNI code), so their ok means it
-generates, not that a test round-trips it.
+except the string rows. Strings as parameters, results and attributes are
+what `../c_abi_strings` runs, for C, Zig and C++; the other string cells come
+from generating probe IDL (for Java, also compiling its JNI code), so their ok
+means it generates, not that a test round-trips it.
 
 C++'s C-ABI bindings (`--cpp-generate-impl`) convert every value to its C
 mirror and back; a type they cannot convert (maps, `any`, native types, an

@@ -273,12 +273,35 @@ static int wide_defaults(int version, int order) {
     return 0;
 }
 
+/* A bitset is one holder: each name of a bitfield at its own position, a
+ * base's fields first, and a field over 32 bits keeping its high bits. */
+static int bitsets(int version, int order) {
+    views_HoldsBits v, out;
+    memset(&v, 0, sizeof v);
+    memset(&out, 0, sizeof out);
+    v.p.x = 5;
+    v.p.y = 3;
+    v.p.z = 0x8000000001ull;
+    ZidlCdrWriter w;
+    ZidlCdrReader r;
+    begin(&w, version, order);
+    CHECK(views_HoldsBits_serialize(&w, &v) == 0);
+    CHECK(w.len == 12);
+    const uint64_t want = 0x80000000011Dull;
+    for (int i = 0; i < 8; ++i) CHECK(bytes[4 + i] == (uint8_t)(want >> (8 * (order == ZIDL_CDR_LE ? i : 7 - i))));
+    CHECK(zidl_cdr_reader_init(&r, bytes, w.len) == 0);
+    CHECK(views_HoldsBits_deserialize(&r, &out) == 0);
+    CHECK(out.p.x == 5 && out.p.y == 3 && out.p.z == 0x8000000001ull);
+    return 0;
+}
+
 int main(void) {
     for (int order = ZIDL_CDR_LE; order <= ZIDL_CDR_BE; ++order) {
         for (int version = ZIDL_XCDR1; version <= ZIDL_XCDR2; ++version) {
             if (final_frame(version, order) || append_frame(version, order) ||
                 derived(version, order) || bounded(version, order) ||
-                mutable_frame(version, order) || mutable_wide(version, order)) return 1;
+                mutable_frame(version, order) || mutable_wide(version, order) ||
+                bitsets(version, order)) return 1;
         }
         if (defaults(ZIDL_XCDR2, order) || wide_defaults(ZIDL_XCDR2, order)) return 1;
     }

@@ -135,6 +135,9 @@ pub const Symbol = struct {
     typedef_trimmable: bool = true,
     /// Enum declaration for the enum, its enumerators, and its constants.
     enum_decl: ?*const ast.EnumDcl = null,
+    /// For a bitset: its bits, its base's included. Kept on the symbol so
+    /// an imported base brings its size along.
+    bitset_bits: u64 = 0,
     /// True when this symbol was introduced via `Analyzer.preloadScope` from an
     /// imported file rather than declared in the current source file.  Used by
     /// the IR builder to avoid re-emitting imported types.

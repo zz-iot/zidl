@@ -2036,15 +2036,24 @@ test "xtypes: constant @min/@max/@range/@unit values reach complete objects" {
 
 test "xtypes: bitfield positions past 16 bits are undescribable" {
     // CommonBitfield.position is a u16: 1025 fields of 64 bits put the last
-    // one at bit 65536.
+    // one at bit 65536. Semantic analysis allows no bitset over 64 bits, so
+    // the fields are given to the IR directly.
     const alloc = testing.allocator;
-    var idl: std.Io.Writer.Allocating = .init(alloc);
-    defer idl.deinit();
-    try idl.writer.writeAll("bitset Wide {");
-    for (0..1025) |i| try idl.writer.print(" bitfield<64> f{d};", .{i});
-    try idl.writer.writeAll(" };\n");
-    var spec = try buildSpec(alloc, idl.written());
+    var spec = try buildSpec(alloc, "bitset Wide { bitfield<1> a; };\n");
     defer spec.deinit();
+    const bs = spec.items[0].type_decl.bitset;
+    const declared = bs.fields;
+    defer bs.fields = declared;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fields = try a.alloc(ir.BitsetField, 1025);
+    for (fields, 0..) |*f, i| {
+        const name = try a.alloc([]const u8, 1);
+        name[0] = try std.fmt.allocPrint(a, "f{d}", .{i});
+        f.* = .{ .names = name, .bits = 64, .type_ref = null, .span = declared[0].span };
+    }
+    bs.fields = fields;
     var reg = Registry.init(alloc);
     defer reg.deinit();
     try testing.expectError(error.Undescribable, reg.get(.minimal, spec.items[0].type_decl));
@@ -2052,13 +2061,10 @@ test "xtypes: bitfield positions past 16 bits are undescribable" {
 
     // 1024 fields end exactly at bit 65536 (the last starts at 65472), with
     // trailing reserved bits too: describable.
-    idl.clearRetainingCapacity();
-    try idl.writer.writeAll("bitset Full {");
-    for (0..1024) |i| try idl.writer.print(" bitfield<64> f{d};", .{i});
-    try idl.writer.writeAll(" bitfield<64>; };\n");
-    var full = try buildSpec(alloc, idl.written());
-    defer full.deinit();
-    _ = try reg.get(.minimal, full.items[0].type_decl);
+    fields[1024].names = &.{};
+    var fresh = Registry.init(alloc);
+    defer fresh.deinit();
+    _ = try fresh.get(.minimal, spec.items[0].type_decl);
 }
 
 test "xtypes: enumerator, wide and alias annotation values are encoded" {
