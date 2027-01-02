@@ -1,0 +1,11 @@
+// Parameters named as Zig keywords and primitives, which Zig code can't
+// declare unescaped: the generated Zig spells them @"…".
+module R {
+    struct Point { long x; };
+    typedef sequence<long> LongSeq;
+
+    local interface Builder {
+        long set(in Point type, in long u8, in string error, in long anyerror, inout long i32, in LongSeq noreturn);
+        attribute long usize;
+    };
+};

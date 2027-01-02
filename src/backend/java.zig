@@ -51,6 +51,7 @@ const cdr_skip = @import("cdr_skip.zig");
 const canonical = @import("canonical_key.zig");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const interface = @import("interface.zig");
 const c_backend = @import("c.zig");
 const xtypes = @import("../xtypes/root.zig");
@@ -3954,6 +3955,10 @@ fn typeDeclHasKeyJava(td: ir.TypeDecl) bool {
 }
 
 fn structHasKeyJava(s: *const ir.Struct) bool {
+    return memo.of(structHasKeyJavaUncached, s);
+}
+
+fn structHasKeyJavaUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         if (typeDeclHasKeyJava(base)) return true;
     }

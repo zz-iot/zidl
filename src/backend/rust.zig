@@ -10,6 +10,7 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const scope_types = @import("../semantic/scope.zig");
 const interface = @import("interface.zig");
 const xtypes = @import("../xtypes/root.zig");
@@ -3321,8 +3322,24 @@ const Generator = struct {
         return false;
     }
 
+    /// Times the depth guard of the wire-size walks cut one short: a size
+    /// computed meanwhile isn't remembered.
+    threadlocal var size_guard_hits: usize = 0;
+
     fn minStructMembersWireSize(s: *const ir.Struct, wire_key: bool, key_only: bool, depth: usize) usize {
-        if (depth >= 64) return 0;
+        const tag: u8 = @as(u8, @intFromBool(wire_key)) | (@as(u8, @intFromBool(key_only)) << 1);
+        if (memo.lookupSize(minStructMembersWireSizeUncached, s, tag)) |known| return known;
+        const hits = size_guard_hits;
+        const size = minStructMembersWireSizeUncached(s, wire_key, key_only, depth);
+        if (size_guard_hits == hits) memo.rememberSize(minStructMembersWireSizeUncached, s, tag, size);
+        return size;
+    }
+
+    fn minStructMembersWireSizeUncached(s: *const ir.Struct, wire_key: bool, key_only: bool, depth: usize) usize {
+        if (depth >= 64) {
+            size_guard_hits += 1;
+            return 0;
+        }
         var sum: usize = 0;
         if (s.base) |b| {
             if (b == .struct_) {
@@ -3343,7 +3360,10 @@ const Generator = struct {
     }
 
     fn minElemWireSizeDepth(tr: ir.TypeRef, wire_key: bool, depth: usize) usize {
-        if (depth >= 64) return 0;
+        if (depth >= 64) {
+            size_guard_hits += 1;
+            return 0;
+        }
         return switch (cdr_skip.resolveAlias(tr)) {
             .base => |b| cdr_skip.baseWireSize(b) orelse 1,
             .string => 5,

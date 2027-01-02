@@ -11,6 +11,7 @@ const std = @import("std");
 pub const interface = @import("interface.zig");
 pub const cdr_skip = @import("cdr_skip.zig");
 pub const canonical_key = @import("canonical_key.zig");
+pub const memo = @import("memo.zig");
 pub const c = @import("c.zig");
 pub const cpp = @import("cpp.zig");
 pub const java = @import("java.zig");
@@ -170,5 +171,45 @@ test "C and C++ views and builders reject @external members" {
         const want = try std.fmt.allocPrint(alloc, "{s}: Holder.l: views and builders (--generate-views) do not support @external members yet.", .{language});
         defer alloc.free(want);
         try std.testing.expectEqualStrings(want, diag.buffered());
+    }
+}
+
+test "every backend generates types that share nested types along many paths in time linear in depth" {
+    // Level i holds level i-1 twice, directly or through a typedef,
+    // sequence, array or union, so a walk judging each path anew visits
+    // 2^depth types: this would not finish.
+    const alloc = std.testing.allocator;
+    const ir = @import("../ir/root.zig");
+    const depth = 40;
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(alloc);
+    try source.appendSlice(alloc, "struct N0 { @key long id; string s; };\n");
+    for (1..depth + 1) |i| {
+        const p = i - 1;
+        const line = switch (i % 3) {
+            0 => try std.fmt.allocPrint(alloc, "union N{d} switch (long) {{ case 1: N{d} a; case 2: N{d} b; }};\n", .{ i, p, p }),
+            1 => try std.fmt.allocPrint(alloc, "typedef N{d} A{d}; typedef sequence<N{d}, 4> S{d}; struct N{d} {{ @key A{d} a; S{d} b; N{d} c[2]; }};\n", .{ p, p, p, p, i, p, p, p }),
+            else => try std.fmt.allocPrint(alloc, "struct N{d} {{ N{d} a; N{d} b; }};\n", .{ i, p, p }),
+        };
+        defer alloc.free(line);
+        try source.appendSlice(alloc, line);
+    }
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var p = @import("../parser.zig").Parser.init(source.items, arena.allocator());
+    const spec = try p.parseSpecification();
+    var az = try @import("../semantic/root.zig").Analyzer.init(alloc);
+    defer az.deinit();
+    try az.analyze(&spec);
+    var ir_spec = try ir.build(alloc, &spec, az.global_scope, &.{});
+    defer ir_spec.deinit();
+    for ([_][]const u8{ "c", "cpp", "java", "python", "rust", "zig" }) |id| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const out_dir = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        defer alloc.free(out_dir);
+        const be = (try findByLanguageId(alloc, id)).?;
+        defer be.deinit();
+        try be.generate(&ir_spec, .{ .input_stem = "deep", .output_dir = out_dir, .generate_views = true });
     }
 }

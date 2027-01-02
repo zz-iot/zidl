@@ -652,3 +652,57 @@ test "StructCase: a struct case cut short frees only what it read" {
         out.deinit(testing.allocator);
     }
 }
+
+test "anonymous sequence and map cases round-trip" {
+    const alloc = testing.allocator;
+    const inner = [_]i32{ 4, 5 };
+    var words = [_][*:0]const u8{ "a", "bc" };
+    const Nested = @FieldType(@FieldType(fixture.AnonCases, "_u"), "nested");
+    const Words = @typeInfo(@FieldType(Nested, "buf")).array.child;
+    const nested = try Nested.fromSlice(&.{ .{ ._maximum = 2, ._length = 2, ._buffer = &words }, Words{} });
+    var map: @FieldType(@FieldType(fixture.AnonCases, "_u"), "m") = .{};
+    defer map.deinit(alloc);
+    try map.put(alloc, 7, "seven");
+    try map.put(alloc, -1, "");
+    var cases = [_]fixture.AnonCases{
+        .{ ._d = 1, ._u = .{ .s = .{ ._maximum = 3, ._length = 3, ._buffer = @constCast(&[_]i32{ 1, 2, 3 }) } } },
+        .{ ._d = 3, ._u = .{ .nested = nested } },
+        .{ ._d = 4, ._u = .{ .m = map } },
+        .{ ._d = 5, ._u = .{ .arr = .{ .{ ._maximum = 2, ._length = 2, ._buffer = @constCast(&inner) }, .{} } } },
+    };
+    for (&cases) |*value| {
+        var holder: fixture.AnonHolder = .{};
+        holder.value = value.*;
+        var buf: [1 << 12]u8 = undefined;
+        var writer = zidl_cdr.RuntimeWriter.initFixed(&buf, .xcdr2, .little);
+        try writer.writeEncapHeader();
+        try fixture.AnonHolder.serialize(&writer, holder);
+        var reader = try zidl_cdr.CdrReader.init(writer.bytes());
+        var out: fixture.AnonHolder = .{};
+        defer out.deinit(alloc);
+        try fixture.AnonHolder.deserializeInto(&out, &reader, alloc);
+        try testing.expectEqual(value._d, out.value._d);
+        switch (value._d) {
+            1 => try testing.expectEqualSlices(i32, &.{ 1, 2, 3 }, out.value._u.s._buffer.?[0..out.value._u.s._length]),
+            3 => {
+                const got = out.value._u.nested.slice();
+                try testing.expectEqual(@as(usize, 2), got.len);
+                try testing.expectEqual(@as(u32, 2), got[0]._length);
+                try testing.expectEqualStrings("a", std.mem.span(got[0]._buffer.?[0]));
+                try testing.expectEqualStrings("bc", std.mem.span(got[0]._buffer.?[1]));
+                try testing.expectEqual(@as(u32, 0), got[1]._length);
+            },
+            4 => {
+                try testing.expectEqual(@as(usize, 2), out.value._u.m.count());
+                try testing.expectEqualStrings("seven", out.value._u.m.get(7).?);
+                try testing.expectEqualStrings("", out.value._u.m.get(-1).?);
+            },
+            5 => {
+                try testing.expectEqualSlices(i32, &inner, out.value._u.arr[0]._buffer.?[0..out.value._u.arr[0]._length]);
+                try testing.expectEqual(@as(u32, 0), out.value._u.arr[1]._length);
+            },
+            else => unreachable,
+        }
+        try testing.expectEqual(@as(i32, 0), out.first._d);
+    }
+}

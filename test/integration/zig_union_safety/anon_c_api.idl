@@ -1,0 +1,16 @@
+// Arrays of unbounded sequences, anonymous and named, across the Zig C ABI's
+// mirrors (--zig-generate-c-api): each side owns and frees its own buffers.
+typedef sequence<long> LS;
+
+union AnonCApi switch (long) {
+    case 1: sequence<long> s;
+    case 2: sequence<long> arr[2];
+    case 3: LS named[2];
+};
+
+struct AnonCApiHolder {
+    AnonCApi u;
+    sequence<long> arr[2];
+    LS named[2];
+    sequence<sequence<long>, 3> nested;
+};

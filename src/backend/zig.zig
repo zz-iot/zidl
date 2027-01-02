@@ -36,6 +36,7 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
 const ir = @import("../ir/root.zig");
+const memo = @import("memo.zig");
 const interface = @import("interface.zig");
 const zig_to = @import("zig_typeobject.zig");
 const xtypes_mod = @import("../xtypes/root.zig");
@@ -313,6 +314,13 @@ const Generator = struct {
     callback_unions: std.AutoHashMapUnmanaged(*const ir.Union, void) = .{},
     /// Recursion guard for `aggregateNeedsCleanup` (see there).
     cleanup_depth: u8 = 0,
+    /// Times that guard cut a walk short: a result computed meanwhile isn't
+    /// remembered in `cleanup_memo`.
+    cleanup_guard_hits: usize = 0,
+    /// `structNeedsCleanup` and `unionNeedsCleanup` by declaration. Each
+    /// asks the same of a member's type more than once, so without it the
+    /// walk is exponential in nesting depth.
+    cleanup_memo: std.AutoHashMapUnmanaged(usize, bool) = .empty,
     /// Nesting depth of the collection (sequence/array/map) whose element code
     /// is being emitted; suffixes loop locals so nested loops never shadow.
     coll_depth: u8 = 0,
@@ -343,6 +351,7 @@ const Generator = struct {
         if (self.xtypes) |*reg| reg.deinit();
         self.callback_structs.deinit(self.alloc);
         self.callback_unions.deinit(self.alloc);
+        self.cleanup_memo.deinit(self.alloc);
         for (self.cabi_helpers.items) |h| self.alloc.free(h);
         self.cabi_helpers.deinit(self.alloc);
     }
@@ -1024,12 +1033,19 @@ const Generator = struct {
             try self.print("{s}}}\n", .{extra});
             return;
         }
-        const case_zig = try self.typeRefToZig(cas.type_ref);
-        defer self.alloc.free(case_zig);
-        const tmp_type = if (cas.dimensions.len > 0)
-            try self.makeArrayType(case_zig, cas.dimensions)
-        else
-            try self.alloc.dupe(u8, case_zig);
+        // An anonymous sequence or map is spelled as a struct literal, and
+        // each spelling is a type of its own: the local takes the case's.
+        const tmp_type = switch (cas.type_ref) {
+            .sequence, .map => try std.fmt.allocPrint(self.alloc, "@FieldType(@TypeOf({s}._u), \"{s}\")", .{ out_expr, cas.name }),
+            else => blk: {
+                const case_zig = try self.typeRefToZig(cas.type_ref);
+                defer self.alloc.free(case_zig);
+                break :blk if (cas.dimensions.len > 0)
+                    try self.makeArrayType(case_zig, cas.dimensions)
+                else
+                    try self.alloc.dupe(u8, case_zig);
+            },
+        };
         defer self.alloc.free(tmp_type);
         // A case that owns memory starts at its default: a struct case frees
         // what it holds when its own decode fails.
@@ -2213,7 +2229,7 @@ const Generator = struct {
             for (op.params) |p| {
                 const pt = try self.cApiTypeRef(p.type_ref, p.mode);
                 defer self.alloc.free(pt);
-                try self.print(", {s}: {s}", .{ p.name, pt });
+                try self.print(", {f}: {s}", .{ zigId(p.name), pt });
             }
             const ret = try self.cApiOptRetType(op.return_type);
             defer self.alloc.free(ret);
@@ -2328,7 +2344,7 @@ const Generator = struct {
             for (op.params) |p| {
                 const pt = try self.idiomParamType(p);
                 defer self.alloc.free(pt);
-                try self.print(", {s}: {s}", .{ p.name, pt });
+                try self.print(", {f}: {s}", .{ zigId(p.name), pt });
             }
             try self.print(") {s} {{\n", .{ret});
 
@@ -2336,7 +2352,7 @@ const Generator = struct {
             for (op.params) |p| {
                 if (idiomNeedsLocal(p)) {
                     try self.ind();
-                    try self.print("        var _lv_{s} = {s};\n", .{ p.name, p.name });
+                    try self.print("        var _lv_{s} = {f};\n", .{ p.name, zigId(p.name) });
                 }
             }
 
@@ -2573,13 +2589,13 @@ const Generator = struct {
         for (op.params, 0..) |p, i| {
             const pt = try self.idiomParamType(p);
             defer self.alloc.free(pt);
-            try self.print("{s}{s}: {s}", .{ if (i == 0 and mode == .static) "" else ", ", p.name, pt });
+            try self.print("{s}{f}: {s}", .{ if (i == 0 and mode == .static) "" else ", ", zigId(p.name), pt });
         }
         try self.print(") {s} {{\n", .{ret});
         for (op.params) |p| {
             if (idiomNeedsLocal(p)) {
                 try self.ind();
-                try self.print("        var _lv_{s} = {s};\n", .{ p.name, p.name });
+                try self.print("        var _lv_{s} = {f};\n", .{ p.name, zigId(p.name) });
             }
         }
         try self.ind();
@@ -2616,12 +2632,12 @@ const Generator = struct {
             const pt = try self.cApiExportParamType(p);
             defer self.alloc.free(pt);
             const nullable = std.mem.startsWith(u8, pt, "*const ") or typeRefIsEntityInterface(p.type_ref);
-            try self.print("{s}{s}: {s}{s}", .{ if (i == 0) "" else ", ", p.name, if (nullable) "?" else "", pt });
+            try self.print("{s}{f}: {s}{s}", .{ if (i == 0) "" else ", ", zigId(p.name), if (nullable) "?" else "", pt });
         }
         try self.write(") callconv(.c) ?*anyopaque {\n");
         try self.ind();
         try self.print("    return {s}_{s}_with_allocator(null", .{ qual_c_name, op.name });
-        for (op.params) |p| try self.print(", {s}", .{p.name});
+        for (op.params) |p| try self.print(", {f}", .{zigId(p.name)});
         try self.write(");\n");
         try self.ind();
         try self.write("}\n\n");
@@ -3406,10 +3422,13 @@ const Generator = struct {
 
     /// Whether an array member's elements, of type `tr`, have a different
     /// C layout: a string (`char *` there, or bounded, `char[N + 1]`), a
-    /// bounded sequence, or a struct or union with a mirror. Such an array is
-    /// mirrored element by element.
+    /// bounded sequence, or a struct or union with a mirror; or own a
+    /// buffer, which each side frees on its own, as an unbounded sequence
+    /// does (an anonymous one is also a type of its own each time it is
+    /// spelled). Such an array is mirrored element by element.
     fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
         if (cApiStrChar(resolveAlias(tr)) != null) return true;
+        if (isAnonymousUnboundedSequence(tr) or typeRefNeedsSeqDeinit(tr)) return true;
         if (try self.cApiBoundedSequence(tr)) |bs| {
             self.alloc.free(bs.elem);
             return true;
@@ -4236,9 +4255,9 @@ const Generator = struct {
             // unboxing call site below for how a null one becomes the
             // provider's nil.
             if (p.mode == .in_ and (std.mem.startsWith(u8, pt, "*const ") or typeRefIsEntityInterface(p.type_ref))) {
-                try self.print("{s}{s}: ?{s}", .{ sep, p.name, pt });
+                try self.print("{s}{f}: ?{s}", .{ sep, zigId(p.name), pt });
             } else {
-                try self.print("{s}{s}: {s}", .{ sep, p.name, pt });
+                try self.print("{s}{f}: {s}", .{ sep, zigId(p.name), pt });
             }
         }
         try self.print(") callconv(.c) {s} {{\n", .{c_ret});
@@ -4276,7 +4295,7 @@ const Generator = struct {
             const native_ty = try self.qualNameToZig(td.qualified_name);
             defer self.alloc.free(native_ty);
             try self.ind();
-            try self.print("    const _cseq_{s}: *extern struct {{ _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]?*anyopaque = null, _release: bool = false }} = @ptrCast(@alignCast({s}));\n", .{ p.name, p.name });
+            try self.print("    const _cseq_{s}: *extern struct {{ _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]?*anyopaque = null, _release: bool = false }} = @ptrCast(@alignCast({f}));\n", .{ p.name, zigId(p.name) });
             try self.ind();
             // The caller's prior buffer, if any, was itself boxed via this
             // same function's zidlCAbiFreeAllocator()-routed allocation
@@ -4301,7 +4320,7 @@ const Generator = struct {
             has_binary128_copy_back = true;
             try self.ind();
             if (p.mode == .inout) {
-                try self.print("    var _wide_{s}: f128 = {s}.toFloat();\n", .{ p.name, p.name });
+                try self.print("    var _wide_{s}: f128 = {f}.toFloat();\n", .{ p.name, zigId(p.name) });
             } else {
                 try self.print("    var _wide_{s}: f128 = 0;\n", .{p.name});
             }
@@ -4328,7 +4347,7 @@ const Generator = struct {
             if (p.mode == .out) {
                 try self.write(".{};\n");
             } else {
-                try self.print("if ({s}) |_c| _c.toNative({s}, {}, {s}) else .{{}};\n", .{ p.name, native_ty, !owns_buffer, allocator });
+                try self.print("if ({f}) |_c| _c.toNative({s}, {}, {s}) else .{{}};\n", .{ zigId(p.name), native_ty, !owns_buffer, allocator });
             }
             if (owns_buffer) {
                 try self.ind();
@@ -4350,9 +4369,9 @@ const Generator = struct {
             defer self.alloc.free(inner);
             try self.ind();
             if (p.mode == .in_) {
-                try self.print("    var _mir_{s}: {s} = if ({s}) |_m| {s}FromCAbi(_m) else .{{}};\n", .{ p.name, inner, p.name, cApiMirrorConvName(mirror_name) });
+                try self.print("    var _mir_{s}: {s} = if ({f}) |_m| {s}FromCAbi(_m) else .{{}};\n", .{ p.name, inner, zigId(p.name), cApiMirrorConvName(mirror_name) });
             } else if (p.mode == .inout) {
-                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({s});\n", .{ p.name, inner, cApiMirrorConvName(mirror_name), p.name });
+                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({f});\n", .{ p.name, inner, cApiMirrorConvName(mirror_name), zigId(p.name) });
             } else {
                 // `.out`: the caller's storage is uninitialized/write-only by
                 // IDL convention -- FromCAbi-ing it would read garbage as if
@@ -4368,7 +4387,7 @@ const Generator = struct {
                 // it to the mirror type's zero value first so that free is
                 // a safe no-op, same reasoning as `_mir_{name}` just above.
                 try self.ind();
-                try self.print("    {s}.* = .{{}};\n", .{p.name});
+                try self.print("    {f}.* = .{{}};\n", .{zigId(p.name)});
             }
             if (try self.cApiMirrorInternalNeedsDeinit(p.type_ref)) {
                 try self.ind();
@@ -4389,7 +4408,7 @@ const Generator = struct {
         for (op.params) |p| {
             if (p.mode != .out or namedBinary128Sequence(p.type_ref) == null) continue;
             try self.ind();
-            try self.print("    if ({s}) |_c| {{\n", .{p.name});
+            try self.print("    if ({f}) |_c| {{\n", .{zigId(p.name)});
             try self.ind();
             try self.write("        ");
             var has_readable = false;
@@ -4462,7 +4481,7 @@ const Generator = struct {
                 try self.print("&_wide_seq_{s}", .{p.name});
             } else if (isBinary128Scalar(p.type_ref)) {
                 if (p.mode == .in_) {
-                    try self.print("{s}.toFloat()", .{p.name});
+                    try self.print("{f}.toFloat()", .{zigId(p.name)});
                 } else {
                     try self.print("&_wide_{s}", .{p.name});
                 }
@@ -4475,9 +4494,9 @@ const Generator = struct {
                     // signature-emission comment above): the provider's nil
                     // of the parameter's type, which a callee can call
                     // through like any other value.
-                    try self.print("if ({s}) |_h| {s}({s}, _h) else _Provider.nil({s})", .{ p.name, p_unbox_fn, pzig, pzig });
+                    try self.print("if ({f}) |_h| {s}({s}, _h) else _Provider.nil({s})", .{ zigId(p.name), p_unbox_fn, pzig, pzig });
                 } else {
-                    try self.print("{s}({s}, {s})", .{ p_unbox_fn, pzig, p.name });
+                    try self.print("{s}({s}, {f})", .{ p_unbox_fn, pzig, zigId(p.name) });
                 }
             } else if (try self.cApiMirrorTypeName(p.type_ref)) |mn| {
                 self.alloc.free(mn);
@@ -4487,9 +4506,9 @@ const Generator = struct {
                 try self.print("&_mir_{s}", .{p.name});
             } else if (p.mode == .in_ and std.mem.startsWith(u8, pt, "*const ")) {
                 // Substitute the type default when caller passes null.
-                try self.print("{s} orelse &.{{}}", .{p.name});
+                try self.print("{f} orelse &.{{}}", .{zigId(p.name)});
             } else {
-                try self.print("{s}", .{p.name});
+                try self.print("{f}", .{zigId(p.name)});
             }
         }
         try self.write(if (ctor) ") catch return null;\n" else ");\n");
@@ -4503,12 +4522,12 @@ const Generator = struct {
             if (p.mode == .in_) continue;
             if (isBinary128Scalar(p.type_ref)) {
                 try self.ind();
-                try self.print("    {s}.* = .fromFloat(_wide_{s});\n", .{ p.name, p.name });
+                try self.print("    {f}.* = .fromFloat(_wide_{s});\n", .{ zigId(p.name), p.name });
                 continue;
             }
             if (namedBinary128Sequence(p.type_ref)) |seq| {
                 try self.ind();
-                try self.print("    if ({s}) |_c| {{\n", .{p.name});
+                try self.print("    if ({f}) |_c| {{\n", .{zigId(p.name)});
                 try self.ind();
                 try self.write("        _c.deinit(zidlCAbiFreeAllocator());\n");
                 try self.ind();
@@ -4520,7 +4539,7 @@ const Generator = struct {
             const mirror_name = try self.cApiMirrorTypeName(p.type_ref) orelse continue;
             defer self.alloc.free(mirror_name);
             try self.ind();
-            try self.print("    {s}ToCAbi(&_mir_{s}, {s});\n", .{ cApiMirrorConvName(mirror_name), p.name, p.name });
+            try self.print("    {s}ToCAbi(&_mir_{s}, {f});\n", .{ cApiMirrorConvName(mirror_name), p.name, zigId(p.name) });
         }
 
         // Box each result element (native fat pointer -> single opaque C-ABI
@@ -4948,30 +4967,30 @@ const Generator = struct {
     /// `lv_name` is the emitted local variable name (non-null only for callback params).
     fn idiomCallArg(self: *Generator, p: ir.Parameter, lv_name: ?[]const u8) ![]u8 {
         if (p.mode == .out or p.mode == .inout) {
-            return self.alloc.dupe(u8, p.name);
+            return std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)});
         }
         return switch (p.type_ref) {
             .string => |b| if (b == null)
-                std.fmt.allocPrint(self.alloc, "{s}.ptr", .{p.name})
+                std.fmt.allocPrint(self.alloc, "{f}.ptr", .{zigId(p.name)})
             else
-                self.alloc.dupe(u8, p.name),
+                std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)}),
             .wstring => |b| if (b == null)
-                std.fmt.allocPrint(self.alloc, "{s}.ptr", .{p.name})
+                std.fmt.allocPrint(self.alloc, "{f}.ptr", .{zigId(p.name)})
             else
-                self.alloc.dupe(u8, p.name),
+                std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)}),
             .named => |td| switch (td) {
                 .interface => |iface| if (isCallbackInterface(iface)) blk: {
                     const lv = lv_name orelse p.name;
                     const zig = try self.typeRefToZig(p.type_ref);
                     defer self.alloc.free(zig);
                     break :blk std.fmt.allocPrint(self.alloc, "(if ({s}) |*_x| @as(?*const {s}, _x) else null)", .{ lv, zig });
-                } else self.alloc.dupe(u8, p.name),
+                } else std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)}),
                 else => if (!isCApiPrimitive(p.type_ref) and seqTypedef(p.type_ref) == null)
-                    std.fmt.allocPrint(self.alloc, "&{s}", .{p.name})
+                    std.fmt.allocPrint(self.alloc, "&{f}", .{zigId(p.name)})
                 else
-                    self.alloc.dupe(u8, p.name),
+                    std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)}),
             },
-            else => self.alloc.dupe(u8, p.name),
+            else => std.fmt.allocPrint(self.alloc, "{f}", .{zigId(p.name)}),
         };
     }
 
@@ -7141,6 +7160,21 @@ const Generator = struct {
     }
 
     fn structNeedsCleanup(self: *Generator, s: *const ir.Struct) bool {
+        return self.memoCleanup(s, structNeedsCleanupUncached);
+    }
+
+    /// `decide(self, decl)`, remembered unless the recursion guard cut it
+    /// short.
+    fn memoCleanup(self: *Generator, decl: anytype, comptime decide: fn (*Generator, @TypeOf(decl)) bool) bool {
+        const key = @intFromPtr(decl);
+        if (self.cleanup_memo.get(key)) |known| return known;
+        const hits = self.cleanup_guard_hits;
+        const result = decide(self, decl);
+        if (self.cleanup_guard_hits == hits) self.cleanup_memo.put(self.alloc, key, result) catch {};
+        return result;
+    }
+
+    fn structNeedsCleanupUncached(self: *Generator, s: *const ir.Struct) bool {
         if (self.plRetainsUnknown(s)) return true;
         if (s.base) |base| switch (base) {
             .struct_ => |bs| if (self.structNeedsCleanup(bs)) return true,
@@ -7180,7 +7214,10 @@ const Generator = struct {
     /// so recursion normally terminates. The depth guard only protects the
     /// generator from malformed recursive IR.
     fn aggregateNeedsCleanup(self: *Generator, tr: ir.TypeRef) bool {
-        if (self.cleanup_depth >= 64) return false;
+        if (self.cleanup_depth >= 64) {
+            self.cleanup_guard_hits += 1;
+            return false;
+        }
         self.cleanup_depth += 1;
         defer self.cleanup_depth -= 1;
         return switch (tr) {
@@ -7208,6 +7245,10 @@ const Generator = struct {
     /// `unionHasUnboundedString`, whether a struct embedding this union as a
     /// field needs to call them.
     fn unionNeedsCleanup(self: *Generator, u: *const ir.Union) bool {
+        return self.memoCleanup(u, unionNeedsCleanupUncached);
+    }
+
+    fn unionNeedsCleanupUncached(self: *Generator, u: *const ir.Union) bool {
         for (u.cases) |cas| {
             if (self.caseNeedsCleanup(cas)) return true;
         }
@@ -8277,7 +8318,10 @@ const Generator = struct {
 
     /// True when a value of `tr` owns heap memory in its Zig representation.
     fn typeOwnsHeap(self: *Generator, tr: ir.TypeRef) bool {
-        if (self.cleanup_depth >= 64) return false;
+        if (self.cleanup_depth >= 64) {
+            self.cleanup_guard_hits += 1;
+            return false;
+        }
         self.cleanup_depth += 1;
         defer self.cleanup_depth -= 1;
         return switch (tr) {
@@ -9964,6 +10008,16 @@ const Generator = struct {
     /// nested union active fields and aggregate member initializers.
     fn defaultForArrayRef(self: *Generator, tr: ir.TypeRef, dims: []const u64) anyerror![]u8 {
         if (dims.len == 0) return self.defaultForTypeRef(tr);
+        switch (tr) {
+            // A struct literal type: spelled again it would be another type,
+            // so the element takes the one the result has.
+            .sequence, .map => {
+                const inner = try self.defaultForArrayRef(tr, dims[1..]);
+                defer self.alloc.free(inner);
+                return std.fmt.allocPrint(self.alloc, "@splat({s})", .{inner});
+            },
+            else => {},
+        }
         const elem = try self.typeRefToZig(tr);
         defer self.alloc.free(elem);
         const inner_type = try self.makeArrayType(elem, dims[1..]);
@@ -10059,6 +10113,11 @@ fn bitsetTotalBits(bs: *const ir.Bitset) u32 {
     }
     return total;
 }
+
+/// An IDL name as a Zig identifier: `@"…"` when Zig reserves it, as a
+/// keyword (`error`) or a primitive (`type`, `u8`), which a parameter or
+/// local can't shadow.
+const zigId = std.zig.fmtId;
 
 /// All reserved words in the Zig language.  Used by `idiomaticEnumTag` to
 /// detect collisions and append a trailing `_` escape.
@@ -10313,6 +10372,10 @@ fn typeRefIsCExternCompatible(tr: ir.TypeRef) bool {
 /// Returns true if every field of `s` is C-ABI compatible, meaning the struct
 /// may be emitted as `extern struct` with a formally guaranteed memory layout.
 fn structIsCExternCompatible(s: *const ir.Struct) bool {
+    return memo.of(structIsCExternCompatibleUncached, s);
+}
+
+fn structIsCExternCompatibleUncached(s: *const ir.Struct) bool {
     if (s.base != null) return false; // inheritance adds a _base field with uncertain layout
     for (s.members) |m| {
         if (m.annotations.is_optional) return false; // @optional adds a companion bool field
@@ -10443,6 +10506,10 @@ fn typeRefNeedsSeqDeinit(tr: ir.TypeRef) bool {
 }
 
 fn structNeedsSeqDeinit(s: *const ir.Struct) bool {
+    return memo.of(structNeedsSeqDeinitUncached, s);
+}
+
+fn structNeedsSeqDeinitUncached(s: *const ir.Struct) bool {
     if (s.base) |base| switch (base) {
         .struct_ => |bs| if (structNeedsSeqDeinit(bs)) return true,
         else => {},
@@ -10462,6 +10529,10 @@ fn structNeedsSeqDeinit(s: *const ir.Struct) bool {
 /// where they were, for unrelated reasons) did they ever call into the
 /// union's own cleanup.
 fn unionNeedsSeqDeinit(u: *const ir.Union) bool {
+    return memo.of(unionNeedsSeqDeinitUncached, u);
+}
+
+fn unionNeedsSeqDeinitUncached(u: *const ir.Union) bool {
     for (u.cases) |cas| {
         if (cas.annotations.is_external or typeRefNeedsSeqDeinit(cas.type_ref)) return true;
     }
@@ -10509,6 +10580,10 @@ fn typeRefHasUnboundedString(tr: ir.TypeRef) bool {
 }
 
 fn structHasUnboundedString(s: *const ir.Struct) bool {
+    return memo.of(structHasUnboundedStringUncached, s);
+}
+
+fn structHasUnboundedStringUncached(s: *const ir.Struct) bool {
     for (s.members) |m| {
         // A pointer: what it points at is not held here.
         if (m.annotations.is_external) continue;
@@ -10612,6 +10687,10 @@ fn namedBinary128Sequence(tr: ir.TypeRef) ?SequenceRef {
 }
 
 fn structHasBinary128Sequence(s: *const ir.Struct) bool {
+    return memo.of(structHasBinary128SequenceUncached, s);
+}
+
+fn structHasBinary128SequenceUncached(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_external) continue;
         if (binary128Sequence(m.type_ref) != null) return true;
@@ -10622,6 +10701,10 @@ fn structHasBinary128Sequence(s: *const ir.Struct) bool {
 }
 
 fn structHasBinary128(s: *const ir.Struct) bool {
+    return memo.of(structHasBinary128Uncached, s);
+}
+
+fn structHasBinary128Uncached(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_external) continue;
         if (isBinary128Scalar(m.type_ref) or
@@ -10633,6 +10716,10 @@ fn structHasBinary128(s: *const ir.Struct) bool {
 }
 
 fn structHasOptionalDeep(s: *const ir.Struct) bool {
+    return memo.of(structHasOptionalDeepUncached, s);
+}
+
+fn structHasOptionalDeepUncached(s: *const ir.Struct) bool {
     for (s.members) |m| {
         if (m.annotations.is_optional) return true;
         if (m.annotations.is_external) continue;
@@ -10650,6 +10737,10 @@ fn structHasOptionalDeep(s: *const ir.Struct) bool {
 
 /// Union analog of `structHasUnboundedString` -- see `unionNeedsSeqDeinit`.
 fn unionHasUnboundedString(u: *const ir.Union) bool {
+    return memo.of(unionHasUnboundedStringUncached, u);
+}
+
+fn unionHasUnboundedStringUncached(u: *const ir.Union) bool {
     for (u.cases) |cas| {
         if (cas.annotations.is_external) continue;
         if (typeRefHasUnboundedString(cas.type_ref)) return true;
@@ -10707,6 +10798,10 @@ fn typeDeclHasKey(td: ir.TypeDecl) bool {
 }
 
 fn structHasKey(s: *const ir.Struct) bool {
+    return memo.of(structHasKeyUncached, s);
+}
+
+fn structHasKeyUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         if (typeDeclHasKey(base)) return true;
     }
@@ -10717,6 +10812,10 @@ fn structHasKey(s: *const ir.Struct) bool {
 }
 
 fn structKeyNeedsAllocator(s: *const ir.Struct) bool {
+    return memo.of(structKeyNeedsAllocatorUncached, s);
+}
+
+fn structKeyNeedsAllocatorUncached(s: *const ir.Struct) bool {
     if (s.base) |base| {
         if (typeDeclHasKey(base)) return true; // conservatively assume base key members may need allocator
     }
@@ -14247,6 +14346,7 @@ test "zig_backend: unresolved mutable default IDs use declaration indices" {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
     var gen = Generator{ .alloc = testing.allocator, .opts = .{ .input_stem = "sample" }, .out = &out };
+    defer gen.deinit();
     try gen.emitUnionCdr(&u);
     try testing.expect(has(out.items, "beginMember(1, false, 2)"));
     try testing.expect(!has(out.items, "4294967295"));

@@ -1253,6 +1253,33 @@ pub fn build(b: *std.Build) void {
         const union_safety_step = b.step("test-zig-union-safety", "Compile and exercise Zig union codecs and cleanup");
         test_step.dependOn(union_safety_step);
         union_safety_step.dependOn(&run_union_safety.step);
+        // Arrays of unbounded sequences across the C ABI's mirrors.
+        {
+            const gen_c_api = gens.run();
+            gen_c_api.addArgs(&.{ "-b", "zig", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typeobject-support", "-o" });
+            const c_api_dir = gen_c_api.addOutputDirectoryArg("zig-union-safety-c-api-gen");
+            gen_c_api.addFileArg(b.path("test/integration/zig_union_safety/anon_c_api.idl"));
+            const c_api_tests = b.addTest(.{
+                .name = "zidl-union-safety-c-api",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/integration/zig_union_safety/anon_c_api.zig"),
+                    .target = target,
+                    .link_libc = true,
+                    .sanitize_thread = sanitize_thread,
+                    .imports = &.{
+                        .{ .name = "zidl_bindings", .module = runtimes.bindings },
+                        .{ .name = "fixture", .module = b.createModule(.{
+                            .root_source_file = c_api_dir.path(b, "anon_c_api.zig"),
+                            .target = target,
+                            .link_libc = true,
+                            .sanitize_thread = sanitize_thread,
+                            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+                        }) },
+                    },
+                }),
+            });
+            union_safety_step.dependOn(&b.addRunArtifact(c_api_tests).step);
+        }
         // Lifecycle/default construction is also emitted without wire codecs.
         for ([_]bool{ false, true }) |split| {
             const declarations = gens.run();
@@ -2036,6 +2063,22 @@ pub fn build(b: *std.Build) void {
         const c_api = b.createModule(.{ .root_source_file = c_api_out.path(b, "report.zig"), .target = target, .link_libc = true, .imports = imports });
         const tests = b.addTest(.{ .name = "zig-callback-mirrors", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_callback_mirrors/test.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "plain", .module = plain }, .{ .name = "c_api", .module = c_api }, .{ .name = "zidl_cdr", .module = runtimes.codec } } }) });
         step.dependOn(&b.addRunArtifact(tests).step);
+    }
+
+    {
+        const step = b.step("test-zig-reserved-names", "Compile and call Zig interfaces whose parameters Zig reserves the names of");
+        test_step.dependOn(step);
+        for ([_]bool{ false, true }) |c_api| {
+            const gen = gens.run();
+            gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--no-typeobject-support" });
+            if (c_api) gen.addArg("--zig-generate-c-api");
+            gen.addArg("-o");
+            const out = gen.addOutputDirectoryArg(if (c_api) "zig-reserved-names-c-api" else "zig-reserved-names");
+            gen.addFileArg(b.path("test/integration/zig_reserved_names/names.idl"));
+            const fixture = b.createModule(.{ .root_source_file = out.path(b, "names.zig"), .target = target, .link_libc = c_api, .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } } });
+            const tests = b.addTest(.{ .name = if (c_api) "zig-reserved-names-c-api" else "zig-reserved-names", .root_module = b.createModule(.{ .root_source_file = b.path("test/integration/zig_reserved_names/test.zig"), .target = target, .link_libc = c_api, .imports = &.{.{ .name = "names", .module = fixture }} }) });
+            step.dependOn(&b.addRunArtifact(tests).step);
+        }
     }
 
     {
