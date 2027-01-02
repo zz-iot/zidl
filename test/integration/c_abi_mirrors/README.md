@@ -62,8 +62,9 @@ cell is a test to write, and a **gap** a bug to fix.
 | bounded string, bounded `wstring` | sequence element | untested | error | untested | untested | untested | untested |
 | `wstring` | parameter, result, attribute | ok (result) | ok (result) | ok (result) | error | untested | untested |
 | map (typedef or anonymous) | parameter, result, member, union case | ok | ok | ok | ok (anonymous parameter, result: error) | ok | ok |
-| map of interfaces | anywhere | error | gap: a fat pointer where C has a handle | error | error | error (C refuses the header) | untested (C refuses the header) |
-| interface, sequence of interfaces | member | untested | gap: a fat pointer where C has a handle | error | error | untested | untested |
+| map of interfaces | parameter, result, member | ok | ok | error | error | untested | untested |
+| interface, sequence or array of interfaces | member, union case | ok | ok | error | error | untested | untested |
+| value holding an interface | listener parameter | untested | error | error | error | untested | untested |
 | `any`, `Object`, `ValueBase` | anywhere | untested | untested | error | error | error | error |
 | bitmask | `in` parameter, result | untested | untested | untested | ok | untested | untested |
 | string, `wstring` | `out`, `inout` | ok | ok | ok | error | untested | untested |
@@ -75,7 +76,8 @@ cell is a test to write, and a **gap** a bug to fix.
 
 C, Zig, C++, Python, Rust and Java cells marked ok are what this test runs,
 except the string rows. Strings as parameters, results and attributes are
-what `../c_abi_strings` runs, for C, Zig and C++, and the map rows are what
+what `../c_abi_strings` runs, for C, Zig and C++, the interface rows what
+`../c_abi_interfaces` runs, for C and Zig, and the map rows are what
 `../c_abi_maps` runs, for C, Zig, C++, Python, Rust and Java; the other string cells come
 from generating probe IDL (for Java, also compiling its JNI code), so their ok
 means it generates, not that a test round-trips it.

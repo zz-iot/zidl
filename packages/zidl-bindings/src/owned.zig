@@ -63,6 +63,8 @@ pub fn deinitOwned(ptr: anytype, alloc: std.mem.Allocator) void {
                 for (ptr.values()) |*value| deinitOwned(value, alloc);
                 ptr.deinit(alloc);
                 ptr.* = .{};
+            } else if (comptime @hasDecl(T, "Vtable") and @hasField(T, "vtable")) {
+                // An interface value refers to an entity it doesn't own.
             } else if (comptime @hasDecl(T, "deinit")) {
                 ptr.deinit(alloc);
             }
@@ -142,6 +144,9 @@ pub fn cloneOwned(value: anytype, alloc: std.mem.Allocator) !@TypeOf(value) {
                     try result.put(alloc, new_key, new_val);
                 }
                 return result;
+            } else if (comptime @hasDecl(T, "Vtable") and @hasField(T, "vtable")) {
+                // An interface value: the copy refers to the same entity.
+                return value;
             } else if (comptime @hasDecl(T, "clone")) {
                 return value.clone(alloc);
             }

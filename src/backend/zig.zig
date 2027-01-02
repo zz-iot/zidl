@@ -301,6 +301,10 @@ pub fn generateSplitFiles(
 const KeyCollection = struct { type_ref: ir.TypeRef, dimensions: []const u64 };
 
 const Generator = struct {
+    /// The provider a mirror converter's `FromCAbi` turns a NULL interface
+    /// handle into the nil of: its own `P` parameter, or the export
+    /// layer's `_Provider` (see `cApiHoldsInterface`).
+    cabi_provider: []const u8 = "P",
     alloc: std.mem.Allocator,
     opts: interface.Options,
     out: *std.ArrayList(u8),
@@ -548,6 +552,61 @@ const Generator = struct {
             \\        to(i, o);
             \\    }
             \\    out = .{ ._maximum = src._length, ._length = src._length, ._buffer = elems.ptr, ._release = true };
+            \\    return out;
+            \\}
+            \\/// The native value of interface handle `h`: provider `P`'s nil for
+            \\/// NULL, as for a NULL parameter.
+            \\fn zidlCAbiUnbox(comptime P: type, comptime I: type, h: ?*anyopaque) I {
+            \\    const handle = h orelse return P.nil(I);
+            \\    if (@hasDecl(I, "CAbiViews")) return zidl_bindings.unboxAsView(I, handle);
+            \\    return zidl_bindings.unboxAs(I, handle);
+            \\}
+            \\/// The C handle of interface value `v`: NULL for the provider's nil.
+            \\fn zidlCAbiHandle(v: anytype) ?*anyopaque {
+            \\    if (v.ptr == zidl_bindings.NIL_PTR) return null;
+            \\    return v.vtable.get_c_abi_handle(v.ptr);
+            \\}
+            \\/// A sequence of C handles (`src`) as native sequence `Native`.
+            \\fn zidlCAbiHandleSeqFrom(comptime Native: type, src: anytype, comptime P: type) Native {
+            \\    var out: Native = .{};
+            \\    const buf = src._buffer orelse return out;
+            \\    if (src._length == 0) return out;
+            \\    const I = @typeInfo(@typeInfo(@FieldType(Native, "_buffer")).optional.child).pointer.child;
+            \\    const elems = zidlCAbiFreeAllocator().alloc(I, src._length) catch return out;
+            \\    for (elems, buf[0..src._length]) |*o, h| o.* = zidlCAbiUnbox(P, I, h);
+            \\    out = .{ ._maximum = src._length, ._length = src._length, ._buffer = elems.ptr, ._release = true };
+            \\    return out;
+            \\}
+            \\/// A native sequence of interfaces (`src`) as `Mirror`, a sequence of
+            \\/// their C handles.
+            \\fn zidlCAbiHandleSeqTo(comptime Mirror: type, src: anytype) Mirror {
+            \\    var out: Mirror = .{};
+            \\    const buf = src._buffer orelse return out;
+            \\    if (src._length == 0) return out;
+            \\    const elems = zidlCAbiFreeAllocator().alloc(?*anyopaque, src._length) catch return out;
+            \\    for (elems, buf[0..src._length]) |*o, v| o.* = zidlCAbiHandle(v);
+            \\    out = .{ ._maximum = src._length, ._length = src._length, ._buffer = elems.ptr, ._release = true };
+            \\    return out;
+            \\}
+            \\/// `zidlCAbiSeqFrom` for elements whose converter takes the provider.
+            \\fn zidlCAbiSeqFromP(comptime Native: type, src: anytype, comptime P: type, comptime from: anytype) Native {
+            \\    var out: Native = .{};
+            \\    const buf = src._buffer orelse return out;
+            \\    if (src._length == 0) return out;
+            \\    const E = @typeInfo(@typeInfo(@FieldType(Native, "_buffer")).optional.child).pointer.child;
+            \\    const elems = zidlCAbiFreeAllocator().alloc(E, src._length) catch return out;
+            \\    for (elems, buf[0..src._length]) |*o, *i| o.* = from(P, i);
+            \\    out = .{ ._maximum = src._length, ._length = src._length, ._buffer = elems.ptr, ._release = true };
+            \\    return out;
+            \\}
+            \\/// `zidlCAbiBoundedSeqFrom` for elements whose converter takes the
+            \\/// provider.
+            \\fn zidlCAbiBoundedSeqFromP(comptime Native: type, src: anytype, comptime P: type, comptime from: anytype) Native {
+            \\    var out: Native = .{};
+            \\    const buf = src._buffer orelse return out;
+            \\    const n = @min(src._length, out.buf.len);
+            \\    for (out.buf[0..n], buf[0..n]) |*o, *i| o.* = from(P, i);
+            \\    out.len = n;
             \\    return out;
             \\}
             \\/// A deep copy of sequence `src` as a `Dst`, whose elements have
@@ -2079,6 +2138,12 @@ const Generator = struct {
                 };
                 if (isBinary128Scalar(seq.element.*)) {
                     try self.emitBinary128SequenceFree(c_name);
+                } else if (is_entity_seq) {
+                    try self.ind();
+                    try self.print(
+                        "pub export fn {s}_free(v: *{s}{s}) callconv(.c) void {{ if (v._release) {{ if (v._buffer) |_b| zidlCAbiFreeAllocator().free(@as([*]?*anyopaque, @ptrCast(_b))[0..v._maximum]); }} v.* = .{{}}; }}\n\n",
+                        .{ c_name, pfx, t.name },
+                    );
                 } else if (try self.cApiMirrorSequenceElement(.{ .named = .{ .typedef = @constCast(t) } })) |elem| {
                     // The C caller's elements are in C's layout: mirrors.
                     defer self.alloc.free(elem);
@@ -2088,12 +2153,6 @@ const Generator = struct {
                     try self.print("pub const {s}{s}CAbi = {s};\n\n", .{ pfx, t.name, mirror });
                     try self.ind();
                     try self.print("pub export fn {s}_free(v: *{s}{s}CAbi) callconv(.c) void {{ zidlCAbiSeqFree(v, {s}CAbiFree); }}\n\n", .{ c_name, pfx, t.name, cApiMirrorConvName(elem) });
-                } else if (is_entity_seq) {
-                    try self.ind();
-                    try self.print(
-                        "pub export fn {s}_free(v: *{s}{s}) callconv(.c) void {{ if (v._release) {{ if (v._buffer) |_b| zidlCAbiFreeAllocator().free(@as([*]?*anyopaque, @ptrCast(_b))[0..v._maximum]); }} v.* = .{{}}; }}\n\n",
-                        .{ c_name, pfx, t.name },
-                    );
                 } else {
                     try self.ind();
                     try self.print(
@@ -2223,13 +2282,14 @@ const Generator = struct {
         try self.ind();
         try self.write("};\n\n");
 
+        const holds = cApiHoldsInterface(tr);
         const lines_from = [_][]const u8{
-            "pub fn {0s}FromCAbi(c: *const {0s}CAbi) {2s} {{",
+            if (holds) "pub fn {0s}FromCAbi(comptime P: type, c: *const {0s}CAbi) {2s} {{" else "pub fn {0s}FromCAbi(c: *const {0s}CAbi) {2s} {{",
             "    const _a = zidlCAbiFreeAllocator();",
             "    var out: {2s} = .{{}};",
             "    const _b = c._buffer orelse return out;",
             "    for (_b[0..c._length]) |*_c| {{",
-            "        var _e = {1s}FromCAbi(_c);",
+            if (holds) "        var _e = {1s}FromCAbi(P, _c);" else "        var _e = {1s}FromCAbi(_c);",
             "        const _slot = out.getOrPut(_a, _e.key) catch null;",
             "        if (_slot == null or _slot.?.found_existing) {{",
             "            zidl_bindings.deinitOwned(&_e.key, _a);",
@@ -3014,6 +3074,8 @@ const Generator = struct {
             defer self.alloc.free(bs.elem);
             return std.fmt.allocPrint(self.alloc, "extern struct {{ _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]{s} = null, _release: bool = false }}", .{bs.elem});
         }
+        if (entityInterfaceOf(tr) != null) return self.alloc.dupe(u8, "?*anyopaque");
+        if (handleSequence(tr)) return self.alloc.dupe(u8, "extern struct { _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]?*anyopaque = null, _release: bool = false }");
         if (try self.cApiMirrorSequenceElement(tr)) |elem| {
             defer self.alloc.free(elem);
             return std.fmt.allocPrint(self.alloc, "extern struct {{ _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]{s} = null, _release: bool = false }}", .{elem});
@@ -3028,10 +3090,12 @@ const Generator = struct {
         if (isBinary128Scalar(tr)) return self.alloc.dupe(u8, ".{}");
         if (isUnboundedCApiStr(resolveAlias(tr))) return self.alloc.dupe(u8, "null");
         if (isBoundedCApiStr(resolveAlias(tr))) return self.alloc.dupe(u8, "@splat(0)");
+        if (entityInterfaceOf(tr) != null) return self.alloc.dupe(u8, "null");
         if (try self.cApiBoundedSequence(tr)) |bs| {
             self.alloc.free(bs.elem);
             return self.alloc.dupe(u8, ".{}");
         }
+        if (handleSequence(tr)) return self.alloc.dupe(u8, ".{}");
         if (try self.cApiMirrorSequenceElement(tr)) |elem| {
             self.alloc.free(elem);
             return self.alloc.dupe(u8, ".{}");
@@ -3173,7 +3237,7 @@ const Generator = struct {
             } else {
                 try self.print("    {s}: {s} = .{{}},\n", .{ m.name, field_type });
             }
-        } else if (std.mem.eql(u8, field_type, "?[*:0]const u8") or std.mem.eql(u8, field_type, "?[*:0]const u16")) {
+        } else if (std.mem.eql(u8, field_type, "?[*:0]const u8") or std.mem.eql(u8, field_type, "?[*:0]const u16") or std.mem.eql(u8, field_type, "?*anyopaque")) {
             try self.print("    {s}: {s} = null,\n", .{ m.name, field_type });
         } else if (isBoundedCApiStr(resolveAlias(m.type_ref))) {
             // A bounded string: converted from the native value, which holds
@@ -3271,7 +3335,7 @@ const Generator = struct {
             defer self.alloc.free(mirror_name);
             const conv_name = cApiMirrorConvName(mirror_name);
             return try switch (conv) {
-                .from => std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi(_i);", .{conv_name}),
+                .from => std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi({s}_i);", .{ conv_name, self.cApiProviderArg(tr) }),
                 .to => std.fmt.allocPrint(self.alloc, "{s}ToCAbi(_i, _o);", .{conv_name}),
                 .free => std.fmt.allocPrint(self.alloc, "{s}CAbiFree(_o);", .{conv_name}),
             };
@@ -3312,7 +3376,7 @@ const Generator = struct {
                 }
                 const stmt = if (try self.cApiMirrorTypeName(m.type_ref)) |mirror_name| blk: {
                     defer self.alloc.free(mirror_name);
-                    break :blk try std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi(_i);", .{cApiMirrorConvName(mirror_name)});
+                    break :blk try std.fmt.allocPrint(self.alloc, "_o.* = {s}FromCAbi({s}_i);", .{ cApiMirrorConvName(mirror_name), self.cApiProviderArg(m.type_ref) });
                 } else blk: {
                     const expr = try self.cApiFromExpr(m.type_ref, "_i.*", "@TypeOf(_o.*)");
                     defer self.alloc.free(expr);
@@ -3350,18 +3414,28 @@ const Generator = struct {
         if (isBinary128Scalar(tr)) return std.fmt.allocPrint(self.alloc, "{s}.toFloat()", .{src});
         if (isUnboundedCApiStr(resolveAlias(tr))) return self.cApiStrFromExpr(resolveAlias(tr), src);
         if (isBoundedCApiStr(resolveAlias(tr))) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedStrFrom({s}, &{s})", .{ dst_type, src });
+        if (entityInterfaceOf(tr) != null) {
+            const iface = try self.typeRefToZig(tr);
+            defer self.alloc.free(iface);
+            return std.fmt.allocPrint(self.alloc, "zidlCAbiUnbox({s}, {s}, {s})", .{ self.cabi_provider, iface, src });
+        }
         if (try self.cApiBoundedSequence(tr)) |bs| {
             defer self.alloc.free(bs.elem);
             if (!bs.mirror) return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedSeqFrom({s}, &{s}, null)", .{ dst_type, src });
+            if (cApiHoldsInterface(resolvedSequence(tr).?.element.*))
+                return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedSeqFromP({s}, &{s}, {s}, {s}FromCAbi)", .{ dst_type, src, self.cabi_provider, cApiMirrorConvName(bs.elem) });
             return std.fmt.allocPrint(self.alloc, "zidlCAbiBoundedSeqFrom({s}, &{s}, {s}FromCAbi)", .{ dst_type, src, cApiMirrorConvName(bs.elem) });
         }
+        if (handleSequence(tr)) return std.fmt.allocPrint(self.alloc, "zidlCAbiHandleSeqFrom({s}, &{s}, {s})", .{ dst_type, src, self.cabi_provider });
         if (try self.cApiMirrorSequenceElement(tr)) |elem| {
             defer self.alloc.free(elem);
+            if (cApiHoldsInterface(resolvedSequence(tr).?.element.*))
+                return std.fmt.allocPrint(self.alloc, "zidlCAbiSeqFromP({s}, &{s}, {s}, {s}FromCAbi)", .{ dst_type, src, self.cabi_provider, cApiMirrorConvName(elem) });
             return std.fmt.allocPrint(self.alloc, "zidlCAbiSeqFrom({s}, &{s}, {s}FromCAbi)", .{ dst_type, src, cApiMirrorConvName(elem) });
         }
         if (try self.cApiMirrorTypeName(tr)) |mirror_name| {
             defer self.alloc.free(mirror_name);
-            return std.fmt.allocPrint(self.alloc, "{s}FromCAbi(&{s})", .{ cApiMirrorConvName(mirror_name), src });
+            return std.fmt.allocPrint(self.alloc, "{s}FromCAbi({s}&{s})", .{ cApiMirrorConvName(mirror_name), self.cApiProviderArg(tr), src });
         }
         if (isAnonymousUnboundedSequence(tr)) return std.fmt.allocPrint(self.alloc, "zidlCAbiSeqClone({s}, &{s})", .{ dst_type, src });
         // A plain assignment would share the buffer, and both sides would
@@ -3494,6 +3568,8 @@ const Generator = struct {
             if (!bs.mirror) return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiBoundedSeqTo(@TypeOf({s}), &{s}, null);", .{ dst, dst, src });
             return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiBoundedSeqTo(@TypeOf({s}), &{s}, {s}ToCAbi);", .{ dst, dst, src, cApiMirrorConvName(bs.elem) });
         }
+        if (entityInterfaceOf(tr) != null) return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiHandle({s});", .{ dst, src });
+        if (handleSequence(tr)) return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiHandleSeqTo(@TypeOf({s}), &{s});", .{ dst, dst, src });
         if (try self.cApiMirrorSequenceElement(tr)) |elem| {
             defer self.alloc.free(elem);
             return std.fmt.allocPrint(self.alloc, "{s} = zidlCAbiSeqTo(@TypeOf({s}), &{s}, {s}ToCAbi);", .{ dst, dst, src, cApiMirrorConvName(elem) });
@@ -3586,6 +3662,9 @@ const Generator = struct {
             if (!bs.mirror) return try std.fmt.allocPrint(self.alloc, "zidlCAbiSeqDeinit(&{s});", .{value});
             return try std.fmt.allocPrint(self.alloc, "zidlCAbiSeqFree(&{s}, {s}CAbiFree);", .{ value, cApiMirrorConvName(bs.elem) });
         }
+        // A handle is C's, or an entity's own: nothing here to free.
+        if (entityInterfaceOf(tr) != null) return null;
+        if (handleSequence(tr)) return try std.fmt.allocPrint(self.alloc, "zidlCAbiSeqDeinit(&{s});", .{value});
         if (try self.cApiMirrorSequenceElement(tr)) |elem| {
             defer self.alloc.free(elem);
             return try std.fmt.allocPrint(self.alloc, "zidlCAbiSeqFree(&{s}, {s}CAbiFree);", .{ value, cApiMirrorConvName(elem) });
@@ -3607,6 +3686,7 @@ const Generator = struct {
     /// spelled). Such an array is mirrored element by element.
     fn cApiArrayElemDiffers(self: *Generator, tr: ir.TypeRef) !bool {
         if (cApiStrChar(resolveAlias(tr)) != null) return true;
+        if (entityInterfaceOf(tr) != null) return true;
         if (isAnonymousUnboundedSequence(tr) or typeRefNeedsSeqDeinit(tr)) return true;
         if (try self.cApiBoundedSequence(tr)) |bs| {
             self.alloc.free(bs.elem);
@@ -3695,7 +3775,7 @@ const Generator = struct {
 
         try self.ind();
         const empty = s.base == null and s.members.len == 0;
-        try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ name, name, name });
+        try self.print("pub fn {s}FromCAbi({s}c: *const {s}CAbi) {s} {{\n", .{ name, if (cApiHoldsInterface(.{ .named = .{ .struct_ = @constCast(s) } })) "comptime P: type, " else "", name, name });
         if (empty) {
             try self.ind();
             try self.write("    _ = c;\n");
@@ -3774,7 +3854,7 @@ const Generator = struct {
         try self.write("};\n\n");
 
         try self.ind();
-        try self.print("pub fn {s}FromCAbi(c: *const {s}CAbi) {s} {{\n", .{ name, name, name });
+        try self.print("pub fn {s}FromCAbi({s}c: *const {s}CAbi) {s} {{\n", .{ name, if (cApiHoldsInterface(.{ .named = .{ .union_ = @constCast(u) } })) "comptime P: type, " else "", name, name });
         try self.ind();
         try self.print("    var out: {s} = .{{}};\n", .{name});
         try self.ind();
@@ -4189,6 +4269,16 @@ const Generator = struct {
         iface_name: []const u8,
         ops: []const ir.Operation,
     ) anyerror!void {
+        // A thunk has no provider to give a NULL handle inside a value its
+        // nil (see `cApiHoldsInterface`).
+        for (ops) |op| for (op.params) |p| {
+            if (!cApiHoldsInterface(p.type_ref) or !try self.cApiMirrorWanted(p.type_ref)) continue;
+            if (self.opts.diagnostic) |w| try w.print(
+                "Zig: {s}{s}::{s}.{s}: the C ABI does not pass a value holding an interface to a listener yet.",
+                .{ pfx, iface_name, op.name, p.name },
+            );
+            return error.UnsupportedCAbiMirror;
+        };
         // ── Handlers type ─────────────────────────────────────────────────────
         try self.ind();
         try self.print("pub fn {s}Handlers(comptime Ctx: type) type {{\n", .{iface_name});
@@ -4587,10 +4677,11 @@ const Generator = struct {
             const inner = try self.typeRefToZig(p.type_ref);
             defer self.alloc.free(inner);
             try self.ind();
+            const prov: []const u8 = if (cApiHoldsInterface(p.type_ref)) "_Provider, " else "";
             if (p.mode == .in_) {
-                try self.print("    var _mir_{s}: {s} = if ({f}) |_m| {s}FromCAbi(_m) else .{{}};\n", .{ p.name, inner, zigId(p.name), cApiMirrorConvName(mirror_name) });
+                try self.print("    var _mir_{s}: {s} = if ({f}) |_m| {s}FromCAbi({s}_m) else .{{}};\n", .{ p.name, inner, zigId(p.name), cApiMirrorConvName(mirror_name), prov });
             } else if (p.mode == .inout) {
-                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({f});\n", .{ p.name, inner, cApiMirrorConvName(mirror_name), zigId(p.name) });
+                try self.print("    var _mir_{s}: {s} = {s}FromCAbi({s}{f});\n", .{ p.name, inner, cApiMirrorConvName(mirror_name), prov, zigId(p.name) });
             } else {
                 // `.out`: the caller's storage is uninitialized/write-only by
                 // IDL convention -- FromCAbi-ing it would read garbage as if
@@ -4965,6 +5056,13 @@ const Generator = struct {
     /// else null. Like `typeRefIsEntityInterface` but returns the interface
     /// itself instead of a bool, for callers (`cAbiUnboxFnName`'s callers)
     /// that need to inspect it (e.g. `hasSharedCAbiBox`).
+    /// `P, ` (or `_Provider, ` in the export layer) when a mirror of `tr`
+    /// converts from C through the provider, else nothing.
+    fn cApiProviderArg(self: *Generator, tr: ir.TypeRef) []const u8 {
+        if (!cApiHoldsInterface(tr)) return "";
+        return if (std.mem.eql(u8, self.cabi_provider, "_Provider")) "_Provider, " else "P, ";
+    }
+
     fn typeRefEntityInterface(tr: ir.TypeRef) ?*const ir.Interface {
         return switch (tr) {
             .named => |td| switch (td) {
@@ -5096,6 +5194,8 @@ const Generator = struct {
         }
         const seq = resolvedSequence(tr) orelse return;
         if (isBinary128Scalar(seq.element.*)) return;
+        // A sequence of handles: the export boxes and unboxes each.
+        if (typeRefIsEntitySequence(tr) and seq.bound == null) return;
         if (seq.bound != null) {
             if (self.opts.diagnostic) |w| try w.print(
                 "Zig: the C ABI does not pass a bounded sequence as a parameter or result yet: C holds it as an unbounded one.",
@@ -10943,6 +11043,8 @@ const CLayoutWalk = struct {
                 .struct_ => |s| self.structDiffers(s),
                 .union_ => true,
                 .typedef => |t| self.typeDiffers(t.type_ref),
+                // A fat pointer in Zig; C holds the entity's handle.
+                .interface => |iface| !Generator.isCallbackInterface(iface),
                 else => false,
             },
             else => false,
@@ -10960,6 +11062,72 @@ const CLayoutWalk = struct {
             },
             else => self.typeDiffers(tr),
         };
+    }
+};
+
+/// The entity interface `tr` names, through typedefs: C holds its handle.
+fn entityInterfaceOf(tr: ir.TypeRef) ?*const ir.Interface {
+    return switch (resolveAlias(tr)) {
+        .named => |td| switch (td) {
+            .interface => |iface| if (!Generator.isCallbackInterface(iface)) iface else null,
+            else => null,
+        },
+        else => null,
+    };
+}
+
+/// An unbounded sequence of entity interfaces: C holds their handles.
+fn handleSequence(tr: ir.TypeRef) bool {
+    const seq = resolvedSequence(tr) orelse return false;
+    return seq.bound == null and entityInterfaceOf(seq.element.*) != null;
+}
+
+/// Whether a value of `tr` holds an entity interface anywhere: its
+/// mirror's `FromCAbi` takes the provider (`comptime P: type`), whose nil
+/// a NULL handle becomes, as for a NULL parameter.
+fn cApiHoldsInterface(tr: ir.TypeRef) bool {
+    var walk: CAbiInterfaceWalk = .{};
+    return walk.holds(tr);
+}
+
+const CAbiInterfaceWalk = struct {
+    seen: [512]usize = undefined,
+    len: usize = 0,
+
+    fn holds(self: *CAbiInterfaceWalk, tr: ir.TypeRef) bool {
+        return switch (tr) {
+            .sequence => |seq| self.holds(seq.element.*),
+            .map => |m| self.holds(m.key.*) or self.holds(m.value.*),
+            .named => |td| switch (td) {
+                .interface => |iface| !Generator.isCallbackInterface(iface),
+                .typedef => |t| self.holds(t.type_ref),
+                .struct_ => |s| blk: {
+                    if (!self.first(s)) break :blk false;
+                    if (s.base) |b| if (self.holds(.{ .named = b })) break :blk true;
+                    for (s.members) |m| if (self.holds(m.type_ref)) break :blk true;
+                    break :blk false;
+                },
+                .union_ => |u| blk: {
+                    if (!self.first(u)) break :blk false;
+                    for (u.cases) |cas| if (self.holds(cas.type_ref)) break :blk true;
+                    break :blk false;
+                },
+                else => false,
+            },
+            else => false,
+        };
+    }
+
+    /// False when `p` was visited before, or the walk is too large to
+    /// track (the generated code then fails to compile, rather than
+    /// converting wrongly).
+    fn first(self: *CAbiInterfaceWalk, p: *const anyopaque) bool {
+        const addr = @intFromPtr(p);
+        for (self.seen[0..self.len]) |q| if (q == addr) return false;
+        if (self.len == self.seen.len) return false;
+        self.seen[self.len] = addr;
+        self.len += 1;
+        return true;
     }
 };
 
@@ -15435,4 +15603,63 @@ test "zig_backend: an @external member takes no @default, and only the CDR types
         try testing.expect(has(got, "Pick.big: "));
         try testing.expect(has(got, want.reason));
     }
+}
+
+test "zig_backend: --zig-generate-c-api mirrors a value holding interfaces with their handles" {
+    var out = try testGenOpts(
+        \\interface Node { long id(); };
+        \\typedef map<string, Node> Nodes;
+        \\struct Inner { Node n; };
+        \\struct Desc { Node base; sequence<Node> kids; Nodes named; Inner in1; long tag; };
+        \\struct Plain { string label; };
+        \\interface Reg { Desc echo(in Desc d, inout Desc io); Plain plain(in Plain pl); };
+    , "f", .{
+        .generate_interfaces = true,
+        .no_typesupport = true,
+        .no_typeobject_support = true,
+        .zig_generate_c_api = true,
+    });
+    defer out.deinit(testing.allocator);
+    const s = out.items;
+    for ([_][]const u8{
+        // C holds each handle, not Zig's fat pointer.
+        "base: ?*anyopaque = null,",
+        "kids: extern struct { _maximum: u32 = 0, _length: u32 = 0, _buffer: ?[*]?*anyopaque = null, _release: bool = false } = .{},",
+        // From C through the provider, whose nil a NULL handle becomes.
+        "pub fn DescFromCAbi(comptime P: type, c: *const DescCAbi) Desc {",
+        "out.base = zidlCAbiUnbox(P, Node, c.base);",
+        "out.kids = zidlCAbiHandleSeqFrom(@TypeOf(out.kids), &c.kids, P);",
+        "out.named = NodesFromCAbi(P, &c.named);",
+        "out.in1 = InnerFromCAbi(P, &c.in1);",
+        "pub fn NodesFromCAbi(comptime P: type, c: *const NodesCAbi) Nodes {",
+        "var _e = Nodes_zidlEntryFromCAbi(P, _c);",
+        // To C through each entity's own handle.
+        "out.base = zidlCAbiHandle(v.base);",
+        "out.kids = zidlCAbiHandleSeqTo(@TypeOf(out.kids), &v.kids);",
+        // The export layer passes its provider.
+        "var _mir_d: Desc = if (d) |_m| DescFromCAbi(_Provider, _m) else .{};",
+        "var _mir_io: Desc = DescFromCAbi(_Provider, io);",
+    }) |want| {
+        if (!has(s, want)) {
+            std.debug.print("missing: {s}\n", .{want});
+            return error.TestExpectedMatch;
+        }
+    }
+    // A value holding no interface keeps its converters' signature.
+    try testing.expect(has(s, "pub fn PlainFromCAbi(c: *const PlainCAbi) Plain {"));
+    try testing.expect(!has(s, "PlainFromCAbi(_Provider"));
+}
+
+test "zig_backend: a listener can't take a value holding an interface" {
+    try testing.expectError(error.UnsupportedCAbiMirror, testGenOpts(
+        \\interface Node { long id(); };
+        \\struct Desc { Node base; };
+        \\@callback interface L { void on(in Desc d); };
+        \\interface Reg { void set_l(in L cb); };
+    , "f", .{
+        .generate_interfaces = true,
+        .no_typesupport = true,
+        .no_typeobject_support = true,
+        .zig_generate_c_api = true,
+    }));
 }

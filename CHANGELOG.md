@@ -9,6 +9,17 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
 
 ## Unreleased
 
+- **Zig and C: interface handles cross the C ABI inside values** (struct
+  members, sequences, arrays, maps and union cases). Zig's values held the
+  interface's fat pointer where C holds its handle; now a value holding one
+  crosses as a mirror of handles. `{T}FromCAbi` for such a value takes the
+  provider (`comptime P: type`): a NULL handle becomes `P.nil(I)`, as a NULL
+  parameter does. C lays out a map of interfaces, which it refused before
+  (`UnsupportedCMapType`); its codec still refuses one. A Zig listener can't
+  take such a value yet. `zidl_bindings.deinitOwned` and `cloneOwned` leave an
+  interface value alone. See
+  [`test/integration/c_abi_interfaces/README.md`](test/integration/c_abi_interfaces/README.md).
+
 - **Java: generated code names `java.lang.String` in full**, so an IDL type
   named `String`, as DDS-XTypes 1.3 Annex E's `DDS::String` is, no longer
   hides it from its module's other types. Members, accessors, sequences and
