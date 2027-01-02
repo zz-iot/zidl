@@ -3028,7 +3028,7 @@ pub fn build(b: *std.Build) void {
     // The Zig mirrors against the translated C header, then a C program
     // round-trips each map through a Zig provider's exported C API.
     {
-        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C and C++");
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++ and Rust");
         test_step.dependOn(maps_step);
         const dir = "test/integration/c_abi_maps/";
         const source = b.path(dir ++ "maps.idl");
@@ -3066,17 +3066,37 @@ pub fn build(b: *std.Build) void {
         linkCdr(layout_test.root_module, cdr_library);
         maps_step.dependOn(&b.addRunArtifact(layout_test).step);
 
-        const provider = b.addLibrary(.{
-            .name = "zidl-c-abi-maps-provider",
-            .linkage = .static,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(dir ++ "provider.zig"),
+        const Provider = struct {
+            fn add(owner: *std.Build, maps: *std.Build.Module, bindings: *std.Build.Module, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-maps-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        // Python links it into an extension module.
+                        .pic = true,
+                        .imports = &.{ .{ .name = "maps", .module = maps }, .{ .name = "zidl_bindings", .module = bindings } },
+                    }),
+                });
+            }
+        };
+        const provider = Provider.add(b, zig_module, runtimes.bindings, target, sanitize_thread);
+        // Rust, Python and Java link the provider into code their own
+        // toolchains build, without ThreadSanitizer's runtime: under
+        // -Dsanitize-thread they get an uninstrumented provider and zidl-cdr.
+        const foreign_cdr = allocation_cdr_library;
+        const foreign_provider = if (sanitize_thread) blk: {
+            const rt = @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false);
+            const maps = b.createModule(.{
+                .root_source_file = zig_dir.path(b, "maps.zig"),
                 .target = target,
-                .sanitize_thread = sanitize_thread,
-                .link_libc = true,
-                .imports = &.{ .{ .name = "maps", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
-            }),
-        });
+                .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+            });
+            break :blk Provider.add(b, maps, rt.bindings, target, false);
+        } else provider;
         const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
         consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
         consumer.addIncludePath(c_dir);
@@ -3103,6 +3123,38 @@ pub fn build(b: *std.Build) void {
         const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-cpp", .root_module = cpp_mod }));
         cpp_run.expectExitCode(0);
         maps_step.dependOn(&cpp_run.step);
+
+        // Rust's C-ABI binding over the same provider.
+        if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const rs_gen = gens.run();
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
+            const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-maps-rust");
+            rs_gen.addFileArg(source);
+            const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=maps", "-Aimproper_ctypes" });
+            rlib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            rlib.addFileArg(rs_dir.path(b, "maps.rs"));
+            rlib.addArg("-o");
+            const maps_rlib = rlib.addOutputFileArg("libmaps.rlib");
+            const bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            bin.addPrefixedFileArg("--extern=maps=", maps_rlib);
+            bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_provider.getEmittedBinDirectory());
+            bin.addArg("-lstatic:+whole-archive=zidl-c-abi-maps-provider");
+            // The provider frees through zidl-cdr's registered allocator.
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            bin.addArg("-lstatic=zidl_cdr");
+            bin.addArg("-lc");
+            bin.step.dependOn(&foreign_provider.step);
+            bin.step.dependOn(&foreign_cdr.step);
+            bin.addFileArg(b.path(dir ++ "test.rs"));
+            bin.addArg("-o");
+            const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_maps");
+            const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_maps");
+            run.addFileArg(rust_round_trip);
+            run.expectStdOutEqual("rust c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+        };
     }
 
     // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)
