@@ -384,7 +384,7 @@ promise allocation-free execution or complete IDL coverage. Current gaps, includ
 
 | Feature | Status |
 |---|---|
-| Unsupported map keys/values / map binding adapters | Return `UnsupportedCMapType` / `UnsupportedCMapBindings` |
+| Unsupported map keys/values | Return `UnsupportedCMapType` |
 | User-supplied allocator for strings/sequences | Process-wide only — `zidl_cdr_set_allocator` sets one global `ZidlAllocator`; no per-type / per-reader / per-call override |
 | `@optional`: more than 64 members per struct | Returns `error.TooManyOptionalMembers` at codegen time |
 | `@optional`: `_set_` macro omitted for array-backed members | Use direct assignment + manual `_present` bit update |
@@ -406,7 +406,10 @@ unbounded), scalar aliases and enum/bitmask extensions. Ordinary mapped values
 include strings, arrays through typedefs, sequences, structs/unions and nested
 maps. Opaque/dynamic values and unsupported key families (including floating-point
 keys) still fail explicitly. Recursive named value types are checked without recursing forever.
-Map-bearing interface generation rejects these types with `UnsupportedCMapBindings`.
+With `--generate-interfaces`, maps pass as parameters and results the way
+sequences do: `in` as `const T *`, `out` and `inout` as `T *`, results by
+value. A Zig provider converts them to and from its hash maps
+(`test/integration/c_abi_maps/README.md`).
 
 XTypes 1.3 rules (14) and (16) encode primitive maps as count + key/value pairs.
 [OMG DDSXTY14-72](https://issues.omg.org/issues/DDSXTY14-72) corrects rule (15): a non-primitive XCDR2 map uses DHEADER + count + pairs.

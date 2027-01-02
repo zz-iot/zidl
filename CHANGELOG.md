@@ -47,6 +47,13 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   parameter or result of one didn't compile. A listener handler gets an `in`
   string, bounded or not, as a slice. See
   [`test/integration/c_abi_strings/README.md`](test/integration/c_abi_strings/README.md).
+- **C and Zig: maps cross the C ABI.** C generates interfaces for an IDL with
+  maps, passing them as it passes sequences; before, it refused the whole file
+  (`UnsupportedCMapBindings`). Zig converts its hash maps to and from C's
+  key/value entries through mirrors, for parameters, results, struct members
+  and union cases. Before, a union with a map case didn't compile, and a map
+  parameter or member crossed in Zig's layout (#211). See
+  [`test/integration/c_abi_maps/README.md`](test/integration/c_abi_maps/README.md).
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30
 

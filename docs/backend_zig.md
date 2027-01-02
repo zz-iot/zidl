@@ -405,6 +405,13 @@ allocated. A `@callback` handler's `out` and `inout` strings are the same
 slots. See
 [`test/integration/c_abi_strings/README.md`](../test/integration/c_abi_strings/README.md).
 
+A map, a hash map in Zig, crosses as C lays it out: a sequence of key/value
+entries. A map typedef gets a mirror `{Map}CAbi`, and each anonymous map type
+a file uses gets `ZidlMap{N}CAbi` at its top level, each over
+`{…}_zidlEntryCAbi`, the mirror of a native entry struct. Their converters
+are a struct mirror's; a key C repeats keeps its first value. See
+[`test/integration/c_abi_maps/README.md`](../test/integration/c_abi_maps/README.md).
+
 A struct or union whose Zig layout differs from the C header's crosses as a
 `{T}CAbi` mirror, laid out as `-b c` lays out `T`, with `{T}FromCAbi`,
 `{T}ToCAbi` and `{T}CAbiFree`; the exports convert at the call. A struct differs

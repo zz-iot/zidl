@@ -3024,6 +3024,68 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── Maps across the Zig C ABI (test/integration/c_abi_maps/README.md) ───
+    // The Zig mirrors against the translated C header, then a C program
+    // round-trips each map through a Zig provider's exported C API.
+    {
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C");
+        test_step.dependOn(maps_step);
+        const dir = "test/integration/c_abi_maps/";
+        const source = b.path(dir ++ "maps.idl");
+        const zig_gen = gens.run();
+        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const zig_dir = zig_gen.addOutputDirectoryArg("c-abi-maps-zig");
+        zig_gen.addFileArg(source);
+        const zig_module = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "maps.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const c_gen = gens.run();
+        c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const c_dir = c_gen.addOutputDirectoryArg("c-abi-maps-c");
+        c_gen.addFileArg(source);
+        const header = b.addTranslateC(.{
+            .root_source_file = c_dir.path(b, "maps.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        header.addIncludePath(b.path("packages/zidl-cdr/include"));
+        const layout_test = b.addTest(.{ .name = "zidl-c-abi-maps-layout", .root_module = b.createModule(.{
+            .root_source_file = b.path(dir ++ "layout.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "maps", .module = zig_module },
+                .{ .name = "maps_c", .module = header.createModule() },
+            },
+        }) });
+        linkCdr(layout_test.root_module, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(layout_test).step);
+
+        const provider = b.addLibrary(.{
+            .name = "zidl-c-abi-maps-provider",
+            .linkage = .static,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(dir ++ "provider.zig"),
+                .target = target,
+                .sanitize_thread = sanitize_thread,
+                .link_libc = true,
+                .imports = &.{ .{ .name = "maps", .module = zig_module }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+            }),
+        });
+        const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        consumer.addIncludePath(c_dir);
+        consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        consumer.linkLibrary(provider);
+        linkCdr(consumer, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-c", .root_module = consumer })).step);
+    }
+
     // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)
     // A Zig provider's exported C API, called from C and from C++'s
     // --cpp-generate-impl classes.

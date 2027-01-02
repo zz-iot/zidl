@@ -1,0 +1,15 @@
+// Maps an interface passes across the Zig C ABI (README.md): typedefs and
+// anonymous maps, as parameters, results, struct members and union cases.
+module Mp {
+    typedef map<string, string> Dict;
+    struct Person { string name; long age; };
+    typedef map<long, Person> People;
+    struct Holder { Dict d; People p; map<long, long> counts; };
+    union Choice switch (long) { case 1: Dict d; case 2: map<string, long> scores; default: long n; };
+
+    interface Echo {
+        Dict echo_dict(in Dict d, inout Dict io, out Dict o);
+        Holder echo_holder(in Holder h, inout Holder io, out Holder o);
+        Choice echo_choice(in Choice c, inout Choice io, out Choice o);
+    };
+};
