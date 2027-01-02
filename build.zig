@@ -3291,7 +3291,7 @@ pub fn build(b: *std.Build) void {
     // A Zig provider's exported C API passing handles inside struct members,
     // sequences, maps and union cases, checked against the C header.
     {
-        const ifaces_step = b.step("test-c-abi-interfaces", "Pass interface handles inside values through a Zig provider's C API from C, C++ and Java, checking the Zig mirrors against the C header");
+        const ifaces_step = b.step("test-c-abi-interfaces", "Pass interface handles inside values through a Zig provider's C API from all six bindings, checking the Zig mirrors against the C header");
         test_step.dependOn(ifaces_step);
         const dir = "test/integration/c_abi_interfaces/";
         const source = b.path(dir ++ "ifaces.idl");
@@ -3385,6 +3385,64 @@ pub fn build(b: *std.Build) void {
         const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-interfaces-cpp", .root_module = cpp_mod }));
         cpp_run.expectExitCode(0);
         ifaces_step.dependOn(&cpp_run.step);
+
+        // Rust's C-ABI binding over the same provider.
+        if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const rs_gen = gens.run();
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
+            const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-interfaces-rust");
+            rs_gen.addFileArg(source);
+            const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=ifaces", "-Aimproper_ctypes" });
+            rlib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            rlib.addFileArg(rs_dir.path(b, "ifaces.rs"));
+            rlib.addArg("-o");
+            const ifaces_rlib = rlib.addOutputFileArg("libifaces.rlib");
+            const bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            bin.addPrefixedFileArg("--extern=ifaces=", ifaces_rlib);
+            bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_provider.getEmittedBinDirectory());
+            bin.addArg("-lstatic:+whole-archive=zidl-c-abi-interfaces-provider");
+            // The provider frees through zidl-cdr's registered allocator.
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            bin.addArg("-lstatic=zidl_cdr");
+            bin.addArg("-lc");
+            bin.step.dependOn(&foreign_provider.step);
+            bin.step.dependOn(&foreign_cdr.step);
+            bin.addFileArg(b.path(dir ++ "test.rs"));
+            bin.addArg("-o");
+            const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_interfaces");
+            const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_interfaces");
+            run.addFileArg(rust_round_trip);
+            run.expectStdOutEqual("rust c_abi_interfaces: all checks passed\n");
+            ifaces_step.dependOn(&run.step);
+        };
+
+        // Python's: an abi3 extension holding the provider.
+        if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| if (findPythonIncludeDir(b, python)) |py_inc| {
+            const py_gen = gens.run();
+            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "--python-c-api-cdr-allocator", "-o" });
+            const py_dir = py_gen.addOutputDirectoryArg("c-abi-interfaces-python");
+            py_gen.addFileArg(source);
+            const ext_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "ifaces_py.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror", "-DZIDL_PY_EXPORT_RUNTIME" } });
+            ext_mod.addIncludePath(c_dir);
+            ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+            ext_mod.linkLibrary(foreign_provider);
+            linkCdr(ext_mod, foreign_cdr);
+            const ext_lib = b.addLibrary(.{ .name = "_ifaces_py", .linkage = .dynamic, .root_module = ext_mod });
+            ext_lib.linker_allow_shlib_undefined = true;
+            const stage = b.addWriteFiles();
+            _ = stage.addCopyFile(py_dir.path(b, "ifaces.py"), "ifaces.py");
+            _ = stage.addCopyFile(ext_lib.getEmittedBin(), "_ifaces_py.abi3.so");
+            const run = b.addSystemCommand(&.{ python, "-B" });
+            run.addFileArg(b.path(dir ++ "test.py"));
+            run.addDirectoryArg(stage.getDirectory());
+            run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run.expectStdOutEqual("python c_abi_interfaces: all checks passed\n");
+            ifaces_step.dependOn(&run.step);
+        };
 
         // Java's: the JNI bridge, linked with the provider and a shim that
         // hands Java the provider's handle.

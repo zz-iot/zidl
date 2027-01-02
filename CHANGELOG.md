@@ -26,6 +26,10 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   union cases, sequences, arrays and maps), which it refused before. They
   cross as handles, boxed and unboxed as a bare entity parameter is; `null`
   is the provider's nil. A listener inside a value is still refused.
+- **Python: an entity inside a value is upcast as a bare parameter is**
+  (through its `_as_handle`), so a derived object in a member, element or
+  map value declared as its base passes the base's handle, not its own.
+  Python's and Rust's entities inside values are now round-tripped by a test.
 - **C++: a union case holding an interface is constructed and destroyed as
   its `std::shared_ptr`**; before, its placement-new named the abstract class
   and did not compile. A header whose only map is a typedef's now includes
