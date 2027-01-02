@@ -111,6 +111,7 @@ public class MapsTest {
         }
 
         check(allocatorIsClean(), "C values left allocated");
-        System.out.println("java c_abi_maps: all checks passed");
+        // print, not println: the expected stdout ends in "\n" on Windows too.
+        System.out.print("java c_abi_maps: all checks passed\n");
     }
 }
