@@ -61,6 +61,7 @@ pub const ValueConv = struct {
             \\#include <cstdint>
             \\#include <cstdlib>
             \\#include <cstring>
+            \\#include <map>
             \\#include <new>
             \\#include <string>
             \\#include <type_traits>
@@ -96,6 +97,10 @@ pub const ValueConv = struct {
         self.used = true;
         switch (tr) {
             .sequence => |seq| try self.require(seq.element.*),
+            .map => |m| {
+                try self.require(m.key.*);
+                try self.require(m.value.*);
+            },
             .named => |td| switch (td) {
                 .typedef => |t| try self.require(t.type_ref),
                 .struct_ => |s| try self.requireStruct(s, s.qualified_name),
@@ -331,7 +336,7 @@ fn unsupportedPath(tr: ir.TypeRef, path: *[64]usize, depth: usize) ?[]const u8 {
             else => null,
         },
         .fixed_pt, .string, .wstring => return null,
-        .map => return "maps",
+        .map => |m| return unsupportedPath(m.key.*, path, depth) orelse unsupportedPath(m.value.*, path, depth),
         .sequence => |seq| return unsupportedPath(seq.element.*, path, depth),
         .named => |td| {
             const address = switch (td) {
@@ -420,6 +425,9 @@ const preamble_decls =
     \\template <class E, class Al, class S> auto zidl_c_to(const std::vector<E, Al> &v, S &c) -> decltype((void)c._buffer, (void)c._release);
     \\template <class S, class E, class Al> auto zidl_c_from(const S &c, std::vector<E, Al> &v) -> decltype((void)c._buffer, (void)c._release);
     \\template <class S> auto zidl_c_free(S &c) -> decltype((void)c._buffer, (void)c._release);
+    \\template <class K, class V, class Cmp, class Al, class S> auto zidl_c_to(const std::map<K, V, Cmp, Al> &v, S &c) -> decltype((void)c._buffer->key, (void)c._release);
+    \\template <class S, class K, class V, class Cmp, class Al> auto zidl_c_from(const S &c, std::map<K, V, Cmp, Al> &v) -> decltype((void)c._buffer->key, (void)c._release);
+    \\template <class E> auto zidl_c_free(E &e) -> decltype((void)e.key, (void)e.value);
     \\
     \\template <class T, class C> void zidl_c_ext_to(const ::zidl::external<T> &v, C *&c);
     \\template <class C, class T> void zidl_c_ext_from(C *const &c, ::zidl::external<T> &v);
@@ -588,6 +596,41 @@ const preamble_defs =
     \\    c._buffer = nullptr;
     \\    c._length = c._maximum = 0;
     \\    c._release = false;
+    \\}
+    \\
+    \\// A C map: a sequence of key/value entries. A key C repeats keeps its
+    \\// first value.
+    \\template <class K, class V, class Cmp, class Al, class S> auto zidl_c_to(const std::map<K, V, Cmp, Al> &v, S &c) -> decltype((void)c._buffer->key, (void)c._release) {
+    \\    typedef typename std::remove_pointer<decltype(c._buffer)>::type CE;
+    \\    c._buffer = nullptr;
+    \\    c._length = c._maximum = 0;
+    \\    c._release = false;
+    \\    if (v.empty()) return;
+    \\    if (v.size() > UINT32_MAX) zidl_c_oom();
+    \\    c._buffer = zidl_c_alloc<CE>(v.size());
+    \\    c._maximum = c._length = static_cast<uint32_t>(v.size());
+    \\    c._release = true;
+    \\    std::size_t i = 0;
+    \\    for (const auto &kv : v) {
+    \\        zidl_c_to(kv.first, c._buffer[i].key);
+    \\        zidl_c_to(kv.second, c._buffer[i].value);
+    \\        ++i;
+    \\    }
+    \\}
+    \\template <class S, class K, class V, class Cmp, class Al> auto zidl_c_from(const S &c, std::map<K, V, Cmp, Al> &v) -> decltype((void)c._buffer->key, (void)c._release) {
+    \\    v.clear();
+    \\    if (!c._buffer) return;
+    \\    for (uint32_t i = 0; i < c._length; ++i) {
+    \\        K k{};
+    \\        zidl_c_from(c._buffer[i].key, k);
+    \\        V e{};
+    \\        zidl_c_from(c._buffer[i].value, e);
+    \\        v.emplace(std::move(k), std::move(e));
+    \\    }
+    \\}
+    \\template <class E> auto zidl_c_free(E &e) -> decltype((void)e.key, (void)e.value) {
+    \\    zidl_c_free(e.key);
+    \\    zidl_c_free(e.value);
     \\}
     \\
     \\// An @external value: a C pointer, NULL when absent.

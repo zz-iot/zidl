@@ -228,6 +228,7 @@ pub fn generateSplitFiles(
         try gen.write("\n");
         try gen.emitCApiMirrorPreamble();
         try gen.emitItems(m.items);
+        try gen.emitAnonMapMirrors();
 
         try sources.ensureUnusedCapacity(alloc, 1);
         sources.appendAssumeCapacity(try content.toOwnedSlice(alloc));
@@ -273,6 +274,7 @@ pub fn generateSplitFiles(
         try gen.write("\n");
         try gen.emitCApiMirrorPreamble();
         try gen.emitItems(non_module.items);
+        try gen.emitAnonMapMirrors();
     } else if (module_names.items.len > 0) {
         try gen.write("\n");
     } else {
@@ -321,6 +323,10 @@ const Generator = struct {
     /// asks the same of a member's type more than once, so without it the
     /// walk is exponential in nesting depth.
     cleanup_memo: std.AutoHashMapUnmanaged(usize, bool) = .empty,
+    /// Anonymous map types that cross the C ABI, by Zig type: each gets a
+    /// mirror `ZidlMap{index}CAbi` at the end of the file
+    /// (`emitAnonMapMirrors`).
+    anon_maps: std.ArrayListUnmanaged(struct { zig: []u8, map: ir.TypeRef }) = .empty,
     /// Nesting depth of the collection (sequence/array/map) whose element code
     /// is being emitted; suffixes loop locals so nested loops never shadow.
     coll_depth: u8 = 0,
@@ -352,6 +358,8 @@ const Generator = struct {
         self.callback_structs.deinit(self.alloc);
         self.callback_unions.deinit(self.alloc);
         self.cleanup_memo.deinit(self.alloc);
+        for (self.anon_maps.items) |m| self.alloc.free(m.zig);
+        self.anon_maps.deinit(self.alloc);
         for (self.cabi_helpers.items) |h| self.alloc.free(h);
         self.cabi_helpers.deinit(self.alloc);
     }
@@ -459,6 +467,7 @@ const Generator = struct {
         try self.write("\n");
         try self.emitCApiMirrorPreamble();
         try self.emitItems(spec.items);
+        try self.emitAnonMapMirrors();
     }
 
     /// Shared by every `{Struct}CAbi` mirror this file emits (see
@@ -656,7 +665,7 @@ const Generator = struct {
             \\    if (E == [*:0]const u8) return zidlCAbiFreeAllocator().free(std.mem.span(v.*));
             \\    if (E == [*:0]const u16) return zidlCAbiFreeAllocator().free(std.mem.span(v.*));
             \\    switch (@typeInfo(E)) {
-            \\        .@"struct" => if (@hasDecl(E, "deinit")) v.deinit(zidlCAbiFreeAllocator()) else if (@hasField(E, "_buffer") and @hasField(E, "_release")) zidlCAbiSeqDeinit(v),
+            \\        .@"struct" => if (@hasDecl(E, "keys") and @hasDecl(E, "values")) zidl_bindings.deinitOwned(v, zidlCAbiFreeAllocator()) else if (@hasDecl(E, "deinit")) v.deinit(zidlCAbiFreeAllocator()) else if (@hasField(E, "_buffer") and @hasField(E, "_release")) zidlCAbiSeqDeinit(v),
             \\        .array => for (v) |*e| zidlCAbiDeinitValue(@TypeOf(e.*), e),
             \\        else => {},
             \\    }
@@ -2109,12 +2118,174 @@ const Generator = struct {
             try self.print("pub const {s}{s} = {s};\n\n", .{ pfx, t.name, arr_type });
         }
 
+        // A callback's struct can hold one without --zig-generate-c-api.
+        if ((self.opts.zig_generate_c_api or self.callback_structs.count() != 0 or self.callback_unions.count() != 0) and t.dimensions.len == 0 and t.type_ref == .map) {
+            try self.emitMapCApiMirror(t);
+        }
+
         if (self.opts.zig_generate_c_api and t.dimensions.len == 0 and
             t.type_ref == .sequence and isBinary128Scalar(t.type_ref.sequence.element.*))
         {
             const c_name = try self.cApiQualName(t.qualified_name, pfx);
             defer self.alloc.free(c_name);
             try self.emitBinary128SequenceFree(c_name);
+        }
+    }
+
+    /// `{Map}CAbi`, a map typedef as C lays it out: a sequence of key/value
+    /// entries (`{Map}_zidlEntryCAbi`, the mirror of a native entry struct
+    /// emitted for it), with the converters a struct's mirror has and the
+    /// `_free` export the C header declares. A key the C entries repeat keeps
+    /// its first value. As in the other converters, allocation failure drops
+    /// what it couldn't copy.
+    fn emitMapCApiMirror(self: *Generator, t: *const ir.Typedef) !void {
+        const name = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.opts.type_prefix, t.name });
+        defer self.alloc.free(name);
+        try self.emitMapMirror(name, t.name, t.qualified_name, t.type_ref, "");
+        if (!self.opts.zig_generate_c_api) return;
+        const c_name = try self.cApiQualName(t.qualified_name, self.opts.type_prefix);
+        defer self.alloc.free(c_name);
+        try self.ind();
+        try self.print("pub export fn {s}_free(v: *{s}CAbi) callconv(.c) void {{ {s}CAbiFree(v); }}\n\n", .{ c_name, name, name });
+    }
+
+    /// The mirror name of anonymous map type `tr`, registering it for
+    /// `emitAnonMapMirrors` (caller owns the name).
+    fn anonMapMirrorName(self: *Generator, tr: ir.TypeRef) ![]u8 {
+        const zig = try self.typeRefToZig(tr);
+        for (self.anon_maps.items, 0..) |m, i| if (std.mem.eql(u8, m.zig, zig)) {
+            self.alloc.free(zig);
+            return std.fmt.allocPrint(self.alloc, "ZidlMap{d}CAbi", .{i});
+        };
+        errdefer self.alloc.free(zig);
+        try self.anon_maps.append(self.alloc, .{ .zig = zig, .map = tr });
+        return std.fmt.allocPrint(self.alloc, "ZidlMap{d}CAbi", .{self.anon_maps.items.len - 1});
+    }
+
+    /// Each anonymous map's mirror, at the file's top level (Zig resolves
+    /// names in any order); emitting one can register another, nested in it.
+    fn emitAnonMapMirrors(self: *Generator) !void {
+        var i: usize = 0;
+        while (i < self.anon_maps.items.len) : (i += 1) {
+            const name = try std.fmt.allocPrint(self.alloc, "ZidlMap{d}", .{i});
+            defer self.alloc.free(name);
+            const native = try self.alloc.dupe(u8, self.anon_maps.items[i].zig);
+            defer self.alloc.free(native);
+            try self.emitMapMirror(name, name, name, self.anon_maps.items[i].map, native);
+        }
+    }
+
+    /// `{name}CAbi` and its converters for map type `tr` (see
+    /// `emitMapCApiMirror`). The native type is `name` itself, or `native`
+    /// when given (an anonymous map's Zig type).
+    fn emitMapMirror(self: *Generator, name: []const u8, base: []const u8, qualified: []const u8, tr: ir.TypeRef, native_override: []const u8) !void {
+        const map = tr.map;
+        const pfx = self.opts.type_prefix;
+        const native = if (native_override.len != 0) native_override else name;
+        const entry_base = try std.fmt.allocPrint(self.alloc, "{s}_zidlEntry", .{base});
+        defer self.alloc.free(entry_base);
+        const entry_qual = try std.fmt.allocPrint(self.alloc, "{s}_zidlEntry", .{qualified});
+        defer self.alloc.free(entry_qual);
+        const span: ast.Span = undefined;
+        const members = [_]ir.StructMember{
+            .{ .name = "key", .span = span, .type_ref = map.key.*, .dimensions = &.{}, .annotations = .{} },
+            .{ .name = "value", .span = span, .type_ref = map.value.*, .dimensions = &.{}, .annotations = .{} },
+        };
+        const entry: ir.Struct = .{ .name = entry_base, .qualified_name = entry_qual, .span = span, .members = &members, .annotations = .{} };
+
+        // The native entry: plain fields, moved into and out of the map.
+        try self.ind();
+        try self.print("pub const {s}{s} = struct {{\n", .{ pfx, entry_base });
+        for (members) |m| {
+            const zt = try self.typeRefToZig(m.type_ref);
+            defer self.alloc.free(zt);
+            const dv = try self.defaultForTypeRef(m.type_ref);
+            defer self.alloc.free(dv);
+            try self.ind();
+            try self.print("    {s}: {s} = {s},\n", .{ m.name, zt, dv });
+        }
+        try self.ind();
+        try self.write("};\n\n");
+        try self.emitStructCApiMirror(&entry);
+
+        const e = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ pfx, entry_base });
+        defer self.alloc.free(e);
+        try self.ind();
+        try self.print("pub const {s}CAbi = extern struct {{\n", .{name});
+        try self.ind();
+        try self.write("    _maximum: u32 = 0,\n");
+        try self.ind();
+        try self.write("    _length: u32 = 0,\n");
+        try self.ind();
+        try self.print("    _buffer: ?[*]{s}CAbi = null,\n", .{e});
+        try self.ind();
+        try self.write("    _release: bool = false,\n");
+        try self.ind();
+        try self.write("};\n\n");
+
+        const lines_from = [_][]const u8{
+            "pub fn {0s}FromCAbi(c: *const {0s}CAbi) {2s} {{",
+            "    const _a = zidlCAbiFreeAllocator();",
+            "    var out: {2s} = .{{}};",
+            "    const _b = c._buffer orelse return out;",
+            "    for (_b[0..c._length]) |*_c| {{",
+            "        var _e = {1s}FromCAbi(_c);",
+            "        const _slot = out.getOrPut(_a, _e.key) catch null;",
+            "        if (_slot == null or _slot.?.found_existing) {{",
+            "            zidl_bindings.deinitOwned(&_e.key, _a);",
+            "            zidl_bindings.deinitOwned(&_e.value, _a);",
+            "            continue;",
+            "        }}",
+            "        _slot.?.value_ptr.* = _e.value;",
+            "    }}",
+            "    return out;",
+            "}}",
+            "",
+            "pub fn {0s}ToCAbi(v: *const {2s}, out: *{0s}CAbi) void {{",
+            "    {0s}CAbiFree(out);",
+            "    if (v.count() == 0) return;",
+            "    const _b = zidlCAbiFreeAllocator().alloc({1s}CAbi, v.count()) catch return;",
+            "    for (v.keys(), v.values(), _b) |_k, _v, *_c| {{",
+            "        _c.* = .{{}};",
+            "        const _e: {1s} = .{{ .key = _k, .value = _v }};",
+            "        {1s}ToCAbi(&_e, _c);",
+            "    }}",
+            "    out.* = .{{ ._maximum = @intCast(_b.len), ._length = @intCast(_b.len), ._buffer = _b.ptr, ._release = true }};",
+            "}}",
+            "",
+            "pub fn {0s}CAbiFree(out: *{0s}CAbi) void {{",
+            "    zidlCAbiSeqFree(out, {1s}CAbiFree);",
+            "}}",
+            "",
+        };
+        for (lines_from) |line| {
+            if (line.len != 0) try self.ind();
+            try self.printRuntime(line, name, e, native);
+            try self.write("\n");
+        }
+    }
+
+    /// Writes `line` with `{0s}`, `{1s}` and `{2s}` replaced by `a`, `b`
+    /// and `c`, and `{{` and `}}` by single braces.
+    fn printRuntime(self: *Generator, line: []const u8, a: []const u8, b: []const u8, c: []const u8) !void {
+        var i: usize = 0;
+        while (i < line.len) {
+            if (std.mem.startsWith(u8, line[i..], "{0s}")) {
+                try self.write(a);
+                i += 4;
+            } else if (std.mem.startsWith(u8, line[i..], "{1s}")) {
+                try self.write(b);
+                i += 4;
+            } else if (std.mem.startsWith(u8, line[i..], "{2s}")) {
+                try self.write(c);
+                i += 4;
+            } else if (std.mem.startsWith(u8, line[i..], "{{") or std.mem.startsWith(u8, line[i..], "}}")) {
+                try self.write(line[i .. i + 1]);
+                i += 2;
+            } else {
+                try self.write(line[i .. i + 1]);
+                i += 1;
+            }
         }
     }
 
@@ -2733,9 +2904,11 @@ const Generator = struct {
                 .struct_ => |st| if (!structCApiLayoutDiffers(st)) return null,
                 // No Zig union has C's layout.
                 .union_ => {},
-                .typedef => |t| if (t.dimensions.len == 0) return self.cApiMirrorTypeName(t.type_ref) else return null,
+                // A map typedef's mirror is its own (`emitMapCApiMirror`).
+                .typedef => |t| if (t.dimensions.len != 0) return null else if (t.type_ref != .map) return self.cApiMirrorTypeName(t.type_ref),
                 else => return null,
             },
+            .map => return try self.anonMapMirrorName(tr),
             else => return null,
         }
         const base = try self.typeRefToZig(tr);
@@ -2766,14 +2939,23 @@ const Generator = struct {
     /// calling one would be a compile error, not a no-op.
     fn cApiMirrorInternalNeedsDeinit(self: *Generator, tr: ir.TypeRef) !bool {
         return switch (tr) {
+            // The export builds a native map from the C entries.
+            .map => true,
             .named => |td| switch (td) {
                 .struct_ => |st| self.structNeedsCleanup(st),
                 .union_ => |un| self.unionNeedsCleanup(un),
-                .typedef => |t| if (t.dimensions.len == 0) self.cApiMirrorInternalNeedsDeinit(t.type_ref) else false,
+                .typedef => |t| if (t.dimensions.len == 0) t.type_ref == .map or try self.cApiMirrorInternalNeedsDeinit(t.type_ref) else false,
                 else => false,
             },
             else => false,
         };
+    }
+
+    /// Frees native value `value` of type `tr` with `alloc`: a map's keys and
+    /// values too (`zidl_bindings.deinitOwned`), not only its storage.
+    fn nativeDeinitStmt(self: *Generator, tr: ir.TypeRef, value: []const u8, alloc: []const u8) ![]u8 {
+        if (resolveAlias(tr) == .map) return std.fmt.allocPrint(self.alloc, "zidl_bindings.deinitOwned(&{s}, {s});", .{ value, alloc });
+        return std.fmt.allocPrint(self.alloc, "{s}.deinit({s});", .{ value, alloc });
     }
 
     /// A bounded sequence's C element type (caller owns `elem`): its
@@ -4099,8 +4281,12 @@ const Generator = struct {
                     try self.print("                {s} __mir_{s}: {s} = {s}FromCAbi(_{s});\n", .{ kw, p.name, inner, conv, p.name });
                 }
                 if (needs_deinit) {
+                    const v = try std.fmt.allocPrint(self.alloc, "__mir_{s}", .{p.name});
+                    defer self.alloc.free(v);
+                    const stmt = try self.nativeDeinitStmt(p.type_ref, v, "zidlCAbiFreeAllocator()");
+                    defer self.alloc.free(stmt);
                     try self.ind();
-                    try self.print("                defer __mir_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
+                    try self.print("                defer {s}\n", .{stmt});
                 }
             }
             for (op.params) |p| {
@@ -4432,7 +4618,11 @@ const Generator = struct {
                 // allocation via `{Type}FromCAbi` (see
                 // emitCApiMirrorFromCAbiField, also routed through
                 // zidlCAbiFreeAllocator() now).
-                try self.print("    defer _mir_{s}.deinit(zidlCAbiFreeAllocator());\n", .{p.name});
+                const v = try std.fmt.allocPrint(self.alloc, "_mir_{s}", .{p.name});
+                defer self.alloc.free(v);
+                const stmt = try self.nativeDeinitStmt(p.type_ref, v, "zidlCAbiFreeAllocator()");
+                defer self.alloc.free(stmt);
+                try self.print("    defer {s}\n", .{stmt});
             }
         }
 
@@ -4675,7 +4865,9 @@ const Generator = struct {
                 // function's own test) -- found by design-review reading,
                 // not a crash report -- but the generator must still be
                 // correct for one that does.
-                try self.write("    _r.deinit(_self.vtable.get_allocator(_self.ptr));\n");
+                const stmt = try self.nativeDeinitStmt(op.return_type.?, "_r", "_self.vtable.get_allocator(_self.ptr)");
+                defer self.alloc.free(stmt);
+                try self.print("    {s}\n", .{stmt});
             }
             try self.ind();
             try self.write("    return _mir_ret;\n");
@@ -5178,10 +5370,9 @@ const Generator = struct {
                     };
                 },
             },
-            .sequence => blk: {
-                // Sequences: pass by pointer.  The Zig sequence type is not C-ABI
-                // compatible internally, but a pointer to it is always pointer-sized.
-                // Phase 3b will introduce proper C sequence struct conversion.
+            // Sequences and maps: by pointer, as their typedefs are (and as
+            // the export passes its native copy).
+            .sequence, .map => blk: {
                 const zig = try self.typeRefToZig(tr);
                 defer self.alloc.free(zig);
                 break :blk switch (mode) {
@@ -10746,6 +10937,8 @@ const CLayoutWalk = struct {
             .string, .wstring => true,
             .base => |b| b == .long_double,
             .sequence => |seq| seq.bound != null or self.elementDiffers(seq.element.*),
+            // A hash map in Zig; C holds a sequence of key/value entries.
+            .map => true,
             .named => |td| switch (td) {
                 .struct_ => |s| self.structDiffers(s),
                 .union_ => true,

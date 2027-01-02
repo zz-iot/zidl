@@ -117,8 +117,6 @@ pub fn generateHeader(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (itemsHaveMaps(spec.items) and opts.generate_interfaces) return error.UnsupportedCMapBindings;
-
     if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = Generator{
         .alloc = alloc,
@@ -152,47 +150,6 @@ pub fn generateHeader(
     gen.local_composites = .empty;
     try gen.collectLocalComposites(spec.items);
     try gen.emitHeader(spec);
-}
-
-/// Returns true if any type reference anywhere in the spec is a map<K,V>.
-/// Used to reject unimplemented map binding adapters with a clear error.
-fn itemsHaveMaps(items: []const ir.ModuleItem) bool {
-    for (items) |item| switch (item) {
-        .module => |m| if (itemsHaveMaps(m.items)) return true,
-        .type_decl => |td| if (tdHasMap(td)) return true,
-        .const_ => {},
-    };
-    return false;
-}
-
-fn tdHasMap(td: ir.TypeDecl) bool {
-    switch (td) {
-        .struct_ => |s| for (s.members) |m| if (typeRefHasMap(m.type_ref)) return true,
-        .union_ => |u| for (u.cases) |c| if (typeRefHasMap(c.type_ref)) return true,
-        .exception => |e| return tdHasMap(.{ .struct_ = e.as_struct }),
-        .typedef => |t| return typeRefHasMap(t.type_ref),
-        .interface => |iface| {
-            for (iface.operations) |op| {
-                if (op.return_type) |tr| if (typeRefHasMap(tr)) return true;
-                for (op.params) |param| if (typeRefHasMap(param.type_ref)) return true;
-            }
-            for (iface.attributes) |attr| if (typeRefHasMap(attr.type_ref)) return true;
-        },
-        else => {},
-    }
-    return false;
-}
-
-fn typeRefHasMap(tr: ir.TypeRef) bool {
-    return switch (tr) {
-        .map => true,
-        .sequence => |s| typeRefHasMap(s.element.*),
-        .named => |td| switch (td) {
-            .typedef => |t| typeRefHasMap(t.type_ref),
-            else => false,
-        },
-        else => false,
-    };
 }
 
 // ── Generator (private implementation) ───────────────────────────────────────
@@ -2268,8 +2225,6 @@ pub fn generateCdrSource(
     opts: interface.Options,
     out: *std.ArrayList(u8),
 ) !void {
-    if (itemsHaveMaps(spec.items) and opts.generate_interfaces) return error.UnsupportedCMapBindings;
-
     if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     var gen = CdrGenerator{
         .alloc = alloc,
@@ -5970,8 +5925,6 @@ pub fn generateSplitFiles(
     spec: *const ir.Spec,
     opts: interface.Options,
 ) !void {
-    if (itemsHaveMaps(spec.items) and opts.generate_interfaces) return error.UnsupportedCMapBindings;
-
     if (!opts.no_typesupport) try @import("codec_validation.zig").validateWithOptions(alloc, spec, .{ .reject_long_double = false });
     // Collect all named type declarations in source order.
     var type_decls = std.ArrayListUnmanaged(ir.TypeDecl).empty;

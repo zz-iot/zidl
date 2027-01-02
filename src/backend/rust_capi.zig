@@ -343,7 +343,8 @@ const FfiGen = struct {
         return switch (tr) {
             .base => |b| !isOpaqueBase(b),
             .string, .wstring => true,
-            .fixed_pt, .map => false,
+            .fixed_pt => false,
+            .map => |m| isCAbiTypeSupported(m.key.*, path) and isCAbiTypeSupported(m.value.*, path),
             .sequence => |seq| isCAbiTypeSupported(seq.element.*, path),
             .named => |td| switch (td) {
                 .struct_ => |st| isCAbiStructSupported(st, path),
@@ -390,7 +391,7 @@ const FfiGen = struct {
                 .struct_ => |s| {
                     // Emit C mirrors for supported standalone data structs so downstream
                     // files using `--rust-import-module` can import `C_<Struct>` / helpers.
-                    // Unsupported structs (e.g., containing a map or bitset) are skipped
+                    // Unsupported structs (e.g., containing a fixed-point number or bitset) are skipped
                     // here and rejected with error.UnsupportedRustCAbiType if any interface
                     // actually references them.
                     var path: SupportPath = .{};
@@ -464,6 +465,10 @@ const FfiGen = struct {
         switch (resolved) {
             .base => |b| if (isOpaqueBase(b)) try self.opts.unsupportedMember("Rust", owner, what, "the C ABI does not pass any, Object or ValueBase yet", error.UnsupportedRustCAbiType),
             .sequence => |seq| try self.rejectOpaque(seq.element.*, owner, what),
+            .map => |m| {
+                try self.rejectOpaque(m.key.*, owner, what);
+                try self.rejectOpaque(m.value.*, owner, what);
+            },
             else => {},
         }
     }
@@ -505,7 +510,11 @@ const FfiGen = struct {
         switch (tr) {
             .base => {},
             .string, .wstring => {},
-            .fixed_pt, .map => return error.UnsupportedRustCAbiType,
+            .fixed_pt => return error.UnsupportedRustCAbiType,
+            .map => |m| {
+                try self.collectTypeRefDeps(m.key.*);
+                try self.collectTypeRefDeps(m.value.*);
+            },
             .sequence => |seq| try self.collectTypeRefDeps(seq.element.*),
             .named => |td| switch (td) {
                 .struct_ => |s| try self.addStruct(s),
@@ -571,7 +580,14 @@ const FfiGen = struct {
                 std.fmt.allocPrint(self.alloc, "[u16; {d}]", .{n + 1})
             else
                 self.alloc.dupe(u8, "*mut u16"),
-            .fixed_pt, .map => error.UnsupportedRustCAbiType,
+            .fixed_pt => error.UnsupportedRustCAbiType,
+            .map => |m| blk: {
+                const k = try self.cTypeForTypeRef(m.key.*, &.{});
+                defer self.alloc.free(k);
+                const v = try self.cTypeForTypeRef(m.value.*, &.{});
+                defer self.alloc.free(v);
+                break :blk std.fmt.allocPrint(self.alloc, "{s}CSeq<{s}CMapEntry<{s}, {s}>>", .{ self.ffi_prefix, self.ffi_prefix, k, v });
+            },
             .sequence => |seq| blk: {
                 const elem = try self.cTypeForTypeRef(seq.element.*, &.{});
                 defer self.alloc.free(elem);
@@ -665,6 +681,14 @@ const FfiGen = struct {
             \\        pub const fn empty() -> Self {
             \\            Self { _maximum: 0, _length: 0, _buffer: ::core::ptr::null_mut(), _release: false }
             \\        }
+            \\    }
+            \\
+            \\    /// An entry of a C map, which is a `CSeq` of them.
+            \\    #[repr(C)]
+            \\    #[derive(Copy, Clone, Debug)]
+            \\    pub struct CMapEntry<K, V> {
+            \\        pub key: K,
+            \\        pub value: V,
             \\    }
             \\
             \\    /// C's `ZidlFloat128`: binary128, most significant byte first.
@@ -1764,6 +1788,42 @@ const FfiGen = struct {
                 try self.print("{s}}}\n", .{inner_pad});
                 try self.print("{s}}}\n", .{pad});
             },
+            .map => |m| {
+                const elem_cty = try self.cTypeNoDims(resolved);
+                defer self.alloc.free(elem_cty);
+                // `CSeq<CMapEntry<K, V>>`: the entry type is its parameter.
+                const entry_cty = elem_cty[std.mem.indexOfScalar(u8, elem_cty, '<').? + 1 .. elem_cty.len - 1];
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                try self.print("{s}{{\n", .{pad});
+                try self.print("{s}let _n{d} = {s}.len();\n", .{ inner_pad, id, src });
+                try self.print("{s}if _n{d} > (u32::MAX as usize) {{ return ::core::result::Result::Err(()); }}\n", .{ inner_pad, id });
+                try self.print("{s}let _bytes{d} = _n{d}.checked_mul(::core::mem::size_of::<{s}>()).ok_or(())?;\n", .{ inner_pad, id, id, entry_cty });
+                try self.print("{s}let _buf{d} = if _n{d} > 0 {{\n", .{ inner_pad, id, id });
+                try self.print("{s}    let _p{d} = {s}c_alloc(_bytes{d}) as *mut {s};\n", .{ inner_pad, id, fp, id, entry_cty });
+                try self.print("{s}    if _p{d}.is_null() {{ return ::core::result::Result::Err(()); }}\n", .{ inner_pad, id });
+                try self.print("{s}    _p{d}\n", .{ inner_pad, id });
+                try self.print("{s}}} else {{ ::core::ptr::null_mut() }};\n", .{inner_pad});
+                try self.print("{s}{s} = {s}CSeq {{ _maximum: _n{d} as u32, _length: 0, _buffer: _buf{d}, _release: _n{d} > 0 }};\n", .{ inner_pad, dst, fp, id, id, id });
+                try self.print("{s}for (_si{d}, (_k{d}, _v{d})) in {s}.iter().enumerate() {{\n", .{ inner_pad, id, id, id, src });
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(body_pad);
+                const key_dst = try std.fmt.allocPrint(self.alloc, "(*_buf{d}.add(_si{d})).key", .{ id, id });
+                defer self.alloc.free(key_dst);
+                const value_dst = try std.fmt.allocPrint(self.alloc, "(*_buf{d}.add(_si{d})).value", .{ id, id });
+                defer self.alloc.free(value_dst);
+                const key_src = try std.fmt.allocPrint(self.alloc, "(*_k{d})", .{id});
+                defer self.alloc.free(key_src);
+                const value_src = try std.fmt.allocPrint(self.alloc, "(*_v{d})", .{id});
+                defer self.alloc.free(value_src);
+                try self.print("{s}::core::ptr::write(_buf{d}.add(_si{d}), ::core::mem::zeroed());\n", .{ body_pad, id, id });
+                try self.print("{s}{s}._length = (_si{d} + 1) as u32;\n", .{ body_pad, dst, id });
+                try self.emitAssignToC(m.key.*, &.{}, key_dst, key_src, body_pad);
+                try self.emitAssignToC(m.value.*, &.{}, value_dst, value_src, body_pad);
+                try self.print("{s}}}\n", .{inner_pad});
+                try self.print("{s}}}\n", .{pad});
+            },
             .named => |td| switch (td) {
                 .typedef => |t| try self.emitAssignToC(t.type_ref, t.dimensions, dst, src, pad),
                 .enum_ => try self.print("{s}{s} = {s}.as_raw();\n", .{ pad, dst, src }),
@@ -1871,6 +1931,35 @@ const FfiGen = struct {
                 try self.print("{s}_sv{d}\n", .{ inner_pad, id });
                 try self.print("{s}}};\n", .{pad});
             },
+            .map => |m| {
+                // A key C repeats keeps its first value.
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(body_pad);
+                const elem_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{body_pad});
+                defer self.alloc.free(elem_pad);
+                const key_src = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_si{d})).key", .{ src, id });
+                defer self.alloc.free(key_src);
+                const value_src = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_si{d})).value", .{ src, id });
+                defer self.alloc.free(value_src);
+                const key_name = try std.fmt.allocPrint(self.alloc, "_mk{d}", .{id});
+                defer self.alloc.free(key_name);
+                const value_name = try std.fmt.allocPrint(self.alloc, "_mv{d}", .{id});
+                defer self.alloc.free(value_name);
+                try self.print("{s}{s}{s} = {{\n", .{ pad, kw, dst });
+                try self.print("{s}let mut _sm{d} = ::std::collections::BTreeMap::new();\n", .{ inner_pad, id });
+                try self.print("{s}if !{s}._buffer.is_null() && {s}._length > 0 {{\n", .{ inner_pad, src, src });
+                try self.print("{s}for _si{d} in 0..({s}._length as usize) {{\n", .{ body_pad, id, src });
+                try self.emitAssignFromC(m.key.*, &.{}, key_name, key_src, elem_pad, true);
+                try self.emitAssignFromC(m.value.*, &.{}, value_name, value_src, elem_pad, true);
+                try self.print("{s}_sm{d}.entry({s}).or_insert({s});\n", .{ elem_pad, id, key_name, value_name });
+                try self.print("{s}}}\n", .{body_pad});
+                try self.print("{s}}}\n", .{inner_pad});
+                try self.print("{s}_sm{d}\n", .{ inner_pad, id });
+                try self.print("{s}}};\n", .{pad});
+            },
             .named => |td| switch (td) {
                 .typedef => |t| try self.emitAssignFromC(t.type_ref, t.dimensions, dst, src, pad, declare_let),
                 .enum_ => |e| {
@@ -1959,6 +2048,34 @@ const FfiGen = struct {
                 try self.print("{s}{s}._release = false;\n", .{ inner_pad, expr });
                 try self.print("{s}}}\n", .{pad});
             },
+            .map => |m| {
+                const elem_cty = try self.cTypeNoDims(resolved);
+                defer self.alloc.free(elem_cty);
+                const entry_cty = elem_cty[std.mem.indexOfScalar(u8, elem_cty, '<').? + 1 .. elem_cty.len - 1];
+                const id = self.nextId();
+                const inner_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{pad});
+                defer self.alloc.free(inner_pad);
+                const body_pad = try std.fmt.allocPrint(self.alloc, "{s}    ", .{inner_pad});
+                defer self.alloc.free(body_pad);
+                const key = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_fsi{d})).key", .{ expr, id });
+                defer self.alloc.free(key);
+                const value = try std.fmt.allocPrint(self.alloc, "(*{s}._buffer.add(_fsi{d})).value", .{ expr, id });
+                defer self.alloc.free(value);
+                try self.print("{s}if !{s}._buffer.is_null() && {s}._release {{\n", .{ pad, expr, expr });
+                if (cValueNeedsFree(m.key.*) or cValueNeedsFree(m.value.*)) {
+                    try self.print("{s}for _fsi{d} in 0..({s}._length as usize) {{\n", .{ inner_pad, id, expr });
+                    try self.emitFreeCValue(m.key.*, &.{}, key, body_pad);
+                    try self.emitFreeCValue(m.value.*, &.{}, value, body_pad);
+                    try self.print("{s}}}\n", .{inner_pad});
+                }
+                try self.print("{s}let _cap{d} = ({s}._maximum as usize).max({s}._length as usize);\n", .{ inner_pad, id, expr, expr });
+                try self.print("{s}{s}c_free({s}._buffer as *mut ::core::ffi::c_void, _cap{d} * ::core::mem::size_of::<{s}>());\n", .{ inner_pad, fp, expr, id, entry_cty });
+                try self.print("{s}{s}._buffer = ::core::ptr::null_mut();\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._length = 0;\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._maximum = 0;\n", .{ inner_pad, expr });
+                try self.print("{s}{s}._release = false;\n", .{ inner_pad, expr });
+                try self.print("{s}}}\n", .{pad});
+            },
             .named => |td| switch (td) {
                 .typedef => |t| try self.emitFreeCValue(t.type_ref, t.dimensions, expr, pad),
                 .struct_ => |s| {
@@ -1981,7 +2098,7 @@ const FfiGen = struct {
         return switch (cdr_skip.resolveAlias(tr)) {
             .string => |b| b == null,
             .wstring => |b| b == null,
-            .sequence => true,
+            .sequence, .map => true,
             .named => |td| switch (td) {
                 .typedef => |t| cValueNeedsFree(t.type_ref),
                 .struct_ => |s| blk: {
@@ -2096,12 +2213,13 @@ const FfiGen = struct {
                             try self.print("            let _a{d} = _p{d};\n", .{ idx, idx });
                         }
                     },
-                    .sequence => {
+                    .sequence, .map => {
                         const rty = try self.rustTypeFromFfi(p.type_ref, &.{});
                         defer self.alloc.free(rty);
                         const src_expr = try std.fmt.allocPrint(self.alloc, "(*_p{d})", .{idx});
                         defer self.alloc.free(src_expr);
-                        try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::std::vec::Vec::new() }} else {{\n", .{ idx, rty, idx });
+                        // Empty for either collection: a Vec or a BTreeMap.
+                        try self.print("            let _a{d}: {s} = if _p{d}.is_null() {{ ::core::default::Default::default() }} else {{\n", .{ idx, rty, idx });
                         try self.emitAssignFromC(p.type_ref, &.{}, "_tmp", src_expr, "                ", true);
                         try self.write("                _tmp\n            };\n");
                     },
@@ -2900,7 +3018,7 @@ const Writer = struct {
                         }
                     },
                 },
-                .sequence => {
+                .sequence, .map => {
                     const cty = try marshal.cTypeForTypeRef(p.type_ref, &.{});
                     defer self.alloc.free(cty);
                     try self.printI("let mut _cp{d}: {s} = {s}::CSeq::empty();\n", .{ idx, cty, ffi });
@@ -2960,7 +3078,7 @@ const Writer = struct {
                             try self.printI("_cp{d} = {s}::wstring_to_c_checked({s})?;\n", .{ idx, ffi, pname });
                         }
                     },
-                    .sequence => {
+                    .sequence, .map => {
                         const dst = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                         defer self.alloc.free(dst);
                         const src = try std.fmt.allocPrint(self.alloc, "(*{s})", .{pname});
@@ -2998,7 +3116,7 @@ const Writer = struct {
                             has_err_cleanup = true;
                             break;
                         },
-                        .sequence => {
+                        .sequence, .map => {
                             has_err_cleanup = true;
                             break;
                         },
@@ -3039,7 +3157,7 @@ const Writer = struct {
                                 try self.printI("{s}::c_free_wstr(_cp{d});\n", .{ ffi, idx });
                             }
                         },
-                        .sequence => {
+                        .sequence, .map => {
                             const expr = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                             defer self.alloc.free(expr);
                             try marshal.emitFreeCValue(p.type_ref, &.{}, expr, err_pad);
@@ -3164,7 +3282,7 @@ const Writer = struct {
                         }
                     },
                 },
-                .sequence => {
+                .sequence, .map => {
                     const src = try std.fmt.allocPrint(self.alloc, "_cp{d}", .{idx});
                     defer self.alloc.free(src);
                     if (p.mode != .in_) {
@@ -3270,7 +3388,7 @@ const Writer = struct {
             } else {
                 try self.writeI("_raw_ret\n");
             },
-            .sequence => {
+            .sequence, .map => {
                 try self.writeI("let mut _ret_c = _raw_ret;\n");
                 try self.writeI("let _ret_rs = unsafe {\n");
                 self.depth += 1;

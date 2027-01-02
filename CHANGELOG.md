@@ -47,6 +47,23 @@ Versions are the `vX.Y.Z-zig.A.B.C` release tags, where `A.B.C` is the Zig versi
   parameter or result of one didn't compile. A listener handler gets an `in`
   string, bounded or not, as a slice. See
   [`test/integration/c_abi_strings/README.md`](test/integration/c_abi_strings/README.md).
+- **C and Zig: maps cross the C ABI.** C generates interfaces for an IDL with
+  maps, passing them as it passes sequences; before, it refused the whole file
+  (`UnsupportedCMapBindings`). Zig converts its hash maps to and from C's
+  key/value entries through mirrors, for parameters, results, struct members
+  and union cases. Before, a union with a map case didn't compile, and a map
+  parameter or member crossed in Zig's layout (#211). C++'s
+  `--cpp-generate-impl` classes and Rust's, Python's and Java's
+  `--generate-interfaces` bindings pass them too; Rust, Python and Java
+  refused them before. Java passes a map parameter or result through a
+  typedef, as it does a sequence, and its impl classes now spell a map
+  parameter's key and value types. An anonymous map parameter or result
+  works too: Zig passes an `in` one by pointer, as a typedef's, and frees
+  the native copies its export makes. Python now
+  frees a sequence typedef result, and an anonymous map result, too, and with `--python-c-api-cdr-allocator`
+  includes `zidl_cdr.h` itself: before, the extension didn't compile unless
+  the IDL's own header included it. See
+  [`test/integration/c_abi_maps/README.md`](test/integration/c_abi_maps/README.md).
 
 ## v0.6.10-zig.0.17.1 — 2026-12-30
 

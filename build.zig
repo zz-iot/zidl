@@ -3024,6 +3024,269 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ── Maps across the Zig C ABI (test/integration/c_abi_maps/README.md) ───
+    // The Zig mirrors against the translated C header, then a C program
+    // round-trips each map through a Zig provider's exported C API.
+    {
+        const maps_step = b.step("test-c-abi-maps", "Check the Zig C ABI's map mirrors against the C header, and round-trip maps through a Zig provider from C, C++, Rust, Python and Java");
+        test_step.dependOn(maps_step);
+        const dir = "test/integration/c_abi_maps/";
+        const source = b.path(dir ++ "maps.idl");
+        const zig_gen = gens.run();
+        zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const zig_dir = zig_gen.addOutputDirectoryArg("c-abi-maps-zig");
+        zig_gen.addFileArg(source);
+        const zig_module = b.createModule(.{
+            .root_source_file = zig_dir.path(b, "maps.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .imports = &.{ .{ .name = "zidl_cdr", .module = runtimes.codec }, .{ .name = "zidl_bindings", .module = runtimes.bindings } },
+        });
+        const c_gen = gens.run();
+        c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const c_dir = c_gen.addOutputDirectoryArg("c-abi-maps-c");
+        c_gen.addFileArg(source);
+        const header = b.addTranslateC(.{
+            .root_source_file = c_dir.path(b, "maps.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        header.addIncludePath(b.path("packages/zidl-cdr/include"));
+        const layout_test = b.addTest(.{ .name = "zidl-c-abi-maps-layout", .root_module = b.createModule(.{
+            .root_source_file = b.path(dir ++ "layout.zig"),
+            .target = target,
+            .sanitize_thread = sanitize_thread,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "maps", .module = zig_module },
+                .{ .name = "maps_c", .module = header.createModule() },
+            },
+        }) });
+        linkCdr(layout_test.root_module, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(layout_test).step);
+
+        const Provider = struct {
+            fn add(owner: *std.Build, maps: *std.Build.Module, bindings: *std.Build.Module, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-maps-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        // Python links it into an extension module.
+                        .pic = true,
+                        .imports = &.{ .{ .name = "maps", .module = maps }, .{ .name = "zidl_bindings", .module = bindings } },
+                    }),
+                });
+            }
+        };
+        const provider = Provider.add(b, zig_module, runtimes.bindings, target, sanitize_thread);
+        // Rust, Python and Java link the provider into code their own
+        // toolchains build, without ThreadSanitizer's runtime: under
+        // -Dsanitize-thread they get an uninstrumented provider and zidl-cdr.
+        const foreign_cdr = allocation_cdr_library;
+        const foreign_provider = if (sanitize_thread) blk: {
+            const rt = @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false);
+            const maps = b.createModule(.{
+                .root_source_file = zig_dir.path(b, "maps.zig"),
+                .target = target,
+                .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+            });
+            break :blk Provider.add(b, maps, rt.bindings, target, false);
+        } else provider;
+        const consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        consumer.addCSourceFile(.{ .file = b.path(dir ++ "test.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        consumer.addIncludePath(c_dir);
+        consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        consumer.linkLibrary(provider);
+        linkCdr(consumer, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-c", .root_module = consumer })).step);
+
+        // anon.idl's anonymous maps, which Java does not pass yet, through a
+        // provider of their own: from C, and from Rust below.
+        const anon_source = b.path(dir ++ "anon.idl");
+        const anon_zig_gen = gens.run();
+        anon_zig_gen.addArgs(&.{ "-b", "zig", "--generate-interfaces", "--zig-generate-c-api", "--zig-generate-c-api-cdr-allocator", "--no-typesupport", "--no-typeobject-support", "-o" });
+        const anon_zig_dir = anon_zig_gen.addOutputDirectoryArg("c-abi-maps-anon-zig");
+        anon_zig_gen.addFileArg(anon_source);
+        const AnonProvider = struct {
+            fn add(owner: *std.Build, anon_dir: std.Build.LazyPath, rt: anytype, t: std.Build.ResolvedTarget, tsan: bool) *std.Build.Step.Compile {
+                const anon = owner.createModule(.{
+                    .root_source_file = anon_dir.path(owner, "anon.zig"),
+                    .target = t,
+                    .sanitize_thread = tsan,
+                    .imports = &.{ .{ .name = "zidl_cdr", .module = rt.codec }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+                });
+                return owner.addLibrary(.{
+                    .name = "zidl-c-abi-maps-anon-provider",
+                    .linkage = .static,
+                    .root_module = owner.createModule(.{
+                        .root_source_file = owner.path(dir ++ "anon_provider.zig"),
+                        .target = t,
+                        .sanitize_thread = tsan,
+                        .link_libc = true,
+                        .pic = true,
+                        .imports = &.{ .{ .name = "anon", .module = anon }, .{ .name = "zidl_bindings", .module = rt.bindings } },
+                    }),
+                });
+            }
+        };
+        const anon_provider = AnonProvider.add(b, anon_zig_dir, runtimes, target, sanitize_thread);
+        const anon_foreign_provider = if (sanitize_thread)
+            AnonProvider.add(b, anon_zig_dir, @import("build/runtime.zig").add(b, b.path("."), target, .Debug, false), target, false)
+        else
+            anon_provider;
+        const anon_c_gen = gens.run();
+        anon_c_gen.addArgs(&.{ "-b", "c", "--generate-interfaces", "--no-typesupport", "-o" });
+        const anon_c_dir = anon_c_gen.addOutputDirectoryArg("c-abi-maps-anon-c");
+        anon_c_gen.addFileArg(anon_source);
+        const anon_consumer = b.createModule(.{ .root_source_file = null, .target = target, .sanitize_thread = sanitize_thread, .link_libc = true });
+        anon_consumer.addCSourceFile(.{ .file = b.path(dir ++ "test_anon.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+        anon_consumer.addIncludePath(anon_c_dir);
+        anon_consumer.addIncludePath(b.path("packages/zidl-cdr/include"));
+        anon_consumer.linkLibrary(anon_provider);
+        linkCdr(anon_consumer, cdr_library);
+        maps_step.dependOn(&b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-anon-c", .root_module = anon_consumer })).step);
+
+        // C++'s --cpp-generate-impl classes over the same provider.
+        const cpp_gen = gens.run();
+        cpp_gen.addArgs(&.{ "-b", "cpp", "--generate-interfaces", "--cpp-generate-impl", "-o" });
+        const cpp_dir = cpp_gen.addOutputDirectoryArg("c-abi-maps-cpp");
+        cpp_gen.addFileArg(source);
+        const flags: []const []const u8 = &.{ "-std=c++17", "-Wall", "-Werror" };
+        const cpp_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .sanitize_thread = sanitize_thread, .link_libc = true, .link_libcpp = true });
+        cpp_mod.addCSourceFile(.{ .file = b.path(dir ++ "test.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "maps_impl.cpp"), .flags = flags });
+        cpp_mod.addCSourceFile(.{ .file = cpp_dir.path(b, "maps_cdr.cpp"), .flags = flags });
+        cpp_mod.addIncludePath(cpp_dir);
+        cpp_mod.addIncludePath(c_dir);
+        cpp_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+        cpp_mod.linkLibrary(provider);
+        linkCdr(cpp_mod, cdr_library);
+        const cpp_run = b.addRunArtifact(b.addExecutable(.{ .name = "zidl-c-abi-maps-cpp", .root_module = cpp_mod }));
+        cpp_run.expectExitCode(0);
+        maps_step.dependOn(&cpp_run.step);
+
+        // Rust's C-ABI binding over the same provider.
+        if (shared_zidl_cdr_rlib) |zidl_cdr_rlib| if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{"rustc"} })) |rustc| {
+            const rs_gen = gens.run();
+            rs_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
+            const rs_dir = rs_gen.addOutputDirectoryArg("c-abi-maps-rust");
+            rs_gen.addFileArg(source);
+            const rlib = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=maps", "-Aimproper_ctypes" });
+            rlib.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            rlib.addFileArg(rs_dir.path(b, "maps.rs"));
+            rlib.addArg("-o");
+            const maps_rlib = rlib.addOutputFileArg("libmaps.rlib");
+            const bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            bin.addPrefixedFileArg("--extern=maps=", maps_rlib);
+            bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_provider.getEmittedBinDirectory());
+            bin.addArg("-lstatic:+whole-archive=zidl-c-abi-maps-provider");
+            // The provider frees through zidl-cdr's registered allocator.
+            bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            bin.addArg("-lstatic=zidl_cdr");
+            bin.addArg("-lc");
+            bin.step.dependOn(&foreign_provider.step);
+            bin.step.dependOn(&foreign_cdr.step);
+            bin.addFileArg(b.path(dir ++ "test.rs"));
+            bin.addArg("-o");
+            const rust_round_trip = bin.addOutputFileArg("test_rust_c_abi_maps");
+            const run = std.Build.Step.Run.create(b, "run test_rust_c_abi_maps");
+            run.addFileArg(rust_round_trip);
+            run.expectStdOutEqual("rust c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+
+            const anon_gen = gens.run();
+            anon_gen.addArgs(&.{ "-b", "rust", "--no-typesupport", "--generate-interfaces", "--rust-c-api-cdr-allocator", "-o" });
+            const anon_rs_dir = anon_gen.addOutputDirectoryArg("c-abi-maps-anon-rust");
+            anon_gen.addFileArg(anon_source);
+            const anon_rlib_cmd = b.addSystemCommand(&.{ rustc, "--edition=2021", "--crate-type=rlib", "--crate-name=anon", "-Aimproper_ctypes" });
+            anon_rlib_cmd.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            anon_rlib_cmd.addFileArg(anon_rs_dir.path(b, "anon.rs"));
+            anon_rlib_cmd.addArg("-o");
+            const anon_rlib = anon_rlib_cmd.addOutputFileArg("libanon.rlib");
+            const anon_bin = b.addSystemCommand(&.{ rustc, "--edition=2021" });
+            anon_bin.addPrefixedFileArg("--extern=anon=", anon_rlib);
+            anon_bin.addPrefixedFileArg("--extern=zidl_cdr=", zidl_cdr_rlib);
+            anon_bin.addPrefixedDirectoryArg("-Ldependency=", zidl_cdr_rlib.dirname());
+            anon_bin.addPrefixedDirectoryArg("-Lnative=", anon_foreign_provider.getEmittedBinDirectory());
+            anon_bin.addArg("-lstatic:+whole-archive=zidl-c-abi-maps-anon-provider");
+            anon_bin.addPrefixedDirectoryArg("-Lnative=", foreign_cdr.getEmittedBinDirectory());
+            anon_bin.addArg("-lstatic=zidl_cdr");
+            anon_bin.addArg("-lc");
+            anon_bin.step.dependOn(&anon_foreign_provider.step);
+            anon_bin.step.dependOn(&foreign_cdr.step);
+            anon_bin.addFileArg(b.path(dir ++ "test_anon.rs"));
+            anon_bin.addArg("-o");
+            const anon_round_trip = anon_bin.addOutputFileArg("test_rust_c_abi_maps_anon");
+            const anon_run = std.Build.Step.Run.create(b, "run test_rust_c_abi_maps_anon");
+            anon_run.addFileArg(anon_round_trip);
+            anon_run.expectStdOutEqual("rust c_abi_maps anon: all checks passed\n");
+            maps_step.dependOn(&anon_run.step);
+        };
+
+        // Python's: an abi3 extension holding the provider.
+        if (target.result.os.tag != .windows) if (b.findProgram(.{ .names = &.{ "python3", "python" } })) |python| if (findPythonIncludeDir(b, python)) |py_inc| {
+            const py_gen = gens.run();
+            py_gen.addArgs(&.{ "-b", "python", "--no-typesupport", "--generate-interfaces", "--python-c-api-cdr-allocator", "-o" });
+            const py_dir = py_gen.addOutputDirectoryArg("c-abi-maps-python");
+            py_gen.addFileArg(source);
+            const ext_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            ext_mod.addCSourceFile(.{ .file = py_dir.path(b, "maps_py.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror", "-DZIDL_PY_EXPORT_RUNTIME" } });
+            ext_mod.addIncludePath(c_dir);
+            ext_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            ext_mod.addIncludePath(.{ .cwd_relative = py_inc });
+            ext_mod.linkLibrary(foreign_provider);
+            linkCdr(ext_mod, foreign_cdr);
+            const ext_lib = b.addLibrary(.{ .name = "_maps_py", .linkage = .dynamic, .root_module = ext_mod });
+            ext_lib.linker_allow_shlib_undefined = true;
+            const stage = b.addWriteFiles();
+            _ = stage.addCopyFile(py_dir.path(b, "maps.py"), "maps.py");
+            _ = stage.addCopyFile(ext_lib.getEmittedBin(), "_maps_py.abi3.so");
+            const run = b.addSystemCommand(&.{ python, "-B" });
+            run.addFileArg(b.path(dir ++ "test.py"));
+            run.addDirectoryArg(stage.getDirectory());
+            run.addDirectoryArg(b.path("packages/zidl-cdr-python/src"));
+            run.expectStdOutEqual("python c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+        };
+
+        // Java's: the JNI bridge, linked with the provider and a shim that
+        // hands Java the provider's handle.
+        if (b.findProgram(.{ .names = &.{"javac"} })) |javac| if (b.findProgram(.{ .names = &.{"java"} })) |java| if (findJniIncludeDir(b, java)) |jni_inc| {
+            const java_gen = gens.run();
+            java_gen.addArgs(&.{ "-b", "java", "--generate-interfaces", "--no-typesupport", "--java-jni-library", "maps_jni", "--java-jni-cdr-allocator", "-o" });
+            const java_dir = java_gen.addOutputDirectoryArg("c-abi-maps-java");
+            java_gen.addFileArg(source);
+            const jni_mod = b.createModule(.{ .root_source_file = null, .target = target, .optimize = .Debug, .link_libc = true });
+            const jni_flags: []const []const u8 = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" };
+            jni_mod.addCSourceFile(.{ .file = java_dir.path(b, "maps_jni.c"), .flags = jni_flags });
+            jni_mod.addCSourceFile(.{ .file = b.path(dir ++ "java_shim.c"), .flags = jni_flags });
+            jni_mod.addIncludePath(c_dir);
+            jni_mod.addIncludePath(b.path("packages/zidl-cdr/include"));
+            jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.base });
+            jni_mod.addIncludePath(.{ .cwd_relative = jni_inc.platform });
+            jni_mod.linkLibrary(foreign_provider);
+            linkCdr(jni_mod, foreign_cdr);
+            const jni_lib = b.addLibrary(.{ .name = "maps_jni", .linkage = .dynamic, .root_module = jni_mod });
+            const compile = javaCommand(b, &.{ javac, "-Xlint:unchecked", "-Werror", "-d" }, java_cdr);
+            const classes = compile.addOutputDirectoryArg("c-abi-maps-java-classes");
+            compile.addFileArg(b.path(dir ++ "MapsTest.java"));
+            for ([_][]const u8{ "Maps.java", "EchoImpl.java" }) |f| compile.addFileArg(java_dir.path(b, f));
+            const run = javaCommand(b, &.{ java, "-cp" }, java_cdr);
+            run.addDirectoryArg(classes);
+            run.addPrefixedDirectoryArg("-Djava.library.path=", jni_lib.getEmittedBinDirectory());
+            run.addArg("MapsTest");
+            run.expectStdOutEqual("java c_abi_maps: all checks passed\n");
+            maps_step.dependOn(&run.step);
+        };
+    }
+
     // ── Strings across the Zig C ABI (test/integration/c_abi_strings/README.md)
     // A Zig provider's exported C API, called from C and from C++'s
     // --cpp-generate-impl classes.

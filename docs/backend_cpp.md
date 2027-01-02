@@ -295,9 +295,10 @@ unbounded strings and wide strings, `@optional` and `@external` members, at any
 depth up to 64. `in` values are borrowed by the C call; `out` and `inout`
 values and results are copied back, and the C values are then freed through
 the zidl-cdr allocator, so a program using them links zidl-cdr. Top-level
-string results are borrowed from the provider and copied, not freed. Map,
-`any`, native and value-type members, and interfaces inside a value, are
-refused at generation with the member named. A listener's `in` struct, union
+string results are borrowed from the provider and copied, not freed. Maps
+cross as C's key/value entries; a key C repeats keeps its first value. `any`,
+native and value-type members, and interfaces inside a value, are refused at
+generation with the member named. A listener's `in` struct, union
 or sequence argument is converted the same way, from C's value into the C++
 one it is called with.
 
